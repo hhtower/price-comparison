@@ -178,11 +178,15 @@ for (const [limit, overrides] of [
   });
 }
 
-for (const stage of ['warranty', 'generate', 'review'] as const) test(`saved ${stage} request estimate describes the sent full frozen payload and model options`, async t => {
+for (const feedback of [false, true]) for (const stage of ['warranty', 'generate', 'review'] as const) test(`saved ${stage} request estimate ${feedback ? 'with protocol feedback' : 'without repair'} describes the sent full frozen payload and model options`, async t => {
   configureLimits(t);
   const f = await (stage === 'review' ? reviewFixture() : fixture());
   if (stage === 'generate') await db.updateTable('ai_job_batches').set({
     reference_snapshot: jsonb({ ...(f.batch.reference_snapshot as object), reviewStage: 'generate' }),
+  }).where('id', '=', f.batch.id).execute();
+  if (feedback) await db.updateTable('ai_job_batches').set({
+    request_budget_used: 1, confirmed_requests: 1, error_source: 'invalid_response', retry_class: 'invalid_response',
+    response_diagnostic: jsonb({ version: 'response-audit-20261023-v1', finishReason: 'stop', phase: 'json', code: 'invalid_json' }),
   }).where('id', '=', f.batch.id).execute();
   assert.equal((await f.repository.getTagExtractionBatchInputs(f.batch.id)).stage, stage);
   await f.repository.prepareBatch(f.batch.id);
@@ -206,7 +210,7 @@ for (const stage of ['warranty', 'generate', 'review'] as const) test(`saved ${s
       }] }) }, finish_reason: 'stop' }],
     })}\n\ndata: [DONE]\n\n`);
   });
-  const execute = await modelCall.prepare!({ id: f.batch.id, row: { job_type: 'tag_extraction' } }, new AbortController().signal);
+  const execute = await modelCall.prepare!({ id: f.batch.id, row: { ...prepared, job_type: 'tag_extraction' } }, new AbortController().signal);
   const result = await execute();
   assert.deepEqual(result.tagExtractionItems, [{ productId: f.product.id,
     tags: stage === 'review' ? [{ proposalIndex: 0, name: 'duration', value: 30, evidence: [] }] : [],
@@ -216,6 +220,7 @@ for (const stage of ['warranty', 'generate', 'review'] as const) test(`saved ${s
     } } : {}),
   }]);
   assert.ok(body);
+  assert.equal(body.messages.length, feedback ? 3 : 2);
   const estimate = prepared.request_estimate as Record<string, number>;
   assert.equal(estimate.requestBytes, Buffer.byteLength(JSON.stringify(body)));
   const outputTokens = stage === 'warranty' ? 8192 : 32768;

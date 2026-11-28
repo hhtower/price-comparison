@@ -115,13 +115,16 @@ describe('admin lists over real PostgreSQL', () => {
     assert.equal(shops.items[0].deletedAt, null);
     assert.equal(shops.items[0].protocol, null);
 
-    const productQuery = new URLSearchParams({ shopId: ids.shopAlpha!.toString(), keyword: 'Red', standardized: 'true', limit: '2' });
+    const productQuery = new URLSearchParams({ shopId: ids.shopAlpha!.toString(), keyword: 'Red', standardized: 'false', limit: '2' });
+    const approvedQuery = new URLSearchParams(productQuery);
+    approvedQuery.set('standardized', 'true');
+    assert.equal((await get(`products?${approvedQuery}`)).items.length, 0, 'a provisional parent is not an effective standardized assignment');
     const products = await get(`products?${productQuery}`);
     assert.equal(products.items.length, 1);
     assert.equal(products.items[0].name, 'Alpha Red');
     assert.equal(products.items[0].shopId, ids.shopAlpha!.toString());
     assert.equal(typeof products.items[0].sourceData, 'object');
-    assert.deepEqual(Object.keys(products.items[0]).sort(), ['deletedAt', 'evidenceConflict', 'externalId', 'id', 'imageUrl', 'isAiMembership', 'latestCurrency', 'latestPrice', 'membershipFeatures', 'name', 'normalizedKey', 'shopId', 'shopName', 'sourceCategory', 'sourceData', 'spec', 'standardProductName', 'standardizationOutcome', 'tags', 'updatedAt', 'url']);
+    assert.deepEqual(Object.keys(products.items[0]).sort(), ['contentChangedAt', 'contentFingerprint', 'contentVersion', 'deletedAt', 'evidenceConflict', 'externalId', 'id', 'imageUrl', 'isAiMembership', 'latestCurrency', 'latestPrice', 'membershipFeatures', 'name', 'normalizedKey', 'shopId', 'shopName', 'sourceCategory', 'sourceData', 'spec', 'standardProductName', 'standardizationOutcome', 'standardizationRevision', 'tags', 'updatedAt', 'url']);
     assert.equal(products.items[0].shopName, 'Alpha Shop');
     assert.equal(products.items[0].standardProductName, 'Alpha Standard');
     assert.deepEqual(products.items[0].tags, [{ name: 'access_channel', value: 'api' }, { name: 'region', value: 'us' }]);
@@ -293,8 +296,8 @@ describe('admin lists over real PostgreSQL', () => {
     const pendingBeforeAiResult = await get('products?pending=true');
     assert.ok(pendingBeforeAiResult.items.some(item => item.id === ids.productAlpha!.toString()));
     assert.deepEqual(pendingBeforeAiResult.items.find(item => item.id === ids.productAlpha!.toString()).processingSummary, {
-      reasonCode: 'not_processed', processingDisposition: 'pending',
-      reason: '尚无模型处理结果。',
+      reasonCode: 'assignment_unavailable', processingDisposition: 'review_required',
+      reason: '原归属标准尚未验证、已隔离或已合并，需要选择有效标准重新核验。',
     });
     const job = await database.insertInto('ai_jobs').values({ status: 'succeeded', total: 1n, processed: 1n, applied: 1n, model: 'test', scope_shop_id: ids.shopAlpha!,
       prompt_version: PIPELINE_VERSIONS.prompt, rule_version: STANDARDIZATION_POLICY_VERSION, pipeline_versions: jsonb(pipelineVersionSnapshot('test')),

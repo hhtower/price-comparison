@@ -1,5 +1,6 @@
 import { Type, Transform } from 'class-transformer';
 import { IsBoolean, IsIn, IsInt, IsOptional, IsString, IsNotEmpty, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { PROCESSING_REASON_CODES } from '../../ai/product-standardization-state.js';
 
 const POSITIVE_ID = /^[1-9]\d*$/;
 
@@ -85,6 +86,21 @@ export class ListProductsQueryDto extends AdminPageQueryDto {
   @Transform(parseBoolean)
   @IsBoolean()
   pending?: boolean;
+
+  @IsOptional()
+  @IsIn(['pending', 'quarantine', 'exclude'])
+  processingStatus?: 'pending' | 'quarantine' | 'exclude';
+
+  @IsOptional()
+  @IsIn([...PROCESSING_REASON_CODES])
+  processingReason?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(8760)
+  minAgeHours?: number;
 
   @IsOptional()
   @Transform(parseBoolean)

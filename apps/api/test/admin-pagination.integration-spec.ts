@@ -173,13 +173,13 @@ describe('admin pagination bounds database reads and response payloads', () => {
 
     const cases: Array<[ProductListFilter, bigint[]]> = [
       [{}, ids.slice(0, 3)],
-      [{ standardized: true }, [ids[1]!, ids[2]!]],
-      [{ standardized: false }, [ids[0]!]],
+      [{ standardized: true }, [ids[1]!]],
+      [{ standardized: false }, [ids[0]!, ids[2]!]],
       [{ pending: true }, [ids[0]!, ids[2]!]],
       [{ pending: false }, [ids[1]!]],
       [{ deleted: true, pending: true }, [ids[3]!]],
       [{ standardProductId: standard.id }, [ids[1]!, ids[2]!]],
-      [{ standardProductId: standard.id, standardized: false }, []],
+      [{ standardProductId: standard.id, standardized: false }, [ids[2]!]],
       [{ keyword: 'Literal_%' }, [ids[0]!]],
       [{ keyword: 'external-special-2' }, [ids[2]!]],
       [{ cursor: encodeIdCursor(ids[0]!) }, [ids[1]!, ids[2]!]],
@@ -194,7 +194,10 @@ describe('admin pagination bounds database reads and response payloads', () => {
       assert.equal(second.total, expected.length);
       assert.deepEqual([...first.items, ...second.items], cursor.items);
       const empty = await repository.listProducts({ ...request, page: 100, limit: 2 });
-      assert.deepEqual(empty, { items: [], total: expected.length, page: 100, pageSize: 2 });
+      const { processingStats, ...emptyPage } = empty;
+      assert.deepEqual(emptyPage, { items: [], total: expected.length, page: 100, pageSize: 2 });
+      if (filter.pending === true) assert.equal(processingStats?.total, expected.length);
+      else assert.equal(processingStats, undefined);
     }
     const first = await repository.listProducts({ shopId: shop.id, page: 1, limit: 1 });
     assert.equal(first.items[0]!.latest_price, '2.00');
@@ -212,6 +215,9 @@ describe('admin pagination bounds database reads and response payloads', () => {
     assert.equal((await repository.listProducts({ shopId: shop.id, deleted: true, page: 1 })).total, 2);
     await db.updateTable('products').set({ deleted_at: null }).where('id', '=', ids[0]!).execute();
     assert.equal((await repository.listProducts({ shopId: shop.id, page: 1 })).total, 3);
+    await db.updateTable('standard_products').set({ verification_state: 'quarantined' }).where('id', '=', standard.id).execute();
+    assert.equal((await repository.listProducts({ shopId: shop.id, standardized: true, page: 1 })).total, 0);
+    assert.equal((await repository.listProducts({ shopId: shop.id, standardized: false, page: 1 })).total, 3);
   });
 
   test('run history totals remain exact for filters, partial and empty pages, and subsequent writes', async () => {

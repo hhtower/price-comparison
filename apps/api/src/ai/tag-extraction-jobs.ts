@@ -17,6 +17,7 @@ import { prepareTextReview, readTextEvidence } from '../shops/shop-text-review.j
 import { readCurrentMembershipFeatures } from '../standardization/membership-classification.js';
 import { hasUsableOffer } from './offer-eligibility.js';
 import { hasUncertainMemberRequest } from './request-outcome.js';
+import { currentSourceChangeReuse, readSourceChangeReusedProducts } from '../standardization/decision-history.js';
 
 type Db = Kysely<DatabaseSchema> | Transaction<DatabaseSchema>;
 export interface TagJobScope { allPending?: boolean; productIds?: readonly bigint[]; scopeShopId?: bigint; retryOfJobId?: bigint }
@@ -57,6 +58,8 @@ async function selection(db: Db, input: TagJobScope, lock = false, kind: Attribu
   const pendingOnly = input.allPending || unfinishedOnly;
   if(input.retryOfJobId!==undefined && !input.productIds) throw new DomainValidationError('AI_TAG_RETRY_SCOPE_INVALID','重试必须明确选择商品');
   const aiMembership = sql<boolean>`is_ai_membership(standard.canonical_family,standard.canonical_product,standard.canonical_tier)`;
+  const reused = currentSourceChangeReuse();
+  const allowedAssignment = sql<boolean>`(assignment.assignment_source='ai' or (assignment.assignment_source='human' and ${reused}))`;
   let query = db.selectFrom('products as p').innerJoin('shops as s','s.id','p.shop_id')
     .leftJoin('standard_product_members as assignment','assignment.product_id','p.id')
     .leftJoin('standard_products as standard','standard.id','assignment.standard_product_id')
@@ -64,7 +67,8 @@ async function selection(db: Db, input: TagJobScope, lock = false, kind: Attribu
     .select(['assignment.standard_product_id', 's.url as shop_url', 's.protocol as shop_protocol', 's.platform as shop_platform'])
     .select(currentManualDecision.as('manual'))
     .select(hasUsableOffer().as('offer_available'))
-    .select(sql<boolean>`coalesce(assignment.assignment_source='ai'
+    .select(reused.as('source_reused'))
+    .select(sql<boolean>`coalesce(${allowedAssignment}
       and assignment.publication_state='published'
       and standard.verification_state='verified' and standard.merged_into_id is null,false)`.as('published'))
     .select(sql<boolean>`coalesce(assignment.assignment_source='human',false)`.as('human'))
@@ -75,8 +79,7 @@ async function selection(db: Db, input: TagJobScope, lock = false, kind: Attribu
   if (pendingOnly) {
     query = query.where('p.deleted_at','is',null).where('s.deleted_at','is',null).where('s.enabled','=',true).where('p.standardization_locked','=',false)
       .where(sql<boolean>`not ${currentManualDecision}`)
-      .where(sql<boolean>`assignment.assignment_source is distinct from 'human'`)
-      .where('assignment.assignment_source','=','ai')
+      .where(allowedAssignment)
       .where('assignment.publication_state','=','published')
       .where('standard.verification_state','=','verified').where('standard.merged_into_id','is',null);
     if (kind === 'membership_features') query = query.where(aiMembership);
@@ -102,6 +105,8 @@ async function selection(db: Db, input: TagJobScope, lock = false, kind: Attribu
   } else query = query.limit(MAX_SCOPE + 1);
   if (lock) query = query.forUpdate('p');
   const products = await query.execute();
+  const lockedReuse = lock ? new Set(await readSourceChangeReusedProducts(db,
+    products.filter(product => product.human && product.source_reused).map(product => product.id))) : undefined;
   if (!input.allPending && products.length > MAX_SCOPE) throw new DomainValidationError('AI_TAG_SCOPE_TOO_LARGE','店铺范围超过 500 个商品，请选择全部未完成范围');
   if (input.retryOfJobId !== undefined) {
     const source = await db.selectFrom('ai_jobs').select(['id','job_type','parent_identity_job_id']).where('id','=',input.retryOfJobId).executeTakeFirst();
@@ -126,7 +131,8 @@ async function selection(db: Db, input: TagJobScope, lock = false, kind: Attribu
     const taskInput = { ...payload, id: String(product.id), name: payload.name as string };
     const transport = kind === 'text_review' ? { id: taskInput.id, shopText: text }
       : kind === 'membership_features' ? encodeMembershipFeatureInput(taskInput) : projectTagInput(taskInput);
-    return {product,payload,fingerprint,inputKey,...estimateInputSize(transport as unknown as JsonValue), protected: !!(product.deleted_at || product.shop_deleted_at || !product.enabled || product.standardization_locked || product.manual || product.human
+    const humanProtected = product.human && !(lockedReuse ? lockedReuse.has(product.id) : product.source_reused);
+    return {product,payload,fingerprint,inputKey,...estimateInputSize(transport as unknown as JsonValue), protected: !!(product.deleted_at || product.shop_deleted_at || !product.enabled || product.standardization_locked || product.manual || humanProtected
       || product.offer_available === false || !product.published || (kind === 'membership_features' && !product.ai_membership)
       || (kind === 'text_review' && (!text || textCurrent)))};
   });

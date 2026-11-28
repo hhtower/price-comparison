@@ -22,6 +22,7 @@ import { isAttributeJobType, type JsonValue } from '../database/types.js';
 import { buildResponseAudit, type AiBatchResultMetadata } from './response-audit.js';
 import { buildStandardizationReviewRequest, parseStandardizationReviewResponse } from './standardization-review-request.js';
 import type { ReviewStage } from './review-workflow.js';
+import { protocolRepairFeedback, withProtocolRepairFeedback } from './protocol-repair.js';
 export { buildStandardizationRequest, estimateStandardizationRequest, assertStandardizationRequestFits, readStandardizationRequestLimits } from './standardization-request.js';
 
 export type StandardizationModelResult = ParsedStandardizationResponse & { reviewStage?: ReviewStage; tagExtractionItems?: TagExtractionDecision[]; metadata?: AiBatchResultMetadata & {
@@ -89,6 +90,7 @@ export function createAiWorker(service: WorkerRuntimeService, options: FactoryOp
         await options.repository!.recordBatchRequestOutcome(BigInt(job.id), failure.requestOutcome ?? 'unknown', metadata, {
           workerId: job.claimed_by, attempt: job.attempts, token: typeof job.row.claim_token === 'string' ? job.row.claim_token : undefined,
         }).catch(() => {
+          Object.assign(failure, { retryable: false });
           try { options.logger?.warn?.('ai.response_audit_failed', { batchId: String(job.id) }); } catch { /* Keep the original request failure. */ }
         });
         throw failure;
@@ -140,6 +142,8 @@ export function createOpenAiModelCall(repository: AiRepository, environment: Nod
   const limits = readStandardizationRequestLimits(environment);
   const prepare: NonNullable<StandardizationModelCall['prepare']> = async (claimed, signal) => {
     signal.throwIfAborted();
+    // Offline callers have no queue claim; missing accounting cannot authorize a retry.
+    const batch = claimed.row ?? {};
     // Feature classification shares batched transport and checkpoints with tag extraction.
     if (isAttributeJobType(claimed.row?.job_type)) {
       const membershipFeatures = claimed.row.job_type === 'membership_features';
@@ -154,11 +158,11 @@ export function createOpenAiModelCall(repository: AiRepository, environment: Nod
         input.payload && typeof input.payload === 'object' && !Array.isArray(input.payload) && input.payload.warrantyEligible === true))) {
         throw new Error('Warranty requests require one eligible AI membership');
       }
-      const built: BudgetedRequest = textReview ? buildProductTextReviewRequest(payloads, model)
+      const built: BudgetedRequest = withProtocolRepairFeedback(textReview ? buildProductTextReviewRequest(payloads, model)
         : stage === 'warranty' ? buildTagWarrantyRequest(payloads, model)
         : stage === 'review' ? membershipFeatures ? buildMembershipFeatureReviewRequest(payloads, proposals!, model)
           : buildTagReviewRequest(payloads, proposals!, model)
-        : membershipFeatures ? buildMembershipFeatureRequest(payloads, model, previousDecisions) : buildTagExtractionRequest(payloads, model, previousDecisions);
+        : membershipFeatures ? buildMembershipFeatureRequest(payloads, model, previousDecisions) : buildTagExtractionRequest(payloads, model, previousDecisions), batch);
       assertStandardizationRequestFits(built, limits);
       signal.throwIfAborted();
       const context = { parentJobId: String(jobId), batchId: String(claimed.id), jobType: claimed.row.job_type,
@@ -249,8 +253,8 @@ export function createOpenAiModelCall(repository: AiRepository, environment: Nod
           if (phase === 'schema') {
             try { JSON.parse(response.content); } catch { phase = 'json'; }
           }
-          const failure = workerFailure(error instanceof SyntaxError ? new Error('AI response JSON is invalid') : error, 'invalid_response', false, 'confirmed');
           const responseMetadata = buildResponseAudit(response, inputs.length, phase, undefined, error);
+          const failure = protocolFailure(error, responseMetadata, batch);
           Object.assign(failure, { responseMetadata });
           try { logger?.log?.('ai.validation_failed', { ...context, ...responseMetadata }); } catch { /* Preserve the original validation failure. */ }
           throw failure;
@@ -261,7 +265,7 @@ export function createOpenAiModelCall(repository: AiRepository, environment: Nod
     const stage = request.stage;
     if (stage === 'review' && !request.proposals) throw new Error('standardization review proposals are missing');
     const generation = stage !== 'review' ? buildStandardizationRequest(request) : undefined;
-    const built = generation ?? buildStandardizationReviewRequest(request, request.proposals!);
+    const built = withProtocolRepairFeedback(generation ?? buildStandardizationReviewRequest(request, request.proposals!), batch);
     assertStandardizationRequestFits(built, limits);
     signal.throwIfAborted();
     const context = { parentJobId: String(request.jobId), batchId: String(claimed.id), model: request.model, inputCount: request.inputs.length, reviewStage: stage };
@@ -270,6 +274,7 @@ export function createOpenAiModelCall(repository: AiRepository, environment: Nod
         model: built.model, messages: built.messages, responseFormat: built.responseFormat,
         includeUsage: true, maxOutputTokens: limits.outputReserveTokens, signal, context,
       });
+      signal.throwIfAborted();
       let result: StandardizationModelResult;
       let phase: 'json' | 'schema' | 'evidence' = 'json';
       try {
@@ -288,8 +293,8 @@ export function createOpenAiModelCall(repository: AiRepository, environment: Nod
         if (stage === 'review' && phase === 'schema') {
           try { JSON.parse(response.content); } catch { phase = 'json'; }
         }
-        const failure = workerFailure(error instanceof SyntaxError ? new Error('AI response JSON is invalid') : error, 'invalid_response', false, 'confirmed');
         const responseMetadata = buildResponseAudit(response, request.inputs.length, phase, undefined, error);
+        const failure = protocolFailure(error, responseMetadata, batch);
         Object.assign(failure, { responseMetadata });
         try { logger?.log?.('ai.validation_failed', { ...context, ...responseMetadata }); } catch { /* Preserve the original validation failure. */ }
         throw failure;
@@ -300,6 +305,16 @@ export function createOpenAiModelCall(repository: AiRepository, environment: Nod
     };
   };
   return Object.assign(async (claimed: any, signal: AbortSignal) => (await prepare(claimed, signal))(), { prepare });
+}
+
+function protocolFailure(error: unknown, metadata: AiBatchResultMetadata, batch: Record<string, unknown>): StructuredWorkerFailure {
+  const feedback = protocolRepairFeedback({
+    ...batch, response_diagnostic: metadata.responseDiagnostic,
+    request_budget_used: typeof batch.request_budget_used === 'number' ? batch.request_budget_used + 1 : undefined,
+    confirmed_requests: typeof batch.confirmed_requests === 'number' ? batch.confirmed_requests + 1 : undefined,
+  });
+  return workerFailure(error instanceof SyntaxError ? new Error('AI response JSON is invalid') : error,
+    'invalid_response', feedback !== undefined, 'confirmed');
 }
 
 function classifyProviderFailure(error: unknown): StructuredWorkerFailure {

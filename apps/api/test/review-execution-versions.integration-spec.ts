@@ -70,6 +70,7 @@ async function fixture(kind: AiJobType = 'tag_extraction', changes: Record<strin
     pipeline_versions: jsonb({ ...PIPELINE_VERSIONS, ...changes }),
   }).returningAll().executeTakeFirstOrThrow();
   const payload = { id: String(product.id), ...source, sourceData: {}, warrantyEligible: false,
+    ...(kind === 'text_review' ? { shopText: { unitId: 'fixture', name: source.name, description: '', hash: 'a'.repeat(64) } } : {}),
     shopSource: { url: shop.url, protocol: shop.protocol, platform: shop.platform } };
   await db.insertInto('ai_job_inputs').values({
     job_id: job.id, input_id: product.id, fingerprint: product.content_fingerprint,
@@ -102,7 +103,7 @@ for (const kind of ['incremental', 'manual_full', 'calibration', 'tag_extraction
       }).where('id', '=', f.job.id).execute();
       const row = await db.selectFrom('ai_jobs as j').select(currentExecutionPipeline().as('current'))
         .where('j.id', '=', f.job.id).executeTakeFirstOrThrow();
-      assert.equal(row.current, kind === 'tag_extraction' || kind === 'membership_features');
+      assert.equal(row.current, kind === 'tag_extraction' || kind === 'membership_features' || kind === 'text_review');
       if (row.current) await f.ai.prepareBatch(f.batch.id);
       else await assert.rejects(f.ai.prepareBatch(f.batch.id), { code: 'AI_POLICY_STALE' });
     }
@@ -122,8 +123,9 @@ for (const [kind, key, allowed] of [
   ['manual_full', 'tagPrompt', true],
   ['manual_full', 'prompt', false],
   ['manual_full', 'reviewWorkflow', false],
-  ['text_review', 'tagPrompt', false],
-  ['text_review', 'membershipFeaturePrompt', false],
+  ['text_review', 'tagPrompt', true],
+  ['text_review', 'membershipFeaturePrompt', true],
+  ['text_review', 'productTextReviewPrompt', false],
 ] as const) {
   test(`${kind} claim and reservation ${allowed ? 'survive' : 'block'} changed ${key}`, async () => {
     const f = await fixture(kind, { [key]: 'older' });

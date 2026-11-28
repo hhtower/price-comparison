@@ -16,7 +16,7 @@ import { finalizeAiJob, recoverAbandonedStandardizationBatches, recoverStandardi
 import { recordCandidateCatalogChanges } from '../src/catalog/catalog-version.repository.js';
 import { readAiConcurrency } from '../src/ai/ai-concurrency.js';
 import { STANDARDIZATION_PROMPT_VERSION } from '../src/ai/standardization-request.js';
-import { PIPELINE_VERSIONS, STANDARDIZATION_POLICY_VERSION } from '../src/ai/pipeline-versions.js';
+import { PIPELINE_VERSIONS, STANDARDIZATION_POLICY_VERSION, taskResultVersions } from '../src/ai/pipeline-versions.js';
 
 type QueryResult = { rows?: unknown[]; numAffectedRows?: bigint };
 
@@ -496,7 +496,8 @@ test('job creation registers each content version and fingerprint idempotently',
   assert.match(registration.sql, /on conflict \("product_id", "content_version", "fingerprint"\) do update set/);
   assert.match(registration.sql, /where not exists \(select 1 from ai_jobs previous_job/);
   assert.match(registration.sql, /previous_job\.pipeline_versions @>/);
-  assert.ok(registration.parameters.includes(JSON.stringify(PIPELINE_VERSIONS)));
+  assert.ok(registration.parameters.includes(JSON.stringify(taskResultVersions('standardization'))));
+  assert.equal(Object.hasOwn(taskResultVersions('standardization'), 'tagPrompt'), false);
   assert.ok(registration.parameters.includes(21n));
   const superseded = f.queries.find(query => query.sql.includes('update ai_standardization_executions as execution') && query.parameters.includes('superseded'));
   assert.ok(superseded);

@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Inject, Param, Patch, Post, Query, UseGuards, ValidationPipe } from '@nestjs/common';
-import { Allow, ArrayMaxSize, ArrayNotEmpty, IsArray, IsBoolean, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
-import { Transform } from 'class-transformer';
+import { Allow, ArrayMaxSize, ArrayNotEmpty, IsArray, IsBoolean, IsIn, IsNotEmpty, IsOptional, IsString, Matches, MaxLength, ValidateNested } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { parsePositiveBigint } from '../common/pagination.js';
 import { DomainValidationError } from '../common/errors.js';
@@ -8,7 +8,7 @@ import { readTagQueryValue, validateProductTags } from '../products/product-tags
 import type { TagValue } from '@price-comparison/catalog/purchase-attributes';
 import { AdminRepository } from './admin.repository.js';
 import type { AdminAiJobRow, AdminProductRow, AdminRunHistoryRow, AdminShopRow, AdminStandardProductRow, AdminTagRow } from './admin.repository.js';
-import type { AiJobListFilter, PlatformListFilter, ProductListFilter, RunHistoryListFilter, ShopListFilter, StandardProductListFilter, TagListFilter } from './admin.repository.js';
+import type { AiJobListFilter, PlatformListFilter, ProductListFilter, RunHistoryListFilter, ShopListFilter, StandardProductListFilter, TagListFilter, ProcessingStats } from './admin.repository.js';
 import {
   AdminPageQueryDto,
   ListAiJobsQueryDto,
@@ -62,6 +62,10 @@ interface ProductResponse {
   readonly url: string;
   readonly imageUrl: string | null;
   readonly updatedAt: Date;
+  readonly contentChangedAt: Date;
+  readonly contentVersion: string;
+  readonly contentFingerprint: string;
+  readonly standardizationRevision: string;
   readonly deletedAt: Date | null;
   readonly standardProductName: string | null;
   readonly standardizationOutcome: 'classified' | 'cannot_process' | null;
@@ -142,6 +146,19 @@ class PlatformBatchStatusDto {
 }
 class StandardProductMergeDto { @IsString() targetId!: string; @IsArray() @ArrayNotEmpty() @IsString({ each: true }) sourceIds!: string[]; @IsOptional() @IsBoolean() confirmEvidenceConflict?: boolean }
 class StandardProductBindDto { @IsArray() @ArrayNotEmpty() @IsString({ each: true }) productIds!: string[]; @IsString() standardProductId!: string; @IsOptional() @IsBoolean() confirmOwnershipChange?: boolean; @IsOptional() @IsBoolean() confirmEvidenceConflict?: boolean }
+class ProductReviewVersionDto {
+  @Matches(/^[1-9]\d*$/u) id!: string;
+  @Matches(/^\d+$/u) @MaxLength(19) contentVersion!: string;
+  @IsString() @IsNotEmpty() @MaxLength(128) contentFingerprint!: string;
+  @Matches(/^\d+$/u) @MaxLength(19) standardizationRevision!: string;
+}
+class ProductReviewDto {
+  @IsIn(['quarantine', 'exclude']) action!: 'quarantine' | 'exclude';
+  @Transform(({ value }: { value: unknown }) => typeof value === 'string' ? value.trim() : value)
+  @IsString() @IsNotEmpty() @MaxLength(500) reason!: string;
+  @IsArray() @ArrayNotEmpty() @ArrayMaxSize(500) @ValidateNested({ each: true }) @Type(() => ProductReviewVersionDto)
+  products!: ProductReviewVersionDto[];
+}
 class TagBindDto { @IsArray() @ArrayNotEmpty() @IsString({ each: true }) productIds!: string[]; @IsString() name!: string; @Allow() value!: TagValue }
 class TagMutationDto { @IsString() name!: string; @Allow() value!: TagValue; @IsOptional() @IsString() nextName?: string; @IsOptional() @Allow() nextValue?: TagValue }
 class StandardProductPatchDto {
@@ -171,7 +188,7 @@ export class AdminController {
   }
 
   @Get('products')
-  async listProducts(@Query(new ValidationPipe({ expectedType: ListProductsQueryDto, transform: true, whitelist: true, forbidNonWhitelisted: true })) query: ListProductsQueryDto): Promise<PageResponse<ProductResponse>> {
+  async listProducts(@Query(new ValidationPipe({ expectedType: ListProductsQueryDto, transform: true, whitelist: true, forbidNonWhitelisted: true })) query: ListProductsQueryDto): Promise<PageResponse<ProductResponse> & { processingStats?: ProcessingStats }> {
     const filter: ProductListFilter = {
       ...pageRequest(query),
       ...(query.standardProductId === undefined ? {} : { standardProductId: parseId(query.standardProductId, 'standardProductId') }),
@@ -179,10 +196,28 @@ export class AdminController {
       ...(query.keyword === undefined ? {} : { keyword: query.keyword }),
       ...(query.standardized === undefined ? {} : { standardized: query.standardized }),
       ...(query.pending === undefined ? {} : { pending: query.pending }),
+      ...(query.processingStatus === undefined ? {} : { processingStatus: query.processingStatus }),
+      ...(query.processingReason === undefined ? {} : { processingReason: query.processingReason }),
+      ...(query.minAgeHours === undefined ? {} : { minAgeHours: query.minAgeHours }),
       ...(query.deleted === undefined ? {} : { deleted: query.deleted }),
     };
     const page = await this.service.listProducts(filter);
-    return pageOf(page.items.map(toProductResponse), page);
+    return { ...pageOf(page.items.map(toProductResponse), page),
+      ...(page.processingStats ? { processingStats: page.processingStats } : {}) };
+  }
+
+  @Post('products/review')
+  async reviewProducts(@Body(new ValidationPipe({ expectedType: ProductReviewDto, transform: true, whitelist: true, forbidNonWhitelisted: true })) body: ProductReviewDto) {
+    const version = (value: string) => {
+      if (!/^\d+$/u.test(value) || BigInt(value) > MAX_POSTGRESQL_BIGINT) {
+        throw new DomainValidationError('INVALID_PRODUCT_VERSION', '商品资料版本无效');
+      }
+      return BigInt(value);
+    };
+    return this.service.reviewProducts(body.products.map(product => ({
+      id: parseId(product.id, 'productId'), contentVersion: version(product.contentVersion),
+      contentFingerprint: product.contentFingerprint, standardizationRevision: version(product.standardizationRevision),
+    })), body.action, body.reason);
   }
 
   @Get('standard-products')
@@ -385,6 +420,10 @@ function toProductResponse(row: AdminProductRow): ProductResponse {
     url: row.url,
     imageUrl: row.image_url,
     updatedAt: row.updated_at,
+    contentChangedAt: row.content_changed_at,
+    contentVersion: String(row.content_version),
+    contentFingerprint: row.content_fingerprint,
+    standardizationRevision: String(row.standardization_revision),
     deletedAt: row.deleted_at,
     standardProductName: row.standard_product_name,
     standardizationOutcome: row.standardization_outcome ?? null,

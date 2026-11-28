@@ -4,10 +4,12 @@ import { DATABASE } from '../database/database.providers.js';
 import type { DatabaseSchema, StandardizationOutboxTable } from '../database/types.js';
 import { AiRepository } from '../ai/ai.repository.js';
 import { recoverAbandonedStandardizationBatches, recoverStandardizationFinalization, scheduleAttributeJobs } from '../ai/standardization-finalizer.js';
+import { recoverStaleAiJobs } from '../ai/ai-stale-jobs.js';
 import { hasUsableOffer } from '../ai/offer-eligibility.js';
 import { hasPublishedAssignment } from '../ai/product-standardization-state.js';
 import { cancelDeletedProductOutbox } from '../products/product-name-deletion.js';
 import { reconcileNameConsensus } from './name-consensus-repair.js';
+import { readSourceChangeReusedProducts } from './decision-history.js';
 
 export type StandardizationOutboxRow = Selectable<StandardizationOutboxTable>;
 export type OutboxClaim = Pick<StandardizationOutboxRow, 'id' | 'attempts' | 'claim_token'>;
@@ -18,12 +20,13 @@ export interface CreatedIncrementalJob { id: bigint; sourceOutboxIds: bigint[] }
 export class StandardizationRepository {
   constructor(@Inject(DATABASE) private readonly database: Kysely<DatabaseSchema>, @Inject(AiRepository) private readonly ai: AiRepository) {}
 
-  /** Abandoned batches must reach a terminal state before finalization rescans jobs in the same sweep. */
+  /** Retire obsolete jobs before recovering abandoned batches and finalizing current work. */
   async recoverFinalization(limit = 100): Promise<number> {
     await cancelDeletedProductOutbox(this.database);
+    const stale = await recoverStaleAiJobs(this.database, limit);
     const abandoned = await recoverAbandonedStandardizationBatches(this.database, limit);
     const finalized = await recoverStandardizationFinalization(this.database, limit);
-    return abandoned + finalized;
+    return stale + abandoned + finalized;
   }
 
   /** Same-name majority repair without model calls; skipped while live writers hold the tables. */
@@ -141,6 +144,8 @@ export class StandardizationRepository {
       const published = restoredIds.length ? await tx.selectFrom('products as p').select('p.id')
         .where('p.id', 'in', restoredIds).where(hasPublishedAssignment()).execute() : [];
       const publishedIds = new Set(published.map(product => product.id));
+      const reusedIds = await readSourceChangeReusedProducts(tx, [...new Set(active.map(row => row.product_id))]);
+      reusedIds.forEach(id => publishedIds.add(id));
       const job = await this.ai.createJob({
         model: process.env.AI_MODEL?.trim() ?? '', productIds: [...new Set(active.map(row => row.product_id))].filter(id => !publishedIds.has(id)),
         scopeShopId: shops.length === 1 ? shops[0]!.id : null,
@@ -148,7 +153,8 @@ export class StandardizationRepository {
         jobType: 'incremental', priority: input.priority, triggerEventId: active[0]!.event_id,
         sourceEvents: active.map(row => ({ productId: row.product_id, eventId: row.event_id })),
       }, tx);
-      if (restoredIds.length) await scheduleAttributeJobs(tx, job.id, process.env.AI_MODEL?.trim() ?? '', restoredIds);
+      const attributeIds = [...new Set([...restoredIds, ...reusedIds])];
+      if (attributeIds.length) await scheduleAttributeJobs(tx, job.id, process.env.AI_MODEL?.trim() ?? '', attributeIds);
       input.signal?.throwIfAborted();
       const ids = active.map(row => row.id);
       const acknowledged = await tx.updateTable('standardization_outbox').set({ status: 'succeeded', claimed_by: null, lease_until: null, claim_token: null, last_error: null })

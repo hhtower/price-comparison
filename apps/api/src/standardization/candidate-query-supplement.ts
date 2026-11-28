@@ -31,6 +31,7 @@ export function candidateQuerySupplement(query: CandidateSearchQuery): string | 
 
   // Generic plan words require platform evidence; a different sales-title brand wins.
   if (!OPENAI.test(`${primary} ${text}`) || OTHER_PLATFORM.test(primary)) return undefined;
+  if (/资格|教程|代绑|绑卡服务|优惠码|折扣码/u.test(primary)) return undefined;
   const team = primary.match(/(?<![a-z])(?:team|business)(?=[^a-z]|$|x[\d.])/u);
   if (!team) return undefined;
   const before = primary.slice(0, team.index).match(/([\d.]+)\s*[x×倍]\s*$/u);

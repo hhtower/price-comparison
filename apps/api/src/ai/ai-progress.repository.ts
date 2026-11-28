@@ -1,9 +1,12 @@
 import { sql, type Kysely, type Transaction } from 'kysely';
 import { isAttributeJobType, type DatabaseSchema } from '../database/types.js';
 import { MEMBERSHIP_KINDS } from '@price-comparison/catalog/membership-policy';
+import { currentExecutionPipeline, STALE_PIPELINE_REASON } from './pipeline-versions.js';
+import { sanitizeTagAuditText } from './tag-extraction-result.js';
 
 export interface ProgressSnapshot {
   jobId: string; jobType: string; version: string; phase: string; status: string;
+  staleReason?: string | null; error?: string | null;
   total: string; queued: string; running: string; processed: string; succeeded: string; failed: string;
   rawProductCount: number; uniqueInputCount: number;
   requests: { totalBatches: number; queuedBatches: number; runningBatches: number; succeededBatches: number; failedBatches: number; cancelledBatches: number; confirmed: number; unknown: number; budgetUsed: number; budgetLimit: number };
@@ -48,7 +51,8 @@ export async function incrementJobProgress(tx: ProgressDb, input: ProgressDeltas
 
 export async function getJobProgress(db: ProgressDb, jobId: bigint, since?: bigint): Promise<ProgressSnapshot | null> {
   const row = await sql<Record<string, unknown>>`
-    select j.job_type, members.*, p.job_id,p.version,j.phase,j.status,p.total,p.queued,p.running,p.processed,p.succeeded,p.failed,p.updated_at,
+    select j.job_type, j.error, ${currentExecutionPipeline()} as pipeline_current,
+      members.*, p.job_id,p.version,j.phase,j.status,p.total,p.queued,p.running,p.processed,p.succeeded,p.failed,p.updated_at,
       inputs.unique_input_count,
       batches.batch_total,batches.batch_queued,batches.batch_running,batches.batch_succeeded,batches.batch_failed,batches.batch_cancelled,
       batches.confirmed_requests,batches.unknown_requests,batches.request_budget_used,batches.request_budget_limit,
@@ -148,6 +152,8 @@ export function progressSnapshotFromRow(row: Record<string, unknown>): ProgressS
     } } : {}),
     ...(tag || !attribute ? { reviewStages: { generationCompleted: num(row.extraction_completed), reviewQueued: num(row.review_queued), reviewRunning: num(row.review_running), reviewCompleted: num(row.review_completed), publicationQueued: num(row.publication_queued) } } : {}),
     jobId: str(row.job_id), jobType: String(row.job_type ?? ''), version: str(row.version), phase: String(row.phase ?? 'standardizing'), status: String(row.status),
+    staleReason: row.pipeline_current === false ? STALE_PIPELINE_REASON : null,
+    error: typeof row.error === 'string' ? sanitizeTagAuditText(row.error) : null,
     total: str(attribute ? row.member_total : row.total), queued: str(attribute ? row.member_queued : row.queued), running: str(attribute ? row.member_running : row.running), processed: str(attribute ? terminal : row.processed), succeeded: str(attribute ? terminal - tagResults.failed! - tagResults.cancelled! - tagResults.unrecorded! - tagResults.partial_success! : row.succeeded), failed: str(attribute ? tagResults.failed : row.failed),
     rawProductCount: num(attribute ? row.member_total : row.total), uniqueInputCount: num(row.unique_input_count),
     requests: { totalBatches: num(row.batch_total), queuedBatches: num(row.batch_queued), runningBatches: num(row.batch_running), succeededBatches: num(row.batch_succeeded), failedBatches: num(row.batch_failed), cancelledBatches: num(row.batch_cancelled), confirmed: num(row.confirmed_requests), unknown: num(row.unknown_requests), budgetUsed: num(row.request_budget_used), budgetLimit: num(row.request_budget_limit) },

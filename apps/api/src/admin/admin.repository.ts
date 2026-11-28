@@ -1,5 +1,4 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { hasUsableOffer } from '../ai/offer-eligibility.js';
 import { isCanonicalProductTag, PRODUCT_TAG_RULES } from '@price-comparison/catalog/product-tag-policy';
 import { tagValueKey, type TagValue } from '@price-comparison/catalog/purchase-attributes';
 import { validateProductTags } from '../products/product-tags.js';
@@ -8,8 +7,9 @@ import { canonicalProductDisplayName, CATALOG_DISPLAY_SEARCH_LABELS } from '@pri
 import { advanceAdminDisplayRevision } from './membership-tag-edit.js';
 import { recordManualDecisions } from '../standardization/decision-history.js';
 import { publicationEvidenceConflict } from '../standardization/publication-evidence.js';
-import { productProcessingSummary, productStandardizationOutcome, type ProductProcessingState, type ProductProcessingSummary } from '../ai/product-standardization-state.js';
-import { PIPELINE_VERSIONS, STANDARDIZATION_POLICY_VERSION } from '../ai/pipeline-versions.js';
+import { productProcessingState, productProcessingReason, productProcessingSummary, productStandardizationOutcome, hasPublishedAssignment,
+  hasManualIsolation, hasCurrentRelayExclusion, PROCESSING_REASON_CODES, type ProductProcessingSummary } from '../ai/product-standardization-state.js';
+import { lostStandardizationResults } from '../ai/standardization-result-source.js';
 import { sql, type Kysely, type Transaction } from 'kysely';
 import { DomainValidationError } from '../common/errors.js';
 import { DATABASE } from '../database/database.providers.js';
@@ -45,6 +45,22 @@ export interface ProductListFilter extends PageRequest {
   readonly standardized?: boolean;
   readonly pending?: boolean;
   readonly deleted?: boolean;
+  readonly processingStatus?: 'pending' | 'quarantine' | 'exclude';
+  readonly processingReason?: string;
+  readonly minAgeHours?: number;
+}
+
+export interface ProcessingStats {
+  readonly total: number;
+  readonly oldestContentChangedAt: string | null;
+  readonly reasons: readonly { reasonCode: string; count: number }[];
+}
+export type AdminProductPage = CursorPage<AdminProductRow> & { processingStats?: ProcessingStats };
+export interface ProductReviewVersion {
+  readonly id: bigint;
+  readonly contentVersion: bigint;
+  readonly contentFingerprint: string;
+  readonly standardizationRevision: bigint;
 }
 
 export interface StandardProductListFilter extends PageRequest {
@@ -108,6 +124,7 @@ export interface AdminProductRow {
   readonly url: string;
   readonly image_url: string | null;
   readonly updated_at: Date;
+  readonly content_changed_at: Date;
   readonly deleted_at: Date | null;
   readonly standard_product_name: string | null;
   readonly standardization_outcome?: 'classified' | 'cannot_process' | null;
@@ -237,42 +254,48 @@ export class AdminRepository {
     return buildCursorPage(await query.limit(page.limit + 1).execute(), page.limit);
   }
 
-  async listProducts(filter: ProductListFilter = {}): Promise<CursorPage<AdminProductRow>> {
-    if (filter.pending === undefined) return this.listProductPage(this.database, filter);
+  async listProducts(filter: ProductListFilter = {}): Promise<AdminProductPage> {
+    const queue = filter.pending === true || filter.processingStatus !== undefined;
+    if (filter.processingStatus !== undefined && filter.pending !== undefined) {
+      throw new DomainValidationError('INVALID_PROCESSING_FILTER', '请只选择一种处理状态筛选');
+    }
+    if ((filter.processingReason !== undefined || filter.minAgeHours !== undefined) && !queue) {
+      throw new DomainValidationError('INVALID_PROCESSING_FILTER', '处理原因和等待时间筛选需要选择处理队列');
+    }
+    if (filter.processingReason !== undefined && !(PROCESSING_REASON_CODES as readonly string[]).includes(filter.processingReason)
+      || filter.minAgeHours !== undefined && (!Number.isSafeInteger(filter.minAgeHours) || filter.minAgeHours < 0 || filter.minAgeHours > 8760)) {
+      throw new DomainValidationError('INVALID_PROCESSING_FILTER', '处理原因或等待时间筛选无效');
+    }
+    if (filter.pending === undefined && !queue) return this.listProductPage(this.database, filter);
     return this.database.transaction().setIsolationLevel('repeatable read').execute(async transaction => {
       // JIT compilation costs more than execution for this interactive status query.
       await sql`set local jit = off`.execute(transaction);
       const page = await this.listProductPage(transaction, filter);
-      if (!filter.pending || !page.items.length) return page;
-      const states = await transaction.selectFrom('products as p')
-        .select(['p.id', sql<ProductProcessingState>`(
-          select jsonb_build_object(
-            'reasonCode', case
-              when p.standardization_locked or (d.evidence_known and d.content_version=p.content_version and d.content_fingerprint=p.content_fingerprint) then 'manual_decision_preserved'
-              when not ${hasUsableOffer()} then 'offer_unavailable'
-              when r.job_id is null then 'not_processed'
-              when r.content_version is distinct from p.content_version or im.content_version is distinct from p.content_version
-                or r.fingerprint is distinct from p.content_fingerprint or im.fingerprint is distinct from p.content_fingerprint
-                or im.standardization_revision is distinct from p.standardization_revision then 'source_changed'
-              when r.status='unclassified' then coalesce(r.reason_code, 'other_unclassified') else 'unassigned' end,
-            'reason', r.reason, 'evidence', r.evidence, 'requestError', b.error, 'manualReason', d.reason)
-          from (select 1) anchor
-          left join lateral (select evidence_known, content_version, content_fingerprint, reason
-            from product_standardization_decisions where product_id=p.id order by id desc limit 1) d on true
-          left join lateral (select result.job_id, result.batch_id, result.product_id, result.content_version, result.fingerprint,
-              result.status, result.reason_code, result.reason, result.evidence
-            from ai_standardization_results result join ai_jobs result_job on result_job.id=result.job_id
-            where result.product_id=p.id and result_job.prompt_version=${PIPELINE_VERSIONS.prompt}
-              and result_job.rule_version=${STANDARDIZATION_POLICY_VERSION}
-              and result_job.pipeline_versions @> ${JSON.stringify(PIPELINE_VERSIONS)}::jsonb
-            order by result.job_id desc limit 1) r on true
-          left join ai_job_input_members im on im.job_id=r.job_id and im.product_id=p.id
-          left join ai_job_batches b on b.id=r.batch_id
-        )`.as('processing_state')])
-        .where('p.id', 'in', page.items.map(item => item.id)).execute();
+      if (!queue) return page;
+      const states = page.items.length ? await transaction.selectFrom('products as p')
+        .select(['p.id', productProcessingState().as('processing_state')])
+        .where('p.id', 'in', page.items.map(item => item.id)).execute() : [];
       const summaries = new Map(states.map(row => [row.id, productProcessingSummary(row.processing_state)]));
-      return { ...page, items: page.items.map(item => ({ ...item, processing_summary: summaries.get(item.id) })) };
+      const processingStats = await this.processingStats(transaction, filter);
+      return { ...page, processingStats, items: page.items.map(item => ({ ...item, processing_summary: summaries.get(item.id) })) };
     });
+  }
+
+  private async processingStats(database: Kysely<DatabaseSchema>, filter: ProductListFilter): Promise<ProcessingStats> {
+    const rows = await database
+      .with(cte => cte('queue_lost_results').materialized(), () => sql`(${lostStandardizationResults()})`)
+      .with(cte => cte('queue_states').materialized(), db => db.selectFrom('products as p')
+        .select(['p.content_changed_at', productProcessingReason('p',
+          sql`select * from queue_lost_results where product_id=p.id`).as('reason_code')])
+        .where(productListPredicate(filter, 'p')))
+      .selectFrom('queue_states')
+      .select(['reason_code',
+        sql<string>`count(*)`.as('count'), sql<Date | null>`min(content_changed_at)`.as('oldest')])
+      .groupBy('reason_code').orderBy('reason_code').execute();
+    const dates = rows.flatMap(row => row.oldest ? [row.oldest.getTime()] : []);
+    return { total: rows.reduce((total, row) => total + Number(row.count), 0),
+      oldestContentChangedAt: dates.length ? new Date(Math.min(...dates)).toISOString() : null,
+      reasons: rows.map(row => ({ reasonCode: row.reason_code, count: Number(row.count) })) };
   }
 
   private async listProductPage(database: Kysely<DatabaseSchema>, filter: ProductListFilter): Promise<CursorPage<AdminProductRow>> {
@@ -283,9 +306,9 @@ export class AdminRepository {
       .select([
         'products.id', 'products.shop_id', 'products.external_id', 'products.name', 'products.spec',
         'products.source_category', 'products.source_data', 'products.normalized_key', 'products.url',
-        'products.image_url', 'products.updated_at', 'products.deleted_at',
+        'products.image_url', 'products.updated_at', 'products.content_changed_at', 'products.deleted_at',
         'products.content_version', 'products.content_fingerprint', 'products.standardization_revision', 'products.membership_features',
-        (filter.pending === true ? sql<null>`null` : productStandardizationOutcome('products')).as('standardization_outcome'),
+        (filter.pending === true || filter.processingStatus === 'pending' ? sql<null>`null` : productStandardizationOutcome('products')).as('standardization_outcome'),
         'feature_shop.name as shop_name', 'feature_shop.url as shop_url',
         'feature_shop.protocol as shop_protocol', 'feature_shop.platform as shop_platform',
         sql<string | null>`(select sp.name from standard_product_members m join standard_products sp on sp.id = m.standard_product_id where m.product_id = products.id limit 1)`.as('standard_product_name'),
@@ -296,36 +319,9 @@ export class AdminRepository {
       ])
       .orderBy('products.id', 'asc');
 
-    let query = details.where('products.deleted_at', filter.deleted ? 'is not' : 'is', null);
-
-    if (filter.shopId !== undefined) query = query.where('products.shop_id', '=', filter.shopId);
-    if (filter.standardProductId !== undefined) {
-      query = query.where(({ exists, selectFrom }) => exists(
-        selectFrom('standard_product_members as member').select('member.product_id')
-          .whereRef('member.product_id', '=', 'products.id')
-          .where('member.standard_product_id', '=', filter.standardProductId!),
-      ));
-    }
-    if (filter.keyword) {
-      const pattern = containsPattern(filter.keyword);
-      query = query.where(({ eb, or }) => or([
-        eb('products.name', 'ilike', pattern),
-        eb('products.external_id', 'ilike', pattern),
-      ]));
-    }
-    if (filter.standardized !== undefined) {
-      query = query
-        .leftJoin('standard_product_members as standard_member', (join) =>
-          join.onRef('standard_member.product_id', '=', 'products.id'))
-        .where(
-          'standard_member.product_id',
-          filter.standardized ? 'is not' : 'is',
-          null,
-        );
-    }
-    if (filter.pending !== undefined) {
-      query = query.where(productStandardizationOutcome('products'), filter.pending ? 'is' : 'is not', null);
-    }
+    let query = details.where(productListPredicate(filter, 'products'));
+    if (filter.processingReason) query = query.where(productProcessingReason('products'), '=', filter.processingReason);
+    if (filter.minAgeHours !== undefined) query = query.where(sql<boolean>`products.content_changed_at <= now() - (${filter.minAgeHours} * interval '1 hour')`);
     if (page.afterId !== undefined) query = query.where('products.id', '>', page.afterId);
     if (page.page !== undefined) {
       // Reuse eligibility once, keeping wide JSON and detail subqueries outside the full result scope.
@@ -596,7 +592,7 @@ export class AdminRepository {
     let query = this.database.selectFrom('products')
       .innerJoin('product_tags', 'product_tags.product_id', 'products.id')
       .innerJoin('shops', 'shops.id', 'products.shop_id')
-      .select(['products.id', 'products.shop_id', 'products.external_id', 'products.name', 'products.spec', 'products.source_category', 'products.source_data', 'products.normalized_key', 'products.url', 'products.image_url', 'products.updated_at', 'products.deleted_at', 'shops.name as shop_name',
+      .select(['products.id', 'products.shop_id', 'products.external_id', 'products.name', 'products.spec', 'products.source_category', 'products.source_data', 'products.normalized_key', 'products.url', 'products.image_url', 'products.updated_at', 'products.content_changed_at', 'products.deleted_at', 'shops.name as shop_name',
         'shops.url as shop_url', 'shops.protocol as shop_protocol', 'shops.platform as shop_platform',
         'products.content_version', 'products.content_fingerprint', 'products.standardization_revision', 'products.membership_features',
         publishedAiMembership.as('is_ai_membership'),
@@ -846,9 +842,9 @@ export class AdminRepository {
       for (const id of [...new Set(productIds.map(String))].map(BigInt).sort((a, b) => a < b ? -1 : 1)) {
         const product = await tx.selectFrom('products').select(['id', 'deleted_at', 'name', 'spec', 'source_data', 'content_version', 'content_fingerprint', 'standardization_revision', 'membership_features']).where('id', '=', id).forUpdate().executeTakeFirst();
         if (!product || product.deleted_at) { conflicts.push({ id: id.toString(), reason: '原始商品不存在或已删除' }); continue; }
-        const membership = await tx.selectFrom('standard_product_members').select('standard_product_id').where('product_id', '=', id).forUpdate().executeTakeFirst();
-        if (membership?.standard_product_id === standardProductId) { skipped.push(id.toString()); continue; }
-        if (membership && !confirmOwnershipChange) { conflicts.push({ id: id.toString(), reason: `当前属于标准商品 ${membership.standard_product_id}` }); continue; }
+        const membership = await tx.selectFrom('standard_product_members').select(['standard_product_id', 'publication_state']).where('product_id', '=', id).forUpdate().executeTakeFirst();
+        if (membership?.standard_product_id === standardProductId && membership.publication_state === 'published') { skipped.push(id.toString()); continue; }
+        if (membership && membership.standard_product_id !== standardProductId && !confirmOwnershipChange) { conflicts.push({ id: id.toString(), reason: `当前属于标准商品 ${membership.standard_product_id}` }); continue; }
         // Contradictory shop text is reported per item; an admin may confirm the binding after reading it.
         const evidenceConflict = confirmEvidenceConflict ? null : publicationEvidenceConflict({ name: product.name, spec: product.spec, sourceData: product.source_data });
         if (evidenceConflict) { conflicts.push({ id: id.toString(), reason: `发布证据冲突：${evidenceConflict}` }); continue; }
@@ -863,6 +859,43 @@ export class AdminRepository {
       }
     });
     return { success, skipped, conflicts, ...(notice ? { notice } : {}) };
+  }
+
+  async reviewProducts(products: readonly ProductReviewVersion[], action: 'quarantine' | 'exclude', reason: string): Promise<AdminBatchResult> {
+    if (!['quarantine', 'exclude'].includes(action) || !reason.trim() || reason.trim().length > 500
+      || !products.length || products.length > 500 || new Set(products.map(p => String(p.id))).size !== products.length) {
+      throw new DomainValidationError('INVALID_MANUAL_REVIEW', '请提供不重复的商品及明确的审核原因');
+    }
+    const success: string[] = [], conflicts: Array<{ id: string; reason: string }> = [];
+    await this.database.transaction().execute(async tx => {
+      const affected = new Set<bigint>();
+      for (const expected of [...products].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
+        const product = await tx.selectFrom('products').select(['id', 'deleted_at', 'content_version', 'content_fingerprint',
+          'standardization_revision', 'standardization_locked']).where('id', '=', expected.id).forUpdate().executeTakeFirst();
+        const id = String(expected.id);
+        if (!product || product.deleted_at) { conflicts.push({ id, reason: '原始商品不存在或已删除' }); continue; }
+        if (product.standardization_locked) { conflicts.push({ id, reason: '商品有持续人工锁，请先核对锁定决定' }); continue; }
+        if (product.content_version !== expected.contentVersion || product.content_fingerprint !== expected.contentFingerprint
+          || product.standardization_revision !== expected.standardizationRevision) {
+          conflicts.push({ id, reason: '商品资料或审核结果已变化，请刷新后重新核验' }); continue;
+        }
+        const member = await tx.selectFrom('standard_product_members').select('standard_product_id')
+          .where('product_id', '=', product.id).executeTakeFirst();
+        await recordManualDecisions(tx, [product.id], { action, standardProductId: null, reason: reason.trim() });
+        await tx.deleteFrom('standard_product_members').where('product_id', '=', product.id).execute();
+        if (member) affected.add(member.standard_product_id);
+        success.push(id);
+      }
+      if (success.length) {
+        await bumpCatalogVersion(tx);
+        if (affected.size) {
+          const catalog = await tx.selectFrom('standardization_catalog_versions').select('alias_policy_version')
+            .where('id', '=', 1).executeTakeFirstOrThrow();
+          await recordCandidateCatalogChanges(tx, [...affected], catalog.alias_policy_version);
+        }
+      }
+    });
+    return { success, skipped: [], conflicts };
   }
 
   private async requireEnabledPlatform(tx: Transaction<DatabaseSchema>, name: string): Promise<void> {
@@ -898,6 +931,29 @@ async function assertTagReplacement(tx: Transaction<DatabaseSchema>, productId: 
 
 function containsPattern(value: string): string {
   return `%${value.replace(/[\\%_]/g, '\\$&')}%`;
+}
+
+function productListPredicate(filter: ProductListFilter, product: string) {
+  const field = (name: string) => sql.ref(`${product}.${name}`);
+  const conditions = [filter.deleted ? sql<boolean>`${field('deleted_at')} is not null` : sql<boolean>`${field('deleted_at')} is null`];
+  if (filter.shopId !== undefined) conditions.push(sql<boolean>`${field('shop_id')}=${filter.shopId}`);
+  if (filter.standardProductId !== undefined) conditions.push(sql<boolean>`exists(select 1 from standard_product_members member
+    where member.product_id=${field('id')} and member.standard_product_id=${filter.standardProductId})`);
+  if (filter.keyword) {
+    const pattern = containsPattern(filter.keyword);
+    conditions.push(sql<boolean>`(${field('name')} ilike ${pattern} or ${field('external_id')} ilike ${pattern})`);
+  }
+  if (filter.standardized !== undefined) conditions.push(filter.standardized
+    ? hasPublishedAssignment(product) : sql<boolean>`not ${hasPublishedAssignment(product)}`);
+  const status = filter.processingStatus ?? (filter.pending ? 'pending' : undefined);
+  if (status === 'pending') conditions.push(sql<boolean>`${productStandardizationOutcome(product)} is null`);
+  else if (status === 'quarantine' || status === 'exclude') {
+    const manual = sql<boolean>`(${hasManualIsolation(product)} and (select action from product_standardization_decisions
+      where product_id=${field('id')} order by id desc limit 1)=${status})`;
+    conditions.push(sql<boolean>`not ${hasPublishedAssignment(product)}`);
+    conditions.push(status === 'exclude' ? sql<boolean>`(${manual} or ${hasCurrentRelayExclusion(product)})` : manual);
+  } else if (filter.pending === false) conditions.push(sql<boolean>`${productStandardizationOutcome(product)} is not null`);
+  return sql<boolean>`(${sql.join(conditions, sql` and `)})`;
 }
 
 interface TagCursorPayload {

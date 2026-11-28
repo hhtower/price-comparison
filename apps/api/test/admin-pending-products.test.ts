@@ -4,7 +4,7 @@ import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQue
 import { AdminRepository } from '../src/admin/admin.repository.js';
 import type { DatabaseSchema } from '../src/database/types.js';
 import { productProcessingSummary } from '../src/ai/product-standardization-state.js';
-import { PIPELINE_VERSIONS, STANDARDIZATION_POLICY_VERSION } from '../src/ai/pipeline-versions.js';
+import { PIPELINE_VERSIONS, STANDARDIZATION_POLICY_VERSION, taskResultVersions } from '../src/ai/pipeline-versions.js';
 
 test('pending lists disable JIT only within their transaction and fetch summaries after pagination', async () => {
   const queries: CompiledQuery[] = [];
@@ -15,6 +15,7 @@ test('pending lists disable JIT only within their transaction and fetch summarie
         if (query.sql.includes('as "processing_state"')) {
           return { rows: [{ id: 1n, processing_state: { reasonCode: 'request_outcome_unknown', requestError: 'timed out after 60000ms secret upstream body' } }] };
         }
+        if (query.sql.includes('as "reason_code"')) return { rows: [{ reason_code: 'request_outcome_unknown', count: '3', oldest: new Date('2026-11-01T00:00:00Z') }] };
         return { rows: query.sql.includes('from "products"') ? [{ id: 1n, _total: 3 }] : [] };
       } };
     }
@@ -32,13 +33,29 @@ test('pending lists disable JIT only within their transaction and fetch summarie
     });
     assert.equal(queries[0]?.sql, 'set local jit = off');
     const summary = queries.find(query => query.sql.includes('as "processing_state"'))!;
-    assert.deepEqual(summary.parameters, [PIPELINE_VERSIONS.prompt, STANDARDIZATION_POLICY_VERSION, JSON.stringify(PIPELINE_VERSIONS), 1n]);
+    assert.ok(summary.parameters.includes(PIPELINE_VERSIONS.prompt));
+    assert.ok(summary.parameters.includes(STANDARDIZATION_POLICY_VERSION));
+    assert.ok(summary.parameters.includes(JSON.stringify(taskResultVersions('standardization'))));
+    assert.equal(summary.parameters.at(-1), 1n);
     assert.ok(queries.indexOf(summary) > queries.findIndex(query => query.sql.includes('limit')));
     queries.length = 0;
     await new AdminRepository(database).listProducts({ page: 1, limit: 1 });
     assert.equal(queries.length, 1, 'raw products do not change JIT or read failure histories');
     assert.ok(!queries[0]!.sql.includes('set local'));
   } finally { await database.destroy(); }
+});
+
+test('manual review queues show the review reason instead of transport audit metadata', () => {
+  const reason = `[codex-offline-manual:review-1] manifest=${'a'.repeat(64)}; Codex user-authorized-offline-rereview-20261120; action=quarantine; unlock=false; allowEvidenceConflict=false; 缺少正式套餐名称，补充账单套餐后重新审核`;
+  assert.deepEqual(productProcessingSummary({ reasonCode: 'manual_quarantine', manualReason: reason }), {
+    reasonCode: 'manual_quarantine', processingDisposition: 'review_required',
+    reason: '缺少正式套餐名称，补充账单套餐后重新审核',
+  });
+  assert.equal(productProcessingSummary({ reasonCode: 'manual_exclude', manualReason: '目录不收录该服务' }).processingDisposition, 'handled');
+  assert.match(productProcessingSummary({ reasonCode: 'assignment_unavailable' }).reason, /标准/);
+  assert.match(productProcessingSummary({ reasonCode: 'policy_stale' }).reason, /版本/);
+  const condition = `${'待补资料'.repeat(65)}；下次核验条件：补充账单`;
+  assert.ok(productProcessingSummary({ reasonCode: 'manual_quarantine', manualReason: condition }).reason.endsWith('补充账单'));
 });
 
 test('processing summaries distinguish stale evidence, manual protection and absent historical reasons', () => {

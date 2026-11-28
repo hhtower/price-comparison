@@ -28,6 +28,7 @@ function fixture(rows: unknown[] = [claim], acknowledged: unknown[] = rows, curr
       return { executeQuery: async (query: CompiledQuery) => {
         queries.push(query);
         options.onQuery?.(query);
+        if(query.sql.startsWith('select') && query.sql.includes('sourceChangeReuse')) return {rows:[]};
         if(query.sql.startsWith('select') && query.sql.includes('"standardization_outbox"')) return {rows:++outboxReads === 1 ? rows : options.lockedRows ?? rows};
         if(query.sql.startsWith('update "standardization_outbox"')) {
           if(query.parameters.includes('queued')) {events.push('defer');return {rows:[],numAffectedRows:1n};}
@@ -81,10 +82,11 @@ test('incremental creation reuses the AI transaction and acknowledges only curre
   assert.match(f.queries[0]!.sql,/claimed_by.*lease_until.*clock_timestamp\(\)/);
   assert.doesNotMatch(f.queries[0]!.sql,/for update|for share/);
   const locks=f.queries.filter(query=>/for update|for share/.test(query.sql));
-  assert.equal(locks.length,3);
+  assert.equal(locks.length,4);
   assert.match(locks[0]!.sql,/from "shops".*order by "id"(?: asc)? for share/);
   assert.match(locks[1]!.sql,/from "products".*order by "id"(?: asc)? for share/s);
   assert.match(locks[2]!.sql,/from "standardization_outbox".*claimed_by.*lease_until.*clock_timestamp\(\).*order by "id"(?: asc)? for update/);
+  assert.match(locks[3]!.sql,/sourceChangeReuse.*for share of "m", "sp" skip locked/s);
   assert.match(f.queries.at(-1)!.sql,/lease_until.*clock_timestamp\(\)/);
   await f.db.destroy();
 });
@@ -102,14 +104,18 @@ test('outbox claims exclude unavailable shops and deleted products without actor
   await f.db.destroy();
 });
 
-test('recoverFinalization fails abandoned batches before scanning for unfinalized jobs',async()=>{
+test('recoverFinalization closes stale jobs before abandoned batches and finalization',async()=>{
   const f=fixture();
   await new StandardizationRepository(f.db,{} as never).recoverFinalization(9);
   const reaper=f.queries.find(query=>query.sql.includes('with abandoned as')&&query.sql.includes('update ai_job_batches'));
+  const stale=f.queries.find(query=>query.sql.includes('select j.id, j.job_type from ai_jobs j'));
   const scan=f.queries.find(query=>query.sql.includes('from "ai_jobs" as "j"'));
+  assert.ok(stale,'stale job recovery must run');
   assert.ok(reaper,'abandoned batch recovery must run');
   assert.ok(scan,'finalization scan must run');
   assert.ok(f.queries.indexOf(reaper)<f.queries.indexOf(scan),'abandoned batches must be terminal before finalization rescans jobs');
+  assert.ok(f.queries.indexOf(stale)<f.queries.indexOf(reaper),'stale jobs must close before abandoned batch recovery');
+  assert.ok(stale.parameters.includes(9));
   assert.ok(reaper.parameters.includes(9));
   await f.db.destroy();
 });

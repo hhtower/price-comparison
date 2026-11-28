@@ -276,8 +276,9 @@ test('text review publishes independently in one request and leaves product labe
   const f = await fixture('text_review');
   const before = await f.stored();
   const batch = await f.next();
-  const lease = await f.claim(batch.id);
+  // This fixture's claim also spends the request; freeze its input before that.
   await f.repo.prepareBatch(batch.id);
+  const lease = await f.claim(batch.id);
   const textReview = {
     answers: Object.fromEntries(DISCLOSURE_KEYS.map(key => [key, false])),
     consistency: Object.fromEntries(CONSISTENCY_KEYS.map(key => [key, false])),

@@ -37,9 +37,11 @@ test('product numbered pages reuse a narrow materialized filter scope for exact 
     assert.ok(!scope.includes('source_data'));
     assert.ok(!scope.includes('jsonb_agg'));
     assert.match(scope, /"products"\."deleted_at" is not null/u);
-    assert.match(scope, /"products"\."shop_id" = /u);
-    assert.match(scope, /"member"\."standard_product_id" = /u);
-    assert.match(scope, /"standard_member"\."product_id" is null/u);
+    assert.match(scope, /"products"\."shop_id"\s*=/u);
+    assert.match(scope, /member\.standard_product_id\s*=/u);
+    assert.match(scope, /not exists \(select 1 from standard_product_members assignment/u);
+    assert.match(scope, /assignment\.publication_state = 'published'/u);
+    assert.match(scope, /standard\.verification_state = 'verified'/u);
     assert.match(scope, /"products"\."id" > /u);
     assert.match(sql, /select count\(\*\) as "_total" from "product_scope"/u);
     assert.match(sql, /"product_page" as \(select "id" from "product_scope" order by "id" asc limit .* offset/u);
@@ -71,15 +73,28 @@ test('product cursor pagination retains ascending IDs and does not count the ent
   } finally { await f.database.destroy(); }
 });
 
-test('pending numbered pages evaluate eligibility in the shared scope only once', async () => {
+test('pending numbered pages share their eligibility scope and read queue statistics separately', async () => {
   const f = fixture([]);
   try {
     await new AdminRepository(f.database).listProducts({ pending: true, page: 1, limit: 20 });
     assert.equal(f.queries[0]!.sql, 'set local jit = off');
-    assert.equal(f.queries.length, 2);
+    assert.equal(f.queries.length, 3);
     const query = f.queries[1]!.sql;
     assert.equal(query.match(/from ai_standardization_results r/gu)?.length, 1);
     assert.match(query, /"product_scope" as materialized/u);
     assert.match(query, /null as "standardization_outcome"/u);
+    assert.match(f.queries[2]!.sql, /"queue_states" as materialized/u);
+  } finally { await f.database.destroy(); }
+});
+
+test('reason filtering and queue counts do not materialize response citations for every product', async () => {
+  const f = fixture([]);
+  try {
+    await new AdminRepository(f.database).listProducts({ pending: true, processingReason: 'invalid_response', page: 1, limit: 10 });
+    const page = f.queries.find(q => q.sql.includes('"product_scope"'))!.sql;
+    const scope = page.slice(0, page.indexOf('), "product_page"'));
+    const stats = f.queries.find(q => q.sql.includes('"queue_states"'))!.sql;
+    assert.doesNotMatch(scope, /'evidence'\s*,\s*r\.evidence/u);
+    assert.doesNotMatch(stats, /'evidence'\s*,\s*r\.evidence/u);
   } finally { await f.database.destroy(); }
 });

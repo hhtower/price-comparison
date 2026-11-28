@@ -217,7 +217,7 @@ test('model refusals cannot create a cannot-process outcome', async () => {
   }
 });
 
-test('old prompt, rule or snapshot results cannot block processing or enter current retry and summaries', async () => {
+test('old prompt, rule or snapshot results cannot block processing or retry and explain the obsolete policy', async () => {
   const { product, job } = await technicalFailure();
   const current = () => db.selectFrom('products as p').select(hasCurrentStandardizationResult().as('current'))
     .where('p.id', '=', product.id).executeTakeFirstOrThrow();
@@ -232,7 +232,7 @@ test('old prompt, rule or snapshot results cannot block processing or enter curr
     assert.equal((await current()).current, false);
     assert.equal((await retry()).total, 0);
     const page = await new AdminRepository(db).listProducts({ pending: true, shopId: product.shop_id, limit: 10 });
-    assert.equal(page.items[0]?.processing_summary?.reasonCode, 'not_processed');
+    assert.equal(page.items[0]?.processing_summary?.reasonCode, 'policy_stale');
     assert.equal(Object.hasOwn(page.items[0]!.processing_summary!, 'evidence'), false);
     assert.equal((await db.selectFrom('ai_standardization_results').select('product_id').where('job_id', '=', job.id).execute()).length, 1);
   }

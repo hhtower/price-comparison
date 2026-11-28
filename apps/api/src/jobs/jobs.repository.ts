@@ -12,6 +12,7 @@ import { currentExecutionPipeline } from '../ai/pipeline-versions.js';
 import { readCrawlerConfig } from '../config/env.js';
 import { readAiStandardizationFeatures } from '../ai/ai-standardization-features.js';
 import { claimAssistantTurns, completeAssistantTurn, failAssistantTurn, heartbeatAssistantTurn } from './assistant-queue.js';
+import { protocolRepairFeedback } from '../ai/protocol-repair.js';
 
 export const QUEUE_TABLES = {
   fetch_run: 'fetch_runs',
@@ -381,7 +382,7 @@ export class JobsRepository {
       await tx.selectFrom('ai_jobs').select('id').where('id', '=', located.job_id).forUpdate().executeTakeFirstOrThrow();
       const batch = await tx.selectFrom('ai_job_batches').select([
         'status', 'step', 'claimed_by', 'claim_token', 'lease_until', 'request_budget_used', 'request_budget_limit',
-        'confirmed_requests', 'unknown_requests',
+        'confirmed_requests', 'unknown_requests', 'response_diagnostic',
       ]).where('id', '=', id).forUpdate().executeTakeFirstOrThrow();
       if (['succeeded', 'failed', 'cancelled'].includes(batch.status)) {
         await finalizeAiJob(tx, located.job_id);
@@ -410,7 +411,8 @@ export class JobsRepository {
         && batch.unknown_requests === 0
         && batch.confirmed_requests === batch.request_budget_used
         && batch.request_budget_used < batch.request_budget_limit;
-      const retry = options.retry === true && (canRetryLocally || canRetryProvider);
+      const canRepairProtocol = retryClass === 'invalid_response' && protocolRepairFeedback(batch) !== undefined;
+      const retry = options.retry === true && (canRetryLocally || canRetryProvider || canRepairProtocol);
       await tx.updateTable('ai_job_batches').set({
         status: completed ? 'succeeded' : retry ? 'queued' : 'failed',
         error: completed ? null : error,

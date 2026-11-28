@@ -32,10 +32,16 @@ const REASONS = {
   human_assignment: '已保留人工归类', product_locked: '商品已锁定，未应用标签', revision_changed: '商品修订已变化，请按最新资料重试',
   manual_decision: '已保留人工决定', missing_id: '模型未返回该商品',
   job_cancelled: '任务已取消', cancelled: '任务已取消', unrecorded: '历史未记录审计结果',
+  stale_pipeline: '任务处理流程已过期，请按当前流程新建任务',
   llm_reviewed: 'LLM 分类复核通过', classification_review_rejected: 'LLM 分类复核拒绝',
 };
 const taskText = (text, noun) => noun !== '标签' && typeof text === 'string' ? text.replaceAll('标签', noun) : text;
 const reasonTitle = (code, noun = '标签') => taskText(code ? REASONS[code] || `未识别原因（${code}），请查看商品依据` : '无诊断原因', noun);
+function staleTaskReason(snapshot, item) {
+  const error = snapshot?.progress?.error || snapshot?.job?.error;
+  return snapshot?.progress?.staleReason || (error?.startsWith('stale_pipeline:') ? error : null)
+    || (item?.configurationCurrent === false && !TERMINAL.has(snapshot?.job?.status ?? item.status) ? REASONS.stale_pipeline : null);
+}
 const fieldTitle = name => PURCHASE_GUIDE_FIELDS[name]?.label || name;
 function resultTitle(outcome, accepted = 0, rejected = 0, noun = '标签') {
   if (noun === '文案') return outcome === 'empty' ? '无可审查文案' : OUTCOMES[outcome] || STATES[outcome] || OUTCOMES.unrecorded;
@@ -184,7 +190,9 @@ function TagTaskOverview({ snapshot, item, shops, actions, title = '任务运行
   const shop = shops?.items?.find(entry => String(entry.id) === String(shopId))?.name;
   const parentId = job?.parent_identity_job_id ?? job?.parentIdentityJobId;
   const completed = job?.status === 'succeeded';
-  const outdated = item?.configurationCurrent === false && !TERMINAL.has(job?.status);
+  const staleReason = staleTaskReason(snapshot, item);
+  const jobError = progress.error || job?.error;
+  const outdated = Boolean(staleReason) && !TERMINAL.has(job?.status);
   const stopped = outdated || ['failed', 'interrupted', 'cancelled', 'ready_with_errors'].includes(job?.status);
   const phase = text ? Number(progress.publication?.totalUnits || 0) > 0 ? 1 : 0
     : Number(stages.reviewQueued || 0) + Number(stages.reviewRunning || 0) > 0 ? 1
@@ -225,7 +233,8 @@ function TagTaskOverview({ snapshot, item, shops, actions, title = '任务运行
           <span aria-hidden="true">{index + 1}</span><div><strong>{label}</strong><small>{detail}</small></div>
         </li>)}
       </ol>
-      {job?.error && !snapshot.errors?.length ? <p className="ai-error" role="alert">{taskText(job.error, noun)}</p> : null}
+      {staleReason ? <p className="ai-config-notice" role="status">{taskText(staleReason, noun)}</p> : null}
+      {jobError && jobError !== staleReason ? <p className="ai-error" role="alert">{taskText(jobError, noun)}</p> : null}
       {snapshot.errors?.length ? <section className="ai-diagnostics" aria-label={`${noun}任务处理记录`}>
         <div className="ai-diagnostic-group"><h4>失败批次</h4><ul className="ai-failure-list">{snapshot.errors.map((error, index) => <li key={index}>
           <div className="ai-failure-heading"><strong>第 {Number(error.batchIndex || 0) + 1} 批</strong><span>{error.step === 'request' ? '模型请求' : error.step || '未知阶段'}</span></div>
@@ -513,6 +522,7 @@ export default function TagExtractionPanel({ shops, onProductsChanged, onRefresh
   const job = snapshot?.job;
   const latest = queue?.items?.[0];
   const current = queue?.items?.find(item => String(item.id) === jobId);
+  const staleReason = staleTaskReason(snapshot, current);
   const refresh = () => run(() => Promise.all([loadQueue(), loadDetail(), onRefreshRuntime?.()]));
   return <section className={`tag-extraction-panel${isHistory ? ' ai-history-panel' : ''}`} aria-label={`${sectionTitle}${isHistory ? "记录" : "管理"}`}>
     {!isHistory ? <div className="ai-task-panel is-standardization">
@@ -572,8 +582,8 @@ export default function TagExtractionPanel({ shops, onProductsChanged, onRefresh
           {error && !dialog ? <p className="ai-error" role="alert">{taskText(error, noun)}</p> : null}
           {connection ? <p role="status">{connection}</p> : null}
           {snapshot ? <div className="tag-panel-actions">
-            {['queued', 'running'].includes(job?.status) ? <button type="button" disabled={busy} onClick={() => run(async () => { await requestJson(`/api/ai/jobs/${jobId}/pause`, { method: 'POST' }); await Promise.all([loadDetail(), loadQueue()]); })}>暂停{noun}任务</button> : null}
-            {job?.status === 'paused' ? <button type="button" disabled={busy || !enabled} onClick={() => run(async () => { await requestJson(`/api/ai/jobs/${jobId}/resume`, { method: 'POST' }); await Promise.all([loadDetail(), loadQueue()]); })}>继续{noun}任务</button> : null}
+            {!staleReason && ['queued', 'running'].includes(job?.status) ? <button type="button" disabled={busy} onClick={() => run(async () => { await requestJson(`/api/ai/jobs/${jobId}/pause`, { method: 'POST' }); await Promise.all([loadDetail(), loadQueue()]); })}>暂停{noun}任务</button> : null}
+            {!staleReason && job?.status === 'paused' ? <button type="button" disabled={busy || !enabled} onClick={() => run(async () => { await requestJson(`/api/ai/jobs/${jobId}/resume`, { method: 'POST' }); await Promise.all([loadDetail(), loadQueue()]); })}>继续{noun}任务</button> : null}
             {!TERMINAL.has(job?.status) ? <button type="button" disabled={busy} onClick={() => run(async () => { await requestJson(`/api/ai/jobs/${jobId}/cancel`, { method: 'POST' }); await Promise.all([loadDetail(), loadQueue()]); })}>取消{noun}任务</button> : null}
           </div> : null}
           {snapshot ? <details className="tag-execution-record"><summary>任务信息</summary>

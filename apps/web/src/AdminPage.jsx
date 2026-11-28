@@ -17,7 +17,25 @@ import './ai-workbench.css';
 
 const PAGE_SIZE = 10;
 const PROCESSING_DISPOSITIONS = { review_required: '需人工审核', retry_available: '处理失败，可重试', pending: '等待处理', handled: '已排除' };
-const PROCESSING_REASONS = { unmatched: '未匹配，待处理', candidate_unavailable: '候选目录未覆盖', insufficient_source: '商品资料不足', offer_unavailable: '等待报价恢复' };
+const PROCESSING_REASONS = {
+  unmatched: '未匹配，待处理', request_outcome_unknown: '模型请求结果未知',
+  invalid_response: '模型结果格式异常', provider_error: '模型服务调用失败',
+  evidence_invalid: '商品证据引用无效', attribute_conflict: '商品属性与证据冲突',
+  missing_id: '模型未返回该商品', result_not_saved: '模型结果保存失败',
+  candidate_unavailable: '候选目录未覆盖', insufficient_source: '商品资料不足',
+  identity_conflict: '标准商品身份冲突', publication_blocked: '商品交付或目录需审核',
+  review_rejected: '标准匹配提议未通过复核', manual_decision_preserved: '保留人工决定',
+  input_too_large: '商品资料过长', offer_unavailable: '等待报价恢复',
+  not_processed: '尚未处理', source_changed: '商品资料已变化', unassigned: '当前未归类',
+  in_progress: '已有处理任务', policy_stale: '处理规则已更新', assignment_unavailable: '原归属不可用',
+  manual_quarantine: '人工隔离待核验', manual_exclude: '人工排除', other_unclassified: '其他待处理原因',
+  publication_error: '结果应用失败', provider_policy_rejection: '模型服务策略拒绝',
+  api_relay_excluded: '模型中转商品不收录',
+};
+const isReviewVersion = value => typeof value === 'string' ? /^(0|[1-9]\d*)$/.test(value) : Number.isSafeInteger(value) && value >= 0;
+const hasReviewVersion = product => isReviewVersion(product?.contentVersion)
+  && typeof product.contentFingerprint === 'string' && Boolean(product.contentFingerprint.trim())
+  && isReviewVersion(product.standardizationRevision);
 const emptyPage = { items: [], total: 0, page: 1, pageSize: PAGE_SIZE };
 const normalizePage = (data) => { const items = data.items || []; return { items, total: data.total ?? (items.length + (data.nextCursor ? PAGE_SIZE : 0)), page: data.page || 1, pageSize: data.pageSize || PAGE_SIZE }; };
 const CONFLICT_FIELDS = { warranty: '质保时长', sms_verification: '接码状态', credentials: '是否带账密', renewal: '续费规则' };
@@ -345,6 +363,14 @@ function ProductManagement({ setMessage }) {
   const [products, setProducts] = useState(emptyPage);
   const [deletedProducts, setDeletedProducts] = useState(false);
   const [productQuery, setProductQuery] = useState('');
+  const [processingStatus, setProcessingStatus] = useState('pending');
+  const [processingReason, setProcessingReason] = useState('');
+  const [minAgeHours, setMinAgeHours] = useState('');
+  const [processingStats, setProcessingStats] = useState(null);
+  const [productsLoading, setProductsLoading] = useState(false);
+  const [productsError, setProductsError] = useState('');
+  const [productReview, setProductReview] = useState(null);
+  const reviewSubmitting = useRef(false);
   const [rawShopQuery, setRawShopQuery] = useState('');
   const [rawShopId, setRawShopId] = useState('');
   const [rawStandardProduct, setRawStandardProduct] = useState(null);
@@ -413,7 +439,15 @@ function ProductManagement({ setMessage }) {
     if (managementTab !== 'raw' && managementTab !== 'pending') return undefined;
     let active = true;
     const params = new URLSearchParams({ limit: String(PAGE_SIZE), page: String(products.page) });
-    if (managementTab === 'pending') params.set('pending', 'true');
+    if (managementTab === 'pending') {
+      if (processingStatus === 'pending') params.set('pending', 'true');
+      else params.set('processingStatus', processingStatus);
+      if (processingReason) params.set('processingReason', processingReason);
+      if (minAgeHours) params.set('minAgeHours', minAgeHours);
+      setProducts(current => ({ ...current, items: [] }));
+    }
+    setProductsLoading(true);
+    setProductsError('');
     if (managementTab === 'raw' && rawShopId) params.set('shopId', rawShopId);
     if (managementTab === 'raw' && rawStandardProduct) params.set('standardProductId', rawStandardProduct.id);
     if (deletedProducts) params.set('deleted', 'true');
@@ -422,12 +456,21 @@ function ProductManagement({ setMessage }) {
       .then((result) => {
         if (!active) return;
         const normalized = normalizePage(result);
+        setProcessingStats(result.processingStats ?? null);
         if (normalized.page > 1 && !normalized.items.length) setProducts({ ...normalized, page: normalized.page - 1 });
         else setProducts(normalized);
+        setProductsLoading(false);
       })
-      .catch((error) => active && setMessage(error.message));
+      .catch((error) => {
+        if (!active) return;
+        setProducts(current => ({ ...current, items: [], total: 0 }));
+        setProcessingStats(null);
+        setProductsError(error.message);
+        setProductsLoading(false);
+        setMessage(error.message);
+      });
     return () => { active = false; };
-  }, [products.page, deletedProducts, productQuery, productReload, managementTab, rawShopId, rawStandardProduct, setMessage]);
+  }, [products.page, deletedProducts, productQuery, productReload, managementTab, rawShopId, rawStandardProduct, processingStatus, processingReason, minAgeHours, setMessage]);
 
   useEffect(() => {
     if (managementTab !== 'standard') return undefined;
@@ -516,6 +559,65 @@ function ProductManagement({ setMessage }) {
     setSelectedProductIds([]);
     setStandardShopView(null);
     setManagementTab('raw');
+  };
+
+  const resetProcessingFilters = () => {
+    setProducts(emptyPage);
+    setSelectedProductIds([]);
+    setProcessingStats(null);
+    setProductsLoading(true);
+  };
+
+  const refreshProcessingQueue = () => {
+    setSelectedProductIds([]);
+    setProductsLoading(true);
+    setProductReload(value => value + 1);
+  };
+
+  const submitProductReview = async event => {
+    event.preventDefault();
+    if (reviewSubmitting.current || updatingProducts || productsLoading || !productReview || productReview.stale) return;
+    const { product, action, reason, condition } = productReview;
+    if (!reason.trim() || !condition.trim()) {
+      setProductReview(current => ({ ...current, error: '请填写处理原因及下次核验条件。' }));
+      return;
+    }
+    const reviewReason = `处理原因：${reason.trim()}\n下次核验条件：${condition.trim()}`;
+    if (reviewReason.length > 500) {
+      setProductReview(current => ({ ...current, error: `合并后的处理原因和下次核验条件不能超过 500 字符（当前 ${reviewReason.length} 字符，含标题和换行）。请精简后重试。` }));
+      return;
+    }
+    const current = products.items.find(item => String(item.id) === String(product.id));
+    if (!hasReviewVersion(current) || ['contentVersion', 'contentFingerprint', 'standardizationRevision'].some(field => current[field] !== product[field])) {
+      setProductReview(current => ({ ...current, stale: true, error: '记录版本已变化，请关闭弹窗并刷新队列后重新核验。' }));
+      return;
+    }
+    reviewSubmitting.current = true;
+    setUpdatingProducts(true);
+    setProductReview(current => ({ ...current, error: '' }));
+    try {
+      const result = await requestJson('/api/admin/products/review', {
+        method: 'POST',
+        body: JSON.stringify({
+          action, reason: reviewReason,
+          products: [{ id: String(product.id), contentVersion: String(product.contentVersion), contentFingerprint: product.contentFingerprint, standardizationRevision: String(product.standardizationRevision) }],
+        }),
+      });
+      if (result.conflicts?.length) {
+        setProductReview(current => ({ ...current, stale: true, error: `处理冲突：${result.conflicts.map(item => `${item.id}：${item.reason}`).join('；')}。请关闭弹窗并刷新队列后重新核验。` }));
+      } else if (result.success?.some(id => String(id) === String(product.id))) {
+        setProductReview(null);
+        setMessage(`${action === 'quarantine' ? '隔离待核验' : '排除'}：成功 1 件`);
+        refreshProcessingQueue();
+      } else {
+        setProductReview(current => ({ ...current, stale: true, error: '本次未变更记录，请关闭弹窗并刷新队列确认当前状态。' }));
+      }
+    } catch (error) {
+      setProductReview(current => ({ ...current, error: error.message }));
+    } finally {
+      reviewSubmitting.current = false;
+      setUpdatingProducts(false);
+    }
   };
 
   const chooseStandardProduct = async (standardProductId) => {
@@ -1018,12 +1120,28 @@ function ProductManagement({ setMessage }) {
         <Pagination total={products.total} page={products.page} pageSize={PAGE_SIZE} onChange={(page) => setProducts({ ...products, items: [], page })} label="商品" />
       </fieldset> : null}
 
-      {managementTab === 'pending' ? <fieldset role="region" className="pending-products-panel management-panel management-operation-fields" aria-label="待处理商品" disabled={updatingProducts} aria-busy={updatingProducts}>
+      {managementTab === 'pending' ? <fieldset role="region" className="pending-products-panel management-panel management-operation-fields" aria-label="待处理商品" disabled={updatingProducts} aria-busy={updatingProducts || productsLoading}>
         <div className="product-toolbar pending-products-toolbar">
-          <input aria-label="搜索待处理商品" disabled={updatingProducts} placeholder="搜索商品" value={productQuery} onChange={event => { setProductQuery(event.target.value); setProducts(current => ({ ...current, items: [], page: 1 })); setSelectedProductIds([]); }} />
-          <label className="check-line"><input type="checkbox" disabled={updatingProducts} checked={deletedProducts} onChange={event => { setDeletedProducts(event.target.checked); setProducts(current => ({ ...current, items: [], page: 1 })); setSelectedProductIds([]); }} />回收站</label>
+          <input aria-label="搜索待处理商品" disabled={updatingProducts} placeholder="搜索商品" value={productQuery} onChange={event => { setProductQuery(event.target.value); resetProcessingFilters(); }} />
+          <label className="check-line"><input type="checkbox" disabled={updatingProducts} checked={deletedProducts} onChange={event => { setDeletedProducts(event.target.checked); resetProcessingFilters(); }} />回收站</label>
         </div>
-        {selectedProductIds.length ? <div className="batch-actions">
+        <div className="processing-filters">
+          <label>处理状态<select value={processingStatus} onChange={event => { setProcessingStatus(event.target.value); setProcessingReason(''); resetProcessingFilters(); }}>
+            <option value="pending">待处理</option><option value="quarantine">隔离待核验</option><option value="exclude">已排除</option>
+          </select></label>
+          <label>处理原因筛选<select value={processingReason} onChange={event => { setProcessingReason(event.target.value); resetProcessingFilters(); }}>
+            <option value="">全部原因</option>
+            {processingReason && !processingStats?.reasons.some(item => item.reasonCode === processingReason) ? <option value={processingReason}>{PROCESSING_REASONS[processingReason] || processingReason}</option> : null}
+            {(processingStats?.reasons ?? []).map(item => <option key={item.reasonCode} value={item.reasonCode}>{PROCESSING_REASONS[item.reasonCode] || item.reasonCode}（{item.count}）</option>)}
+          </select></label>
+          <label>资料等待时间<select value={minAgeHours} onChange={event => { setMinAgeHours(event.target.value); resetProcessingFilters(); }}>
+            <option value="">不限</option><option value="24">至少 24 小时</option><option value="168">至少 7 天</option>
+          </select></label>
+          <button type="button" className="quiet-button" disabled={productsLoading} onClick={refreshProcessingQueue}>刷新队列</button>
+        </div>
+        {!productsLoading && processingStats ? <p className="management-status-help">队列总数：{processingStats.total} · 最早资料更新时间：{formatTime(processingStats.oldestContentChangedAt)}。统计按当前队列和关键词，不受原因、资料等待时间筛选影响。</p> : null}
+        {productsError ? <p role="alert" className="admin-message">{productsError}</p> : null}
+        {selectedProductIds.length && !productsLoading && !productsError ? <div className="batch-actions">
           <span>已选 {selectedProductIds.length} 件</span>
           {!deletedProducts ? <><button type="button" disabled={updatingProducts} onClick={() => setPicker({ open: true, productId: null })}>绑定标准商品</button>
           <button type="button" disabled={updatingProducts} onClick={() => setBatchTagOpen(true)}>绑定标签</button>
@@ -1032,11 +1150,26 @@ function ProductManagement({ setMessage }) {
           <button type="button" className="quiet-button" disabled={updatingProducts} onClick={() => setSelectedProductIds([])}>清除选择</button>
         </div> : null}
         <div className="data-table-wrap pending-products-table admin-scroll-area">
-          {products.items.length ? <table><thead><tr><th><input aria-label="选择本页商品" type="checkbox" disabled={updatingProducts} checked={products.items.length > 0 && products.items.every(product => selectedProductIds.includes(String(product.id)))} onChange={event => setSelectedProductIds(event.target.checked ? [...new Set([...selectedProductIds, ...products.items.map(product => String(product.id))])] : selectedProductIds.filter(id => !products.items.some(product => String(product.id) === id)))} /></th><th>商品 / 规格</th><th>商铺</th><th>待处理原因</th><th>最近更新</th><th>操作</th></tr></thead><tbody>
-            {products.items.map(product => <tr key={product.id}><td><input aria-label={`选择 ${product.name}`} type="checkbox" disabled={updatingProducts} checked={selectedProductIds.includes(String(product.id))} onChange={event => setSelectedProductIds(event.target.checked ? [...new Set([...selectedProductIds, String(product.id)])] : selectedProductIds.filter(id => id !== String(product.id)))} /></td><td className="product-cell"><strong title={product.name}>{product.name}</strong>{product.spec && <small className="product-spec">{product.spec}</small>}{product.evidenceConflict ? <small className="evidence-conflict" role="note">{describeEvidenceConflict(product.evidenceConflict)}</small> : null}{product.latestPrice ? <small className="product-spec">{product.latestCurrency || 'CNY'} {formatMoney(product.latestPrice, '')}</small> : null}{product.tags?.length ? <div className="tag-chips">{product.tags.map(tag => <span key={JSON.stringify(tag)} className="tag-chip">{tag.name}：{purchaseTagLabel(tag) || (typeof tag.value === 'string' ? tag.value : tagValueKey(tag.value))}</span>)}</div> : null}</td><td>{product.shopName ?? `商铺 #${product.shopId ?? ''}`}</td><td className="product-cell processing-summary">{product.processingSummary ? <><strong>{PROCESSING_REASONS[product.processingSummary.reasonCode] || PROCESSING_DISPOSITIONS[product.processingSummary.processingDisposition] || '等待处理'}</strong><small>{product.processingSummary.reason}</small>{product.processingSummary.evidence?.length ? <details><summary>查看匹配证据</summary>{product.processingSummary.evidence.map((citation, index) => <blockquote key={index}>{citation.quote}</blockquote>)}</details> : null}</> : <small>暂无处理摘要</small>}</td><td className="table-time">{formatTime(product.updatedAt)}</td><td><div className="row-actions">{product.deletedAt ? <IconButton action="restore-product" id={product.id} label="恢复商品" icon="rotate-ccw" onClick={(_, id) => productAction({ id }, 'restore')} /> : <><IconButton action="choose-standard" id={product.id} label="选择标准商品" icon="link" onClick={() => setPicker({ open: true, productId: product.id })} /><IconButton action="edit-tags" id={product.id} label="编辑标签" icon="pencil" onClick={() => editTags(product)} /><IconButton action="delete-product" id={product.id} label="删除商品" icon="trash-2" onClick={(_, id) => productAction({ id }, 'delete')} /></>}</div></td></tr>)}
-          </tbody></table> : <EmptyState>暂无待处理商品</EmptyState>}
+          {products.items.length ? <table><thead><tr><th><input aria-label="选择本页商品" type="checkbox" disabled={updatingProducts} checked={products.items.length > 0 && products.items.every(product => selectedProductIds.includes(String(product.id)))} onChange={event => setSelectedProductIds(event.target.checked ? [...new Set([...selectedProductIds, ...products.items.map(product => String(product.id))])] : selectedProductIds.filter(id => !products.items.some(product => String(product.id) === id)))} /></th><th>商品 / 规格</th><th>商铺</th><th>待处理原因</th><th>资料更新时间</th><th>操作</th></tr></thead><tbody>
+            {products.items.map(product => <tr key={product.id}>
+              <td><input aria-label={`选择 ${product.name}`} type="checkbox" disabled={updatingProducts} checked={selectedProductIds.includes(String(product.id))} onChange={event => setSelectedProductIds(event.target.checked ? [...new Set([...selectedProductIds, String(product.id)])] : selectedProductIds.filter(id => id !== String(product.id)))} /></td>
+              <td className="product-cell"><strong title={product.name}>{product.name}</strong>{product.spec && <small className="product-spec">{product.spec}</small>}{product.evidenceConflict ? <small className="evidence-conflict" role="note">{describeEvidenceConflict(product.evidenceConflict)}</small> : null}{product.latestPrice ? <small className="product-spec">{product.latestCurrency || 'CNY'} {formatMoney(product.latestPrice, '')}</small> : null}{product.tags?.length ? <div className="tag-chips">{product.tags.map(tag => <span key={JSON.stringify(tag)} className="tag-chip">{tag.name}：{purchaseTagLabel(tag) || (typeof tag.value === 'string' ? tag.value : tagValueKey(tag.value))}</span>)}</div> : null}</td>
+              <td>{product.shopName ?? `商铺 #${product.shopId ?? ''}`}</td>
+              <td className="product-cell processing-summary">{product.processingSummary ? <><strong>{PROCESSING_REASONS[product.processingSummary.reasonCode] || PROCESSING_DISPOSITIONS[product.processingSummary.processingDisposition] || '等待处理'}</strong>
+                {product.processingSummary.processingDisposition === 'retry_available' && product.processingSummary.reasonCode !== 'unmatched' ? <small>{PROCESSING_DISPOSITIONS.retry_available}</small> : null}
+                <small>{product.processingSummary.reason}</small>{product.processingSummary.evidence?.length ? <details><summary>查看匹配证据</summary>{product.processingSummary.evidence.map((citation, index) => <blockquote key={index}>{citation.quote}</blockquote>)}</details> : null}</> : <small>暂无处理摘要</small>}</td>
+              <td className="table-time">{formatTime(product.contentChangedAt)}</td>
+              <td><div className="row-actions">{product.deletedAt ? <IconButton action="restore-product" id={product.id} label="恢复商品" icon="rotate-ccw" onClick={(_, id) => productAction({ id }, 'restore')} /> : <>
+                <IconButton action="choose-standard" id={product.id} label="选择标准商品" icon="link" onClick={() => setPicker({ open: true, productId: product.id })} />
+                <IconButton action="edit-tags" id={product.id} label="编辑标签" icon="pencil" onClick={() => editTags(product)} />
+                <IconButton action="delete-product" id={product.id} label="删除商品" icon="trash-2" onClick={(_, id) => productAction({ id }, 'delete')} />
+                <button type="button" className="quiet-button" disabled={!hasReviewVersion(product)} onClick={() => setProductReview({ product, action: 'quarantine', reason: '', condition: '' })}>隔离待核验</button>
+                <button type="button" className="quiet-button danger-text" disabled={!hasReviewVersion(product)} onClick={() => setProductReview({ product, action: 'exclude', reason: '', condition: '' })}>排除</button>
+              </>}</div>{!product.deletedAt && !hasReviewVersion(product) ? <small>缺少版本信息，请刷新后核验</small> : null}</td>
+            </tr>)}
+          </tbody></table> : <EmptyState>{productsLoading ? '正在加载队列…' : productsError ? '队列加载失败，请刷新重试' : processingStatus === 'quarantine' ? '暂无隔离商品' : processingStatus === 'exclude' ? '暂无排除商品' : '暂无待处理商品'}</EmptyState>}
         </div>
-        <Pagination total={products.total} page={products.page} pageSize={PAGE_SIZE} onChange={page => setProducts({ ...products, items: [], page })} label="待处理商品" />
+        <Pagination total={products.total} page={products.page} pageSize={PAGE_SIZE} disabled={updatingProducts || productsLoading} onChange={page => setProducts({ ...products, items: [], page })} label="待处理商品" />
       </fieldset> : null}
 
       {managementTab === 'standard' && standardShopView ? <section className="management-panel standard-shop-members" aria-label="标准商品商铺">
@@ -1094,6 +1227,17 @@ function ProductManagement({ setMessage }) {
           <Pagination total={standardProducts.total} page={standardProducts.page} pageSize={PAGE_SIZE} onChange={(page) => setStandardProducts({ ...standardProducts, items: [], page })} label="标准商品名" />
         </fieldset>
       </section> : null}
+
+      <ModalDialog className="management-dialog product-review-dialog" open={Boolean(productReview)} onClose={() => { if (!reviewSubmitting.current) setProductReview(null); }} aria-labelledby="product-review-title">
+        <form className="dialog-body" onSubmit={submitProductReview}>
+          <div className="dialog-header"><h2 id="product-review-title">{productReview?.action === 'exclude' ? '排除' : '隔离待核验'}</h2></div>
+          <p className="management-status-help">{productReview?.product.name} · 按当前资料版本核验；若资料或人工保护状态已变化，提交将被拒绝。</p>
+          {productReview?.error ? <p role="alert" className="admin-message">{productReview.error}</p> : null}
+          <label>处理原因<input required disabled={updatingProducts} value={productReview?.reason ?? ''} onChange={event => setProductReview(current => ({ ...current, reason: event.target.value }))} /></label>
+          <label>下次核验条件<input required disabled={updatingProducts} value={productReview?.condition ?? ''} onChange={event => setProductReview(current => ({ ...current, condition: event.target.value }))} /></label>
+          <div className="dialog-actions"><button type="button" className="reject" disabled={updatingProducts} onClick={() => setProductReview(null)}>取消</button><button className="dialog-submit" disabled={updatingProducts || productReview?.stale}>确认处理</button></div>
+        </form>
+      </ModalDialog>
 
       <ModalDialog className="management-dialog" open={Boolean(tagEditor)} onClose={() => setTagEditor(null)} aria-labelledby="tag-editor-title">
         <form className="dialog-body" onSubmit={saveTags}>

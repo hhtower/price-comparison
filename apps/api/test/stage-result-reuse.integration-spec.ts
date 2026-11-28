@@ -520,7 +520,7 @@ test('unknown tag history without an output remains attention, not automatic pen
     { ...queue, summary: { total: queue.summary.total } });
 });
 
-test('text review history retains its full-version compatibility rule', async () => {
+test('text review history survives unrelated changes but rejects its own obsolete prompt', async () => {
   const f = await fixture('text_review');
   const capture = captureRatingText('listing', f.product.name, 'Support provided.')!;
   await db.updateTable('products').set({ source_data: jsonb({ ratingText: capture }) }).where('id', '=', f.product.id).execute();
@@ -530,6 +530,8 @@ test('text review history retains its full-version compatibility rule', async ()
   }).where('job_id', '=', f.job.id).execute();
   assert.equal((await history(f)).summary.coveredProducts, 1);
   await changeVersions(f, { tagPrompt: 'older' });
+  assert.equal((await history(f)).summary.coveredProducts, 1);
+  await changeVersions(f, { productTextReviewPrompt: 'older' });
   const queue = await history(f);
   assert.equal(queue.summary.coveredProducts, 0);
   assert.equal(queue.summary.pendingProducts, 1);

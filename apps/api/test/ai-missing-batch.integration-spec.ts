@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { seedUsableOffers } from './standardization-review-fixture.js';
-import { after, before, describe, test } from 'node:test';
+import { afterEach, beforeEach, describe, test } from 'node:test';
 import { Kysely, PostgresDialect } from 'kysely';
 import { Pool } from 'pg';
 import { migrateToLatest } from '../scripts/migrate.js';
@@ -19,7 +19,7 @@ describe('standardization and attribute response completeness', () => {
   let schema = '';
   let sequence = 0;
 
-  before(async () => {
+  beforeEach(async () => {
     if (!process.env.TEST_DATABASE_URL) throw new Error('TEST_DATABASE_URL is required for AI integration tests');
     schema = `ai_missing_batch_${Date.now()}_${Math.floor(Math.random() * 1_000_000)}`;
     admin = new Pool({ connectionString: process.env.TEST_DATABASE_URL });
@@ -34,7 +34,7 @@ describe('standardization and attribute response completeness', () => {
     }).execute();
   });
 
-  after(async () => {
+  afterEach(async () => {
     await database?.destroy();
     if (admin && schema) await admin.query(`drop schema if exists "${schema}" cascade`);
     await admin?.end();
@@ -69,17 +69,19 @@ describe('standardization and attribute response completeness', () => {
     return { ...job, batches };
   }
 
-  test('incomplete standardization output fails the entire streamed request without checkpointing or automatic retry', async () => {
+  test('complete but incomplete-ID output gets one diagnostic repair then fails at the existing budget without partial writes', async () => {
     const job = await missingJob(2, false);
     const repository = new AiRepository(database);
     const jobs = new JobsRepository(database);
     let calls = 0;
-    const settled = Promise.withResolvers<void>();
+    let settled = Promise.withResolvers<void>();
     const call = createOpenAiModelCall(repository, {
       AI_BASE_URL: 'https://model.invalid/v1', AI_API_KEY: 'mock', AI_MODEL: job.model,
     }, async (_url, init) => {
       calls++;
-      assert.equal(JSON.parse(String(init?.body)).stream, true);
+      const sent = JSON.parse(String(init?.body));
+      assert.equal(sent.stream, true);
+      if (calls === 2) assert.match(sent.messages[2].content, /missing_item_id/);
       const request = await repository.getBatchRequest(job.batches[0]!.id);
       const first = request.inputs[0]!;
       const name = (first.payload as { name: string }).name;
@@ -96,15 +98,26 @@ describe('standardization and attribute response completeness', () => {
     try {
       assert.equal(await worker.runOnce(), 1);
       await settled.promise;
-      assert.equal(await worker.runOnce(), 0);
       assert.equal(calls, 1, JSON.stringify(await database.selectFrom('ai_job_batches').select(['error_source', 'error'])
         .where('job_id', '=', job.id).execute()));
+      const queued = await database.selectFrom('ai_job_batches').selectAll().where('id', '=', job.batches[0]!.id).executeTakeFirstOrThrow();
+      assert.equal(queued.status, 'queued');
+      assert.equal(queued.request_budget_used, 1);
+      assert.equal(queued.confirmed_requests, 1);
+      assert.equal(queued.validated_decision, null);
+      assert.equal((await database.selectFrom('ai_standardization_results').select('product_id').where('job_id', '=', job.id).execute()).length, 0);
+      await database.updateTable('ai_job_batches').set({ available_at: new Date(0) }).where('id', '=', queued.id).execute();
+      settled = Promise.withResolvers<void>();
+      assert.equal(await worker.runOnce(), 1);
+      await settled.promise;
+      assert.equal(calls, 2);
+      assert.equal(await worker.runOnce(), 0);
       const batches = await database.selectFrom('ai_job_batches')
         .select(['status', 'error_source', 'round', 'validated_decision', 'request_budget_used', 'confirmed_requests'])
         .where('job_id', '=', job.id).execute();
       assert.deepEqual(batches, [{
         status: 'failed', error_source: 'invalid_response', round: 0, validated_decision: null,
-        request_budget_used: 1, confirmed_requests: 1,
+        request_budget_used: 2, confirmed_requests: 2,
       }]);
       const results = await database.selectFrom('ai_standardization_results').select(['status', 'reason_code'])
         .where('job_id', '=', job.id).execute();
@@ -115,6 +128,74 @@ describe('standardization and attribute response completeness', () => {
       assert.ok(members.every(member => member.missing_reprocess_count === 0));
       const finished = await database.selectFrom('ai_jobs').select('status').where('id', '=', job.id).executeTakeFirstOrThrow();
       assert.equal(finished.status, 'ready_with_errors');
+    } finally { await worker.stop(); }
+  });
+
+  test('diagnostic repair uses a new fenced claim and atomically checkpoints a complete valid response', async () => {
+    const job = await missingJob(2, false);
+    const batchId = job.batches[0]!.id;
+    const repository = new AiRepository(database);
+    const jobs = new JobsRepository(database);
+    let settled = Promise.withResolvers<void>();
+    let calls = 0;
+    let oldToken = '';
+    const call = createOpenAiModelCall(repository, {
+      AI_BASE_URL: 'https://model.invalid/v1', AI_API_KEY: 'mock', AI_MODEL: job.model,
+    }, async (_url, init) => {
+      calls++;
+      const sent = JSON.parse(String(init?.body));
+      assert.equal(sent.stream, true);
+      if (calls === 1) return new Response('data: {"choices":[{"delta":{"content":"{\\"items\\":true}"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+      assert.match(sent.messages[2].content, /items_type_invalid/);
+      const before = await database.selectFrom('ai_job_batches').selectAll().where('id', '=', batchId).executeTakeFirstOrThrow();
+      await assert.rejects(jobs.fail('ai_batch', batchId, 'protocol-repair', 'late failure', {
+        retry: true, retryClass: 'invalid_response', claimToken: oldToken,
+      }), /lease/);
+      await assert.rejects(repository.reserveBatchRequest(batchId, {
+        workerId: 'protocol-repair', attempt: 1n, token: oldToken,
+      }), /stale_lease/);
+      assert.deepEqual(await database.selectFrom('ai_job_batches').selectAll().where('id', '=', batchId).executeTakeFirstOrThrow(), before);
+      const request = await repository.getBatchRequest(batchId);
+      const content = JSON.stringify({ items: request.inputs.map(input => ({
+        id: String(input.productId), standardProductId: null, nullReason: 'insufficient_source',
+        evidence: [{ path: 'name', quote: (input.payload as { name: string }).name }],
+      })) });
+      return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: content.slice(0, 12) } }] })}\n\n`
+        + `data: ${JSON.stringify({ choices: [{ delta: { content: content.slice(12) }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+    });
+    const worker = createAiWorker({
+      claimNext: async (...args) => {
+        const next = await jobs.claimNext(...args);
+        if (!oldToken && next) oldToken = String(next.row.claim_token);
+        return next;
+      },
+      heartbeat: jobs.heartbeat.bind(jobs), complete: jobs.complete.bind(jobs),
+      fail: jobs.fail.bind(jobs), requeue: jobs.requeue.bind(jobs), onSettled: () => settled.resolve(),
+    }, { repository, modelCall: call, workerId: 'protocol-repair', concurrency: 1 });
+    try {
+      assert.equal(await worker.runOnce(), 1);
+      await settled.promise;
+      const queued = await database.selectFrom('ai_job_batches').selectAll().where('id', '=', batchId).executeTakeFirstOrThrow();
+      assert.equal(queued.status, 'queued');
+      assert.equal(queued.validated_decision, null);
+      await database.updateTable('ai_job_batches').set({ available_at: new Date(0) }).where('id', '=', batchId).execute();
+      settled = Promise.withResolvers<void>();
+      assert.equal(await worker.runOnce(), 1);
+      await settled.promise;
+      const complete = await database.selectFrom('ai_job_batches').selectAll().where('id', '=', batchId).executeTakeFirstOrThrow();
+      assert.equal(calls, 2);
+      assert.equal(complete.status, 'succeeded');
+      assert.equal(complete.step, 'done');
+      assert.equal(complete.request_budget_used, 2);
+      assert.equal(complete.confirmed_requests, 2);
+      assert.equal(complete.unknown_requests, 0);
+      assert.equal((complete.validated_decision as { items: unknown[] }).items.length, 2);
+      assert.equal((await database.selectFrom('ai_standardization_results').select('product_id').where('job_id', '=', job.id).execute()).length, 0);
+      const review = await database.selectFrom('ai_job_batches').selectAll()
+        .where('job_id', '=', job.id).where('id', '!=', batchId).execute();
+      assert.equal(review.length, 1);
+      assert.equal((review[0]!.reference_snapshot as { reviewStage: string }).reviewStage, 'review');
+      assert.equal(review[0]!.request_budget_used, 0);
     } finally { await worker.stop(); }
   });
 

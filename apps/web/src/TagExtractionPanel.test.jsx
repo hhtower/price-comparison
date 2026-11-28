@@ -691,6 +691,76 @@ function installApi({ state = 'succeeded', handle } = {}) {
 }
 const shops = { items: [{ id: '1', name: '测试店' }] };
 
+test.each([
+  ['tag_extraction', '标签', 'tag'], ['membership_features', '特性', 'feature'], ['text_review', '文案', 'text-review'],
+].flatMap(([kind, noun, api]) => ['paused', 'failed'].map(state => [kind, noun, api, state])))(
+  '过期属性任务解释终态并保留取消和新建预览（%s %s %s %s）', async (taskKind, noun, api, state) => {
+    const calls = installApi({ state, handle(call, job) {
+      if (call.path.endsWith('/jobs/8')) return Response.json({
+        job: { ...job, job_type: taskKind },
+        progress: { staleReason: '处理流程已过期，请按当前流程新建任务。', error: '历史请求结果未知，未自动重发。' },
+        errors: [{ batchIndex: 0, step: 'request', error: '保留的批次失败记录' }],
+      });
+      if (call.path.endsWith('-results')) return Response.json({ items: [] });
+      if (call.path.endsWith('/preview')) return Response.json({
+        model: 'mock', digest: 'preview', counts: { selected: 1, eligible: 1, requestBatches: 1 },
+      });
+      if (call.path.endsWith('/cancel')) { job.status = 'cancelled'; return Response.json({}); }
+    } });
+    const user = userEvent.setup();
+    render(<TagExtractionPanel shops={shops} taskKind={taskKind} />);
+    await user.click(await screen.findByRole('button', { name: `查看${noun}任务 #8` }));
+    const detail = screen.getByRole('dialog', { name: `${noun}任务详情` });
+    expect(await within(detail).findByText('处理流程已过期，请按当前流程新建任务。')).toBeInTheDocument();
+    expect(within(detail).getByText('历史请求结果未知，未自动重发。')).toBeInTheDocument();
+    expect(within(detail).getByText('保留的批次失败记录')).toBeInTheDocument();
+    expect(within(detail).queryByRole('button', { name: `继续${noun}任务` })).not.toBeInTheDocument();
+    expect(within(detail).queryByRole('button', { name: /重试/ })).not.toBeInTheDocument();
+    if (state === 'paused') await user.click(within(detail).getByRole('button', { name: `取消${noun}任务` }));
+    else expect(within(detail).queryByRole('button', { name: `取消${noun}任务` })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: `关闭${noun}任务详情` }));
+    expect(screen.getByRole('button', { name: `批量新建${noun}任务` })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: `新建${noun}任务` }));
+    await user.type(screen.getByRole('textbox', { name: /商品 ID/ }), '3');
+    await user.click(screen.getByRole('button', { name: `预览${noun}范围` }));
+    expect(await screen.findByRole('button', { name: `确认创建${noun}任务` })).toBeDisabled();
+    expect(calls.filter(call => call.method === 'POST').map(call => call.path)).toEqual([
+      ...(state === 'paused' ? ['/api/ai/jobs/8/cancel'] : []), `/api/ai/${api}-jobs/preview`,
+    ]);
+  },
+);
+
+test('属性任务实时过期原因立即隐藏继续入口并保留推送错误', async () => {
+  const streams = installStreams();
+  installApi({ state: 'paused' });
+  render(<TagExtractionPanel shops={shops} />);
+  await userEvent.setup().click(await screen.findByRole('button', { name: '查看标签任务 #8' }));
+  await screen.findByRole('button', { name: '继续标签任务' });
+  await act(async () => emitProgress(streams.at(-1), {
+    staleReason: '流程已过期，不能恢复。', error: '已保留未知请求记录。', version: '2',
+  }));
+  expect(screen.getByText('流程已过期，不能恢复。')).toBeInTheDocument();
+  expect(screen.getByText('已保留未知请求记录。')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '继续标签任务' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '取消标签任务' })).toBeEnabled();
+});
+
+test.each(['job-error', 'queue-version'])('属性旧快照兼容过期提示并禁止继续（%s）', async source => {
+  installApi({ state: 'paused', handle(call, job) {
+    if (source === 'job-error' && call.path.endsWith('/jobs/8')) return Response.json({
+      job: { ...job, error: 'stale_pipeline: 旧任务流程过期，请新建任务。' }, progress: {},
+    });
+    if (source === 'queue-version' && call.path.endsWith('task-queue')) return Response.json({
+      items: [{ ...job, configurationCurrent: false }], summary: {},
+    });
+  } });
+  render(<TagExtractionPanel shops={shops} />);
+  await userEvent.setup().click(await screen.findByRole('button', { name: '查看标签任务 #8' }));
+  await screen.findByRole('button', { name: '取消标签任务' });
+  expect(screen.queryByRole('button', { name: '继续标签任务' })).not.toBeInTheDocument();
+  expect(screen.getByRole('dialog')).toHaveTextContent(/过期/);
+});
+
 test('标签详情只展示商品结果和依据，不再提供勾选与定向重试入口', async () => {
   installApi();
   const user = userEvent.setup();

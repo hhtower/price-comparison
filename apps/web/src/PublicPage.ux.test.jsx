@@ -139,11 +139,11 @@ test('modal reset clears applied filters, invalid drafts, pagination and a pendi
   await waitFor(() => expect(dialog.getByRole('button', { name: '加载更多报价' })).toBeEnabled());
   fireEvent.click(await dialog.findByRole('button', { name: '加载更多报价' }));
   await dialog.findByText('报价15');
-  fireEvent.change(dialog.getByRole('textbox', { name: '搜索商铺或报价' }), { target: { value: '不存在' } });
   fireEvent.click(dialog.getByRole('button', { name: '筛选（2）' }));
   fireEvent.change(await dialog.findByRole('spinbutton', { name: '最低价格' }), { target: { value: '1.111' } });
   fireEvent.click(await dialog.findByRole('button', { name: /应用筛选/ }));
   expect(dialog.getByRole('alert')).toBeInTheDocument();
+  fireEvent.change(dialog.getByRole('textbox', { name: '搜索商铺或报价' }), { target: { value: '不存在' } });
   await act(async () => fireEvent.click(dialog.getByRole('button', { name: '重置', exact: true })));
   expect(dialog.getByRole('textbox', { name: '搜索商铺或报价' })).toHaveValue('');
   expect(dialog.getByRole('combobox', { name: '报价排序' })).toHaveValue('price');

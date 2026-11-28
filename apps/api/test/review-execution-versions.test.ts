@@ -7,8 +7,7 @@ const shared = ['reviewWorkflow', 'offerEligibility', 'attributeOrder'];
 
 for (const kind of kinds) {
   test(`${kind} execution only invalidates its own result and shared execution versions`, () => {
-    const required = kind === 'text_review' ? Object.keys(versions.PIPELINE_VERSIONS)
-      : [...Object.keys(versions.taskResultVersions(kind)), ...shared];
+    const required = [...Object.keys(versions.taskResultVersions(kind)), ...shared];
     for (const key of Object.keys(versions.PIPELINE_VERSIONS)) {
       assert.equal(versions.isCurrentPipeline({ ...versions.PIPELINE_VERSIONS, [key]: 'older' }, kind),
         !required.includes(key), `${kind}: ${key}`);
@@ -20,7 +19,7 @@ for (const kind of kinds) {
 
   test(`${kind} exposes the same execution projection used by snapshot checks`, () => {
     assert.equal(typeof versions.taskExecutionVersions, 'function');
-    const expected = kind === 'text_review' ? versions.PIPELINE_VERSIONS : {
+    const expected = {
       ...versions.taskResultVersions(kind),
       reviewWorkflow: versions.PIPELINE_VERSIONS.reviewWorkflow,
       offerEligibility: versions.PIPELINE_VERSIONS.offerEligibility,
@@ -35,7 +34,7 @@ for (const kind of kinds) {
     }
   });
 
-  test(`${kind} enforces standardization headers only for identity and text jobs`, () => {
+  test(`${kind} enforces standardization headers only for identity jobs`, () => {
     const job = {
       job_type: kind, prompt_version: versions.PIPELINE_VERSIONS.prompt,
       rule_version: versions.STANDARDIZATION_POLICY_VERSION,
@@ -44,7 +43,7 @@ for (const kind of kinds) {
     assert.doesNotThrow(() => versions.assertCurrentPipeline(job));
     for (const key of ['prompt_version', 'rule_version'] as const) {
       const old = { ...job, [key]: 'older' };
-      if (kind === 'tag_extraction' || kind === 'membership_features') {
+      if (kind === 'tag_extraction' || kind === 'membership_features' || kind === 'text_review') {
         assert.doesNotThrow(() => versions.assertCurrentPipeline(old));
       } else assert.throws(() => versions.assertCurrentPipeline(old), { code: 'AI_POLICY_STALE' });
     }

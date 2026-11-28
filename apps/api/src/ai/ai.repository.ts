@@ -22,13 +22,14 @@ import { buildCandidateSearchQuery, buildExtractionPayload, estimateInputSize, e
 import { planIndependentStandardizationBatches } from './standardization-batch-planner.js';
 import { readAiBatchLimits } from '../config/env.js';
 import { extractionProgressDelta, getJobProgress, incrementJobProgress, type ProgressSnapshot } from './ai-progress.repository.js';
-import { readLatestManualDecisions, isManualDecisionForCurrentEvidence, suppressManualDecisionTrigger } from '../standardization/decision-history.js';
+import { readLatestManualDecisions, isManualDecisionForCurrentEvidence, suppressManualDecisionTrigger, readSourceChangeReusedProducts } from '../standardization/decision-history.js';
 import { loadCatalogAliases } from '../standardization/catalog-aliases.js';
 import { canonicalizeMatchText } from '../standardization/canonical-key.js';
 import { IDENTITY_POLICY_VERSION } from '../standardization/identity-policy.js';
 import { API_RELAY_EXCLUSION_CODE, API_RELAY_EXCLUSION_REASON, isExcludedApiRelay } from '../standardization/catalog-exclusion.js';
 import { assertCurrentPipeline, currentExecutionPipeline, pipelineVersionSnapshot, STANDARDIZATION_POLICY_VERSION, taskResultVersions } from './pipeline-versions.js';
-import { STANDARDIZATION_PROMPT_VERSION, readStandardizationRequestLimits, assertStandardizationRequestFits, type StandardizationRequest } from './standardization-request.js';
+import { STANDARDIZATION_PROMPT_VERSION, buildStandardizationRequest, readStandardizationRequestLimits, assertStandardizationRequestFits, type StandardizationRequest } from './standardization-request.js';
+import { withProtocolRepairFeedback } from './protocol-repair.js';
 import { needsStandardizationRepair, planStandardizationRepairs } from './standardization-repair.js';
 import { buildTagExtractionRequest, type TagExtractionInput, type TagExtractionResponse } from './tag-extraction-request.js';
 import { buildMembershipFeatureRequest, buildMembershipFeatureReviewRequest, assertMembershipFeatureRefs,
@@ -389,10 +390,13 @@ export class AiRepository {
     const batch = await this.database.selectFrom('ai_job_batches as b')
       .innerJoin('ai_jobs as j', 'j.id', 'b.job_id')
       .select(['b.job_id', 'b.product_ids', 'b.step', 'b.reference_snapshot', 'j.prompt_version', 'j.rule_version', 'j.pipeline_versions', 'j.model', 'j.job_type'])
+      .select(['b.request_budget_used', 'b.request_budget_limit', 'b.confirmed_requests', 'b.unknown_requests',
+        'b.response_diagnostic', 'b.error_source', 'b.retry_class'])
       .where('b.id', '=', batchId)
       .executeTakeFirstOrThrow();
     assertCurrentPipeline(batch);
     if (batch.step !== 'request') return;
+    if (batch.request_budget_used > 0 && batch.reference_snapshot === null) throw new Error('cannot replan a reserved request');
 
     // Tag requests have no candidate catalog; budget the exact frozen evidence and prompt.
     if (isAttributeJobType(batch.job_type)) {
@@ -411,12 +415,12 @@ export class AiRepository {
         : membershipFeatures ? buildMembershipFeatureReviewRequest
         : (items: TagExtractionInput[], candidates: TagExtractionResponse, selectedModel: string) =>
           buildTagReviewRequest(items, candidates, selectedModel);
-      const request = batch.job_type === 'text_review' ? buildProductTextReviewRequest(payloads, model)
+      const request = withProtocolRepairFeedback(batch.job_type === 'text_review' ? buildProductTextReviewRequest(payloads, model)
         : stage === 'warranty' ? buildTagWarrantyRequest(payloads, model)
         : stage === 'review' ? buildReview(payloads, proposals!, model)
           : membershipFeatures ? buildMembershipFeatureRequest(payloads, model, previousDecisions)
-            : buildTagExtractionRequest(payloads, model, previousDecisions);
-      if (stage === 'review' || textReview) {
+            : buildTagExtractionRequest(payloads, model, previousDecisions), batch);
+      if ((stage === 'review' || textReview) && batch.request_budget_used === 0) {
         const groups = planTagReviewRequests({ model, inputs: payloads, proposals: proposals ?? { items: [] }, membershipFeatures, textReview }, limits);
         const activeIds = new Set(payloads.map(input => input.id));
         if (groups[0]?.oversized && (batch.product_ids as string[]).some(id => !activeIds.has(id))) {
@@ -500,13 +504,20 @@ export class AiRepository {
     if ((batch.reference_snapshot as unknown as FrozenBatchReference | null)?.reviewStage === 'review') {
       const request = await this.getBatchRequest(batchId);
       if (!request.proposals) throw new Error('standardization review proposals are missing');
-      const estimate = assertStandardizationRequestFits(buildStandardizationReviewRequest(request, request.proposals));
+      const estimate = assertStandardizationRequestFits(withProtocolRepairFeedback(buildStandardizationReviewRequest(request, request.proposals), batch));
       await this.database.updateTable('ai_job_batches').set({ planned_at: sql`now()`, request_estimate: jsonb(estimate) })
         .where('id', '=', batchId).execute();
       return;
     }
     if (batch.reference_snapshot !== null) {
       readFrozenReference(batch.reference_snapshot);
+      if (batch.request_budget_used > 0) {
+        const request = await this.getBatchRequest(batchId);
+        const estimate = assertStandardizationRequestFits(withProtocolRepairFeedback(buildStandardizationRequest(request), batch));
+        signal?.throwIfAborted();
+        await this.database.updateTable('ai_job_batches').set({ planned_at: sql`now()`, request_estimate: jsonb(estimate) })
+          .where('id', '=', batchId).execute();
+      }
       return;
     }
 
@@ -636,12 +647,13 @@ export class AiRepository {
           .$if(job.job_type === 'membership_features' || job.job_type === 'tag_extraction',
             q => q.where('s.verification_state', '=', 'verified').where('s.merged_into_id', 'is', null)).execute() : [];
         const manual = await readLatestManualDecisions(tx, productIds);
+        const reused = new Set(await readSourceChangeReusedProducts(tx, assignments.filter(row => row.assignment_source === 'human').map(row => row.product_id)));
         for (const member of snapshots) {
           const product = sources.find(source => source.id === member.product_id);
           const assignment = assignments.find(row => row.product_id === member.product_id);
           const warrantyEligible = member.payload && typeof member.payload === 'object' && !Array.isArray(member.payload)
             && member.payload.warrantyEligible === true;
-          const reasonCode = !product ? 'source_unavailable' : !assignment ? 'not_published' : assignment.assignment_source === 'human' ? 'human_assignment'
+          const reasonCode = !product ? 'source_unavailable' : !assignment ? 'not_published' : assignment.assignment_source === 'human' && !reused.has(member.product_id) ? 'human_assignment'
             : job.job_type === 'membership_features' && !isAiMembership({ family: assignment.canonical_family ?? '', product: assignment.canonical_product ?? '', tier: assignment.canonical_tier ?? '' }) ? 'not_ai_membership'
             : job.job_type === 'tag_extraction' && warrantyEligible !== isAiMembership({
               family: assignment.canonical_family ?? '', product: assignment.canonical_product ?? '', tier: assignment.canonical_tier ?? '',
@@ -1134,6 +1146,7 @@ export class AiRepository {
         .select(['m.product_id', 'm.assignment_source', 'm.standard_product_id', 'sp.canonical_family', 'sp.canonical_product', 'sp.canonical_tier'])
         .where('m.product_id', 'in', productIds).where('m.publication_state', '=', 'published')
         .where('sp.verification_state', '=', 'verified').where('sp.merged_into_id', 'is', null).execute() : [];
+      const reused = new Set(await readSourceChangeReusedProducts(tx, memberships.filter(row => row.assignment_source === 'human').map(row => row.product_id)));
       const byInput = new Map(items.map(item => [item.productId, item]));
       // Revalidate the complete response against every frozen member before any writes.
       const decisions = new Map<bigint, TagExtractionDecision>(members.flatMap((member): Array<readonly [bigint, TagExtractionDecision]> => {
@@ -1184,7 +1197,7 @@ export class AiRepository {
           && member.payload.warrantyEligible === true;
         const before = featureTask || textTask ? []
           : await tx.selectFrom('product_tags').select(['name', 'value']).where('product_id', '=', member.product_id).orderBy('name').orderBy('value').execute();
-        const skip = !product ? 'source_unavailable' : !membership ? 'not_published' : membership.assignment_source === 'human' ? 'human_assignment'
+        const skip = !product ? 'source_unavailable' : !membership ? 'not_published' : membership.assignment_source === 'human' && !reused.has(member.product_id) ? 'human_assignment'
           : featureTask && !isAiMembership({ family: membership.canonical_family ?? '', product: membership.canonical_product ?? '', tier: membership.canonical_tier ?? '' }) ? 'not_ai_membership'
           : !featureTask && !textTask && warrantyEligible !== isAiMembership({
             family: membership.canonical_family ?? '', product: membership.canonical_product ?? '', tier: membership.canonical_tier ?? '',

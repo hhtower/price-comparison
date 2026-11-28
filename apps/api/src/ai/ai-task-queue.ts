@@ -10,6 +10,7 @@ import { currentAttributeMemberHistory, currentTagMemberSource } from './tag-ext
 import { hasUsableOffer } from './offer-eligibility.js';
 import { currentMembershipKind } from '../standardization/membership-classification.js';
 import { hasLostMemberRequest, lostBatchRequest } from './request-outcome.js';
+import { currentSourceChangeReuse } from '../standardization/decision-history.js';
 
 export interface TaskQueueFilter extends PageRequest { status?: string; jobType?: string; scopeShopId?: bigint; totalOnly?: boolean }
 interface TaskQueueItem {
@@ -177,16 +178,17 @@ async function readAttributeTaskQueue(db:Kysely<DatabaseSchema>,input:TaskQueueF
  const status=input.status??'unfinished';
  if(!['unfinished','attention','all'].includes(status)) throw new DomainValidationError('INVALID_TASK_FILTER','任务筛选无效');
  const page=normalizePageRequest(input);
+ const allowedAssignment=sql<boolean>`(a.assignment_source='ai' or (a.assignment_source='human' and ${currentSourceChangeReuse('p','a','standard','s')}))`;
  const publication=sql<boolean>`exists(
    select 1 from standard_product_members a join standard_products standard on standard.id=a.standard_product_id
-   where a.product_id=p.id and a.assignment_source='ai' and a.publication_state='published'
+   where a.product_id=p.id and ${allowedAssignment} and a.publication_state='published'
      and standard.verification_state='verified' and standard.merged_into_id is null
      ${input.jobType==='membership_features'?sql`and is_ai_membership(standard.canonical_family,standard.canonical_product,standard.canonical_tier)`:sql``}
  )`;
  const capture=sql`(p.source_data->'ratingText')`;
  const warrantyEligible = input.jobType === 'tag_extraction' ? sql<boolean>`exists(
    select 1 from standard_product_members a join standard_products standard on standard.id=a.standard_product_id
-   where a.product_id=p.id and a.assignment_source='ai' and a.publication_state='published'
+   where a.product_id=p.id and ${allowedAssignment} and a.publication_state='published'
      and standard.verification_state='verified' and standard.merged_into_id is null
      and is_ai_membership(standard.canonical_family,standard.canonical_product,standard.canonical_tier)
  )` : undefined;
@@ -215,7 +217,6 @@ async function readAttributeTaskQueue(db:Kysely<DatabaseSchema>,input:TaskQueueF
      and jsonb_typeof(${capture}->'hash')='string' and ${capture}->>'hash' ~ '^[a-f0-9]{64}$'
      else false end`:sql``}
    and not ${currentManualDecision}
-   and not exists(select 1 from standard_product_members a where a.product_id=p.id and a.assignment_source='human')
    and ${publication}`;
  const needsAttention=sql<boolean>`(status='failed' or current_attention>0 or (not configuration_current and status in ('queued','running','paused','ready')))`;
  const pageFirst = input.totalOnly && status !== 'attention';

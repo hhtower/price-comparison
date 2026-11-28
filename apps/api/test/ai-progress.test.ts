@@ -6,6 +6,18 @@ import { recordAiTiming } from '../src/observability/ai-metrics.js';
 import { MetricsRegistry } from '../src/observability/metrics.js';
 import { extractionProgressDelta, getJobProgress, incrementJobProgress, progressSnapshotFromRow } from '../src/ai/ai-progress.repository.js';
 
+test('progress exposes stale lifecycle reason even before terminal recovery and preserves request facts', () => {
+  const snapshot = progressSnapshotFromRow({
+    job_id: 1n, job_type: 'manual_full', status: 'paused', pipeline_current: false,
+    error: 'earlier failure', confirmed_requests: 2, unknown_requests: 1,
+  });
+  assert.match(snapshot.staleReason ?? '', /过期/);
+  assert.equal(snapshot.error, 'earlier failure');
+  assert.equal(snapshot.requests.confirmed, 2);
+  assert.equal(snapshot.requests.unknown, 1);
+  assert.equal(progressSnapshotFromRow({ pipeline_current: true }).staleReason, null);
+});
+
 test('partial tag outcomes are processed but never reported as full successes', () => {
   const snapshot = progressSnapshotFromRow({
     job_type: 'tag_extraction', member_total: 4,
@@ -130,7 +142,7 @@ test('explicit progress reads retain aggregates and the version filter', async (
     assert.equal(result?.total, '12');
     assert.equal(f.queries.length, 1);
     assert.match(f.queries[0]!.sql, /left join lateral/);
-    assert.deepEqual(f.queries[0]!.parameters, [['account', 'top_up', 'top_up_half_price', 'rental', 'short_term'], 9n, 3n]);
+    assert.deepEqual(f.queries[0]!.parameters.slice(-3), [['account', 'top_up', 'top_up_half_price', 'rental', 'short_term'], 9n, 3n]);
   } finally { await f.database.destroy(); }
 });
 

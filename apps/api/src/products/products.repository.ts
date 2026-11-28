@@ -4,7 +4,7 @@ import { validateProductTags } from './product-tags.js';
 import { advanceAdminDisplayRevision } from '../admin/membership-tag-edit.js';
 import { sql, type Kysely, type Selectable, type Updateable } from 'kysely';
 import { DATABASE } from '../database/database.providers.js';
-import { recordManualDecisions, suppressManualDecisionTrigger } from '../standardization/decision-history.js';
+import { recordManualDecisions, recordSourceChangeReuse, suppressManualDecisionTrigger } from '../standardization/decision-history.js';
 import { jsonb, type DatabaseSchema, type JsonValue, type ProductTable } from '../database/types.js';
 import { bumpCatalogVersion, recordCandidateCatalogChanges } from '../catalog/catalog-version.repository.js';
 import { DomainConflictError, DomainNotFoundError } from '../common/errors.js';
@@ -96,7 +96,7 @@ export class ProductsRepository {
     const unchangedProducts: bigint[] = [];
     const quoteOnlyProducts: bigint[] = [];
     const restockedProducts: bigint[] = [];
-    const invalidated: bigint[] = [];
+    const invalidated: Product[] = [];
     const existingIds = [...existing.values()].filter(row => !createdIds.has(row.id)).map(row => row.id);
     const latestOffers = new Map<bigint, { price: string; stock_available: boolean; is_stale: boolean }>();
     for (let start = 0; start < existingIds.length; start += 500) {
@@ -134,7 +134,7 @@ export class ProductsRepository {
             || (row.stockAvailable !== undefined && current.stock_available !== row.stockAvailable));
         if (changed) {
           changedProducts.push(id);
-          invalidated.push(id);
+          invalidated.push(previous);
         } else if (quoteChanged) quoteOnlyProducts.push(id);
         else unchangedProducts.push(id);
         updates.push({
@@ -159,6 +159,8 @@ export class ProductsRepository {
         content_fingerprint = v.fingerprint,
         content_version = case when v.changed then p.content_version + 1 else p.content_version end,
         content_changed_at = case when v.changed then clock_timestamp() else p.content_changed_at end,
+        membership_features = case when v.changed then null else p.membership_features end,
+        text_review = case when v.changed then null else p.text_review end,
         standardization_revision = case when v.changed then p.standardization_revision + 1 else p.standardization_revision end
       from (values ${sql.join(values)}) as v(
         id, normalized_key, url, image_url, name, spec, source_category, source_data,
@@ -194,14 +196,14 @@ export class ProductsRepository {
         ...(await upsertRows(transaction, updating, false)),
       ];
       if (rows.length !== input.length) throw new Error('database returned incomplete product batch');
-      const changedIds: bigint[] = [];
+      const changedProducts: Product[] = [];
       const events = rows.flatMap(row => {
         const key = productMapKey(row.shop_id, row.external_id);
         const previous = existing.get(key), item = inputByKey.get(key)!;
         const inserted = createdIds.has(row.id);
         const changed = inserted || previous!.content_version !== row.content_version;
         if (!changed) return [];
-        if (!inserted && changed) changedIds.push(row.id);
+        if (!inserted && changed) changedProducts.push(previous!);
         return [{
           product_id: row.id, shop_id: row.shop_id, content_version: row.content_version,
           fingerprint: row.content_fingerprint,
@@ -210,7 +212,7 @@ export class ProductsRepository {
             ...normalizeProductEvidence(item) } as unknown as JsonValue),
         }];
       });
-      await clearStandardizationData(transaction, changedIds);
+      await clearStandardizationData(transaction, changedProducts);
       if (events.length) {
         const inserted = await transaction.insertInto('product_change_events').values(events).returning(['id', 'product_id', 'fingerprint']).execute();
         await transaction.insertInto('standardization_outbox').values(inserted.map(event => ({
@@ -272,6 +274,8 @@ export class ProductsRepository {
         changes.content_version = previous.content_version + 1n;
         changes.content_changed_at = changes.updated_at;
         changes.standardization_revision = previous.standardization_revision + 1n;
+        changes.membership_features = null;
+        changes.text_review = null;
       }
       let updated = await transaction
         .updateTable('products')
@@ -283,7 +287,7 @@ export class ProductsRepository {
       await propagateDeletedProductNames(transaction, [updated.name]);
       updated = await transaction.selectFrom('products').selectAll().where('id', '=', id).executeTakeFirstOrThrow();
       if (changed && !updated.deleted_at) {
-        await clearStandardizationData(transaction, [id]);
+        await clearStandardizationData(transaction, [previous]);
         const event = await transaction.insertInto('product_change_events').values({
           product_id: id, shop_id: updated.shop_id, content_version: updated.content_version,
           fingerprint, event_type: 'evidence_changed', payload: jsonb({
@@ -292,6 +296,7 @@ export class ProductsRepository {
           } as unknown as JsonValue),
         }).returning('id').executeTakeFirstOrThrow();
         await transaction.insertInto('standardization_outbox').values({ product_id: id, event_id: event.id, fingerprint, status: 'queued' }).onConflict(c => c.doNothing()).execute();
+        updated = await transaction.selectFrom('products').selectAll().where('id', '=', id).executeTakeFirstOrThrow();
       }
       await bumpCatalogVersion(transaction);
       return updated;
@@ -414,7 +419,7 @@ async function loadExistingProducts(
   input: readonly ProductUpsert[],
 ) {
   const rows = await database.selectFrom('products')
-    .select(['id', 'shop_id', 'external_id', 'name', 'spec', 'source_category', 'source_data', 'content_fingerprint', 'content_version'])
+    .selectAll()
     .where('shop_id', 'in', input.map((item) => item.shopId))
     .where('external_id', 'in', input.map((item) => item.externalId))
     .orderBy('id').forNoKeyUpdate()
@@ -468,6 +473,8 @@ async function upsertRows(
         content_fingerprint: ref('excluded.content_fingerprint'),
         content_version: sql<bigint>`case when ${evidenceChanged} then products.content_version + 1 else products.content_version end`,
         content_changed_at: sql<Date>`case when ${evidenceChanged} then excluded.content_changed_at else products.content_changed_at end`,
+        membership_features: sql`case when ${evidenceChanged} then null else products.membership_features end`,
+        text_review: sql`case when ${evidenceChanged} then null else products.text_review end`,
         standardization_revision: sql<bigint>`case when ${evidenceChanged} then products.standardization_revision + 1 else products.standardization_revision end`,
       })),
     )
@@ -477,10 +484,17 @@ async function upsertRows(
 
 async function clearStandardizationData(
   database: Kysely<DatabaseSchema>,
-  productIds: readonly bigint[],
+  previousProducts: readonly Product[],
 ): Promise<void> {
-  if (productIds.length === 0) return;
-  await suppressManualDecisionTrigger(database, productIds);
-  await database.deleteFrom('standard_product_members').where('product_id', 'in', productIds).execute();
+  if (previousProducts.length === 0) return;
+  const productIds = previousProducts.map(product => product.id);
+  const invalidated: bigint[] = [];
+  for (const product of previousProducts) {
+    if (!await recordSourceChangeReuse(database, product)) invalidated.push(product.id);
+  }
+  if (invalidated.length) {
+    await suppressManualDecisionTrigger(database, invalidated);
+    await database.deleteFrom('standard_product_members').where('product_id', 'in', invalidated).execute();
+  }
   await database.deleteFrom('product_tags').where('product_id', 'in', productIds).execute();
 }

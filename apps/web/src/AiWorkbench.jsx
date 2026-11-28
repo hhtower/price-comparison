@@ -45,6 +45,7 @@ const REASONS = {
   publication_blocked: '商品交付或目录需审核',
   job_cancelled: '任务已取消',
   review_rejected: '标准匹配提议未通过复核',
+  stale_pipeline: '任务处理流程已过期',
 };
 function reasonTitle(code) { return REASONS[code] || '暂未完成分类'; }
 function unresolved(results) {
@@ -203,6 +204,7 @@ export default function AiWorkbench({ shops, onProductsChanged }) {
   const crawlerSinceRef = useRef(null);
 
   const job = status?.job;
+  const staleReason = status?.progress?.staleReason || (job?.error?.startsWith('stale_pipeline:') ? job.error : null);
   const jobId = job?.id == null ? null : String(job.id);
   const configuredModel = status?.model || '';
   const retrySourceJobId = jobValue(job, 'retryOfJobId', 'retry_of_job_id');
@@ -480,12 +482,14 @@ export default function AiWorkbench({ shops, onProductsChanged }) {
     {historyOpen && error ? <p className="ai-error" role="alert">{error}</p> : null}
     {historyOpen && connectionError ? <p role="status">实时连接中断，正在重连。</p> : null}
     {retrySourceJobId ? <p>重试自任务 #{String(retrySourceJobId)}。<button type="button" disabled={Boolean(busy)} onClick={() => selectHistory({ id: retrySourceJobId })}>查看原任务</button></p> : null}
+    {staleReason ? <p className="ai-config-notice" role="status">{staleReason}</p>
+      : status?.progress?.error || job?.error ? <p className="ai-error" role="status">{status?.progress?.error || job.error}</p> : null}
     {job ? <ProgressOverview status={status} /> : null}
     <div className="ai-lifecycle-actions">
       {viewedJobId && !historyOpen ? <button type="button" onClick={() => loadStatus().catch(reason => setError(reason.message))}>返回最新任务</button> : null}
-      {job?.status === 'running' || job?.status === 'queued' ? <button type="button" disabled={Boolean(busy)} onClick={() => lifecycle('pause')}>暂停任务</button> : null}
-      {job?.status === 'paused' ? <button type="button" disabled={Boolean(busy)} onClick={() => lifecycle('resume')}>恢复任务</button> : null}
-      {job && ['failed', 'interrupted', 'ready_with_errors'].includes(job.status) && number(status?.progress?.results?.unclassifiedReasons?.publication_error) > 0 ? <button type="button" disabled={Boolean(busy)} onClick={() => lifecycle('retry')}>重试结果应用</button> : null}
+      {!staleReason && (job?.status === 'running' || job?.status === 'queued') ? <button type="button" disabled={Boolean(busy)} onClick={() => lifecycle('pause')}>暂停任务</button> : null}
+      {!staleReason && job?.status === 'paused' ? <button type="button" disabled={Boolean(busy)} onClick={() => lifecycle('resume')}>恢复任务</button> : null}
+      {!staleReason && job && ['failed', 'interrupted', 'ready_with_errors'].includes(job.status) && number(status?.progress?.results?.unclassifiedReasons?.publication_error) > 0 ? <button type="button" disabled={Boolean(busy)} onClick={() => lifecycle('retry')}>重试结果应用</button> : null}
       {job && !TERMINAL_STATUSES.has(job.status) ? <button type="button" disabled={Boolean(busy)} onClick={() => lifecycle('cancel')}>取消任务</button> : null}
     </div>
   </section>;

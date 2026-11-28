@@ -92,6 +92,14 @@ body.admin-shell:has(#panel:not([hidden])){height:100dvh;overflow:hidden}.admin-
 .batch-actions button:hover{border-color:var(--accent);background:var(--accent-soft)}
 .batch-actions button.danger-text{color:#a64d4d}
 .batch-actions button:disabled{cursor:not-allowed;opacity:.45}
+.processing-filters{display:flex;align-items:end;flex-wrap:wrap;gap:10px;margin:12px 0}
+.processing-filters label{display:grid;gap:5px;min-width:140px;color:var(--muted);font-size:12px}
+.processing-filters select,.processing-filters button{min-height:38px;max-width:100%;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink)}
+.product-review-dialog label{display:grid;gap:6px;color:var(--muted);font-size:12px}
+.product-review-dialog input{width:100%;min-width:0;box-sizing:border-box;min-height:40px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink)}
+#standard-products .pending-products-table .row-actions{flex-wrap:wrap;min-width:160px}
+#standard-products .pending-products-table .row-actions .quiet-button{white-space:nowrap}
+#standard-products .pending-products-table th:first-child,#standard-products .pending-products-table td:first-child{width:44px}
 .pending-products-table{flex:1 1 auto;min-height:0;overflow:auto}
 .pending-products-table table{min-width:900px}
 .pending-products-table th:first-child,.pending-products-table td:first-child{width:44px;text-align:center}

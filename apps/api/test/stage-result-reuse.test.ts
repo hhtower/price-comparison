@@ -11,6 +11,7 @@ test('result projections exclude shared execution versions and unrelated stages'
       'tagWarrantyPrompt', 'tagValidation'],
     membership_features: ['contentFingerprint', 'projection', 'membershipPolicy', 'membershipFeaturePrompt',
       'membershipFeatureReviewPrompt'],
+    text_review: ['contentFingerprint', 'projection', 'productTextReviewPrompt'],
   } as const;
   for (const [kind, expectedKeys] of Object.entries(stages)) {
     const required = versions.taskResultVersions(kind as keyof typeof stages);
@@ -27,5 +28,4 @@ test('result projections exclude shared execution versions and unrelated stages'
   for (const kind of ['incremental', 'manual_full', 'calibration'] as const) {
     assert.deepEqual(versions.taskResultVersions(kind), versions.taskResultVersions('standardization'));
   }
-  assert.deepEqual(versions.taskResultVersions('text_review'), versions.PIPELINE_VERSIONS);
 });

@@ -34,6 +34,41 @@ describe('AiWorkbench', () => {
     vi.stubGlobal('EventSource', undefined);
   });
 
+  test.each(['paused', 'failed'])('过期任务显示原因并禁止恢复和旧结果重试（%s）', async state => {
+    const stale = { ...status, job: { ...job, status: state, error: 'stale_pipeline: 流程已过期' },
+      progress: { ...progress, staleReason: '任务流程已过期，请新建任务。',
+        results: { ...progress.results, unclassifiedReasons: { publication_error: 1 } } } };
+    const calls = installFetch(url => response(url.pathname.endsWith('/task-queue') ? { items: [] } : stale));
+    const user = userEvent.setup();
+    render(<AiWorkbench shops={shops} />);
+    await user.click(screen.getByRole('tab', { name: '标准化' }));
+    expect(await screen.findByText('任务流程已过期，请新建任务。')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '恢复任务' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '重试结果应用' })).not.toBeInTheDocument();
+    if (state === 'paused') expect(screen.getByRole('button', { name: '取消任务' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '新建任务' })).toBeEnabled();
+    expect(calls.some(call => call.method === 'POST')).toBe(false);
+  });
+
+  test('过期终态实时推送立即展示原因并撤下重试入口', async () => {
+    const streams = [];
+    vi.stubGlobal('EventSource', class extends EventTarget {
+      constructor(url) { super(); this.url = url; streams.push(this); }
+      close() {}
+    });
+    installFetch(url => response(url.pathname.endsWith('/task-queue') ? { items: [] }
+      : { ...status, job: { ...job, status: 'running' } }));
+    render(<AiWorkbench shops={shops} />);
+    await userEvent.setup().click(screen.getByRole('tab', { name: '标准化' }));
+    const stream = streams.find(item => item.url.includes('/jobs/8/events'));
+    act(() => stream.dispatchEvent(new MessageEvent('progress', { data: JSON.stringify({
+      ...progress, status: 'failed', staleReason: '任务流程已过期，请新建任务。',
+      results: { ...progress.results, unclassifiedReasons: { publication_error: 1 } },
+    }) })));
+    expect(screen.getByText('任务流程已过期，请新建任务。')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '重试结果应用' })).not.toBeInTheDocument();
+  });
+
   test('标准化慢队列轮询单飞，跨越多个周期仍能显示结果并继续轮询', async () => {
     const pending = [];
     const calls = installFetch(url => {

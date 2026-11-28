@@ -290,8 +290,8 @@ class IndexAccounting {
   get aliasCount(): number { return this.#aliasCount; }
   get averageLength(): number { return this.#documentCount ? this.#totalLength / this.#documentCount : 1; }
 
-  documentFrequency(feature: string): number {
-    return Math.min(this.#tokenCounts.get(feature) ?? 0, this.#maxPostingsPerFeature);
+  documentFrequency(feature: string, index: 'tokens' | 'ngrams' = 'tokens'): number {
+    return Math.min((index === 'tokens' ? this.#tokenCounts : this.#ngramCounts).get(feature) ?? 0, this.#maxPostingsPerFeature);
   }
 
   add(document: PreparedDocument): void {
@@ -508,7 +508,7 @@ export class VersionedCandidateIndex {
         ...[...findAliases(this.#baseSegment, text)].filter(id => !this.#hiddenBaseIds.has(id)),
       ]),
       postings: (index, feature) => this.#mergedPostings(index, feature),
-      documentFrequency: feature => this.#accounting.documentFrequency(feature),
+      documentFrequency: (feature, index) => this.#accounting.documentFrequency(feature, index),
       documentCount: this.#accounting.documentCount,
       averageLength: this.#accounting.averageLength,
       indexBytes: this.#accounting.bytes,

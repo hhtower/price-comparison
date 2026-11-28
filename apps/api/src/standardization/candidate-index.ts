@@ -62,7 +62,7 @@ export interface CandidateRetrievalSource<Key> {
   readonly canonical: (key: string) => readonly Key[];
   readonly aliases: (text: string) => Iterable<Key>;
   readonly postings: (index: 'tokens' | 'ngrams', feature: string) => { ids: readonly Key[]; truncated: boolean };
-  readonly documentFrequency: (feature: string) => number;
+  readonly documentFrequency: (feature: string, index?: 'tokens' | 'ngrams') => number;
   readonly documentCount: number;
   readonly averageLength: number;
   readonly indexBytes: number;
@@ -73,24 +73,58 @@ export interface CandidateRetrievalSource<Key> {
 
 const GENERIC_TERMS = new Set(['a', 'an', 'the', 'of', 'for', 'and', 'with', 'account', 'accounts', 'service', 'services', 'subscription', 'standard', 'basic',
   'premium', 'plus', 'pro', 'free', 'team', 'api', 'software', 'common', 'product', 'monthly', 'annual',
-  'month', 'months', 'year', 'years', 'one', 'shared', 'private', 'plan', '邮箱账号', '账号', '服务', '会员']);
+  'month', 'months', 'year', 'years', 'one', 'shared', 'private', 'plan', 'cdk', 'rt', 'or', '邮箱账号', '账号', '服务', '会员',
+  '官方', '教程', '账户', '订阅', '月卡', '充值', '直充', '成品', '资格', '使用']);
+const PLAN_TERMS = /^(?:plus|pro\+?|premium\+?|team|business|go)$/u;
 
-function reliableTextMatch(text: string, indexed: IndexedCandidateDocument): boolean {
-  const terms = [...extractTokenTerms(text).keys()].filter(term => !GENERIC_TERMS.has(term.replace(/\++$/u, '')));
+function meaningfulHanText(term: string): string {
+  return term.replace(/官方|教程|账号|账户|服务|会员|订阅|月卡|充值|直充|成品|资格|使用|验证|登录|独享|共享|没有/gu, '');
+}
+
+function identityTerm(term: string): boolean {
+  const meaningful = meaningfulHanText(term);
+  return /[\p{L}]/u.test(meaningful) && !GENERIC_TERMS.has(term.replace(/\++$/u, ''));
+}
+
+function brandlessPlan(text: string): string | undefined {
+  const terms = [...extractTokenTerms(text).keys()];
+  if (terms.some(term => /[a-z]/u.test(term) && !PLAN_TERMS.test(term)
+    && !/^\+?\d+(?:h|d|fa)$/u.test(term) && identityTerm(term))) return undefined;
+  const tiers = terms.filter(term => PLAN_TERMS.test(term));
+  return new Set(tiers).size === 1 ? tiers[0] : undefined;
+}
+
+function queryIdentityTerms(text: string, tokens: ReadonlyMap<string, number>): string[] {
+  const terms = [...tokens.keys()].filter(term => identityTerm(term)
+    && !/^(?:未|已)(?:接|绑(?:定)?)(?:手机|电话|短信|验证码)/u.test(term));
+  // A formal amount remains a retrieval clue; bare counts and percentages do not.
+  for (const match of text.normalize('NFKC').toLowerCase().matchAll(/(?<![\d.])(\d+)\s*(?:刀|美元|美金|usd\b|\$|💲)|(?:\$|💲|usd\s*)(\d+)(?![\d.])|(?<![a-z])(?:pro|max|ultra|premium)\s*(\d+)(?![\d.%])/gu)) {
+    terms.push(match[1] ?? match[2] ?? match[3]!);
+  }
+  return [...new Set(terms)];
+}
+
+function reliableTextMatch(
+  terms: readonly string[],
+  indexed: IndexedCandidateDocument,
+  hanNgrams: (text: string) => ReadonlySet<string>,
+): boolean {
   for (const term of terms) if (indexed.tokenTerms?.has(term)) return true;
   // Ngrams retrieve spellings and Han phrases, but a shared two-letter fragment
   // (or generic plan word) is not enough to make a catalog identity relevant.
   const names = [indexed.document.family, indexed.document.product, indexed.document.displayName ?? '', ...indexed.document.aliases];
   for (const name of names) {
-    const nameTerms = [...extractTokenTerms(name).keys()].filter(term => term.length >= 2 && !GENERIC_TERMS.has(term.replace(/\++$/u, '')));
+    const nameTerms = [...extractTokenTerms(name).keys()].filter(term => term.length >= 2 && identityTerm(term));
     for (const term of terms) for (const candidate of nameTerms) {
       const han = /\p{Script=Han}/u.test(term) && /\p{Script=Han}/u.test(candidate);
       if (Math.min(term.length, candidate.length) >= (han ? 2 : 4) && (term.includes(candidate) || candidate.includes(term))) return true;
       if (!han) continue;
-      const left = extractCharacterNgrams(term);
-      const right = extractCharacterNgrams(candidate);
-      const sharedTrigrams = [...left].filter(gram => gram.length === 3 && right.has(gram)).length;
-      if (sharedTrigrams >= 2) return true;
+      const left = hanNgrams(term);
+      const right = hanNgrams(candidate);
+      if ([...left].filter(gram => gram.length === 3 && right.has(gram)).length >= 2) return true;
+      const meaningfulLeft = hanNgrams(meaningfulHanText(term));
+      const meaningfulRight = hanNgrams(meaningfulHanText(candidate));
+      if ([...meaningfulLeft].some(gram => meaningfulRight.has(gram))) return true;
     }
   }
   return false;
@@ -106,8 +140,30 @@ export function searchCandidateSource<Key>(
   const primaryNgrams = extractCharacterNgrams(primaryText);
   const queryTokens = extractTokenTerms(query.text);
   const queryNgrams = extractCharacterNgrams(query.text);
+  // Incidental body URLs remain lookup hints, not word-level product evidence.
+  const scoringText = query.text.replace(/https?:\/\/[^\s<>()]+/giu, '');
+  const scoringTokens = extractTokenTerms(scoringText);
+  const primaryIdentity = queryIdentityTerms(primaryText, primaryTokens);
+  const fullIdentity = queryIdentityTerms(query.text, queryTokens);
+  const bodyIdentity = queryIdentityTerms(scoringText, scoringTokens);
+  const salePurpose = primaryText.replace(/(?:不含|不提供|不是|无需|非|附赠?|赠送|附带|自带|自备|需要?|须|带)[\p{Script=Han}]{0,4}?(?:教程|资格)/gu, '');
+  const purposes = new Set(salePurpose.match(/教程|资格/gu));
+  const plainAccount = /普通(?:账号|账户)|普号|白号|(?<![a-z])free(?![a-z])/iu.test(primaryText
+    .replace(/(?:非|不含|不是)\s*(?:普通(?:账号|账户)|普号|白号|free)/giu, ''));
+  const hanCache = new Map<string, ReadonlySet<string>>();
+  const hanNgrams = (text: string): ReadonlySet<string> => {
+    let grams = hanCache.get(text);
+    if (!grams) {
+      grams = extractCharacterNgrams(text);
+      hanCache.set(text, grams);
+    }
+    return grams;
+  };
+  const meaningfulQueryGrams = new Set(fullIdentity.filter(term => /\p{Script=Han}/u.test(term))
+    .flatMap(term => [...hanNgrams(meaningfulHanText(term))].filter(gram => gram.length === 2)));
   const routes = new Map<Key, Set<CandidateRoute>>();
   const primaryKey = compactSearchText(primaryText);
+  const unnamedPlan = brandlessPlan(primaryText);
   const primaryAliases = new Set(source.aliases(primaryKey));
   let scanned = 0;
   let truncated = source.budgetTruncated ?? false;
@@ -127,7 +183,7 @@ export function searchCandidateSource<Key>(
     const ordered = [...features].filter(feature => !visited[index].has(feature)).sort((left, right) => {
       // Do not materialize postings merely to sort query features: incremental
       // postings are merged lazily, within the actual scan budget.
-      const rarity = index === 'tokens' ? source.documentFrequency(left) - source.documentFrequency(right) : 0;
+      const rarity = source.documentFrequency(left, index) - source.documentFrequency(right, index);
       return rarity || right.length - left.length || compareIds(left, right);
     });
     for (const feature of ordered) {
@@ -144,8 +200,8 @@ export function searchCandidateSource<Key>(
   };
   // Reserve the front of the same finite scan budget for what is being sold.
   scan('tokens', primaryTokens.keys(), 'token');
-  scan('ngrams', primaryNgrams, 'ngram');
   scan('tokens', queryTokens.keys(), 'token');
+  scan('ngrams', primaryNgrams, 'ngram');
   scan('ngrams', queryNgrams, 'ngram');
 
   const priority = new Map<Key, number>();
@@ -153,16 +209,32 @@ export function searchCandidateSource<Key>(
   const relevant: Key[] = [];
   for (const [key, documentRoutes] of routes) {
     const indexed = source.document(key);
-    const primaryMatch = reliableTextMatch(primaryText, indexed);
+    const primaryMatch = reliableTextMatch(primaryIdentity, indexed, hanNgrams);
+    const primaryTokenMatch = primaryIdentity.some(term => !PLAN_TERMS.test(term) && indexed.tokenTerms?.has(term));
+    const bodyTokenMatch = bodyIdentity.some(term => indexed.tokenTerms?.has(term));
+    const textMatch = primaryMatch || reliableTextMatch(fullIdentity, indexed, hanNgrams);
+    const sharedPlan = [...primaryTokens.keys()].some(term => PLAN_TERMS.test(term) && indexed.tokenTerms?.has(term));
+    const purposeMatch = (textMatch || sharedPlan)
+      && candidateDocumentNames(indexed.document).some(name => [...purposes].some(purpose => name.includes(purpose)));
+    // The body can support a title's tier; a brandless plan still spans platforms.
+    const tier = compactSearchText(indexed.document.tier);
+    const numberedPlan = sharedPlan && primaryIdentity.some(term => /^\d+$/u.test(term) && indexed.tokenTerms?.has(term));
+    const planMatch = plainAccount ? tier === 'free' && primaryMatch
+      : unnamedPlan !== undefined && tier === unnamedPlan || textMatch && sharedPlan && primaryTokens.has(tier) || numberedPlan;
     const exactName = candidateDocumentNames(indexed.document).some(name => catalogNameMatch(name, primaryText) === 2);
     const exactDeclaredName = catalogNameMatch(indexed.document.displayName ?? '', primaryText) === 2;
     const exactAlias = primaryAliases.has(key) && indexed.aliases.includes(primaryKey);
     if (!documentRoutes.has('canonical') && !documentRoutes.has('alias') && !documentRoutes.has('supplement')
-      && !exactName && !primaryMatch && !reliableTextMatch(query.text, indexed)) continue;
+      && !exactName && !textMatch && !planMatch && !purposeMatch) continue;
     // Complete catalog names beat partial aliases; generated names remain search hints.
     priority.set(key, documentRoutes.has('canonical') && query.canonicalKeyConfidence !== 'heuristic' ? 9
       : exactAlias ? 8 : exactDeclaredName ? 7 : primaryAliases.has(key) ? 6 : exactName ? 5
-      : documentRoutes.has('supplement') ? 4 : primaryMatch ? 3 : documentRoutes.has('canonical') ? 2 : documentRoutes.has('alias') ? 1 : 0);
+      : documentRoutes.has('supplement') ? 4 : purposeMatch ? 3.5 : primaryTokenMatch && planMatch ? 3.4
+      : primaryTokenMatch || planMatch ? 3.25 : primaryMatch ? 3 : documentRoutes.has('canonical') ? 2
+      : documentRoutes.has('alias') ? 1 : bodyTokenMatch ? 0.5 : 0);
+    if (planMatch && documentRoutes.has('canonical') && query.canonicalKeyConfidence === 'heuristic') {
+      priority.set(key, priority.get(key)! + 0.01);
+    }
     primaryCoverage.set(key, [...primaryTokens.keys()].reduce((sum, term) =>
       sum + (indexed.tokenTerms?.has(term) ? 1 : 0), 0));
     relevant.push(key);
@@ -194,7 +266,7 @@ export function searchCandidateSource<Key>(
     const indexed = source.document(key);
     const documentRoutes = routes.get(key)!;
     let score = priority.get(key)! * 100_000;
-    for (const term of new Set([...queryTokens.keys(), ...primaryTokens.keys()])) {
+    for (const term of new Set([...scoringTokens.keys(), ...primaryTokens.keys()])) {
       const frequency = indexed.tokenTerms?.get(term);
       const documentFrequency = source.documentFrequency(term);
       if (!frequency || !documentFrequency) continue;
@@ -204,6 +276,15 @@ export function searchCandidateSource<Key>(
       score += inverseDocumentFrequency * (frequency * 2.2 / denominator) * (primaryTokens.has(term) ? 5 : 1);
     }
     if (documentRoutes.has('ngram')) {
+      // One informative Han fragment complements word scores without rewarding long/repeated copy.
+      let hanEvidence = 0;
+      for (const gram of meaningfulQueryGrams) {
+        if (!indexed.ngrams?.has(gram)) continue;
+        const frequency = source.documentFrequency(gram, 'ngrams');
+        if (frequency) hanEvidence = Math.max(hanEvidence,
+          Math.log(1 + (source.documentCount - frequency + 0.5) / (frequency + 0.5)));
+      }
+      score += hanEvidence;
       for (const [grams, weight] of [[primaryNgrams, 5], [queryNgrams, 1]] as const) {
         let overlap = 0;
         for (const gram of grams) if (indexed.ngrams?.has(gram)) overlap++;
@@ -344,7 +425,7 @@ export class BoundedCandidateIndex {
         const postings = index === 'tokens' ? this.#tokens : this.#ngrams;
         return { ids: postings.postings.get(feature) ?? [], truncated: postings.truncatedFeatures.has(feature) };
       },
-      documentFrequency: feature => this.#tokens.postings.get(feature)?.length ?? 0,
+      documentFrequency: (feature, index = 'tokens') => (index === 'tokens' ? this.#tokens : this.#ngrams).postings.get(feature)?.length ?? 0,
       documentCount: this.#documents.length,
       averageLength: this.#documents.length ? this.#documents.reduce((sum, document) => sum + document.length, 0) / this.#documents.length : 1,
       indexBytes: this.#indexBytes,

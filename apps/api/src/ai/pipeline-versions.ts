@@ -14,10 +14,11 @@ import { PRODUCT_TEXT_REVIEW_PROMPT_VERSION } from './product-text-review-reques
 import { REVIEW_WORKFLOW_VERSION } from './review-workflow.js';
 
 export const EVIDENCE_PROJECTION_VERSION = 'evidence-task-projections-20261123-v4';
-export const CANDIDATE_RETRIEVAL_VERSION = 'evidence-supplement-20261123-v3';
+export const CANDIDATE_RETRIEVAL_VERSION = 'evidence-supplement-20261128-v4';
 export const EVIDENCE_VALIDATION_VERSION = 'match-only-boundary-20261119-v1';
 export const TAG_VALIDATION_VERSION = 'tag-explicit-warranty-20261117-v5';
 export const STANDARDIZATION_POLICY_VERSION = 'standardization-evidence-review-20261123-v4';
+export const STALE_PIPELINE_REASON = '任务使用的处理流程已过期，无法继续执行；已完成结果和请求记录保留，请按当前流程新建任务。';
 export const PIPELINE_VERSIONS = Object.freeze({
   contentFingerprint: 'name-description-spec-20261028-v1',
   prompt: STANDARDIZATION_PROMPT_VERSION, schema: STANDARDIZATION_SCHEMA_VERSION,
@@ -38,10 +39,10 @@ export const PIPELINE_VERSIONS = Object.freeze({
 });
 /** Completed outputs depend on their business stage, not scheduling or other stages. */
 export function taskResultVersions(kind: AiJobType | 'standardization'): Record<string, string> {
-  if (kind === 'text_review') return { ...PIPELINE_VERSIONS };
   const { contentFingerprint, projection, prompt, schema, retrieval, mapping, standardizationPolicy, validation,
     standardizationReviewPrompt, tagPrompt, tagProtocol, tagReviewPrompt, tagWarrantyPrompt, tagValidation,
-    membershipPolicy, membershipFeaturePrompt, membershipFeatureReviewPrompt } = PIPELINE_VERSIONS;
+    membershipPolicy, membershipFeaturePrompt, membershipFeatureReviewPrompt, productTextReviewPrompt } = PIPELINE_VERSIONS;
+  if (kind === 'text_review') return { contentFingerprint, projection, productTextReviewPrompt };
   if (kind === 'tag_extraction') return {
     contentFingerprint, projection, tagPrompt, tagProtocol, tagReviewPrompt, tagWarrantyPrompt, tagValidation,
   };
@@ -57,7 +58,7 @@ export function pipelineVersionSnapshot(model: string): JsonValue {
 export function taskExecutionVersions(kind: AiJobType): Record<string, string> {
   const { reviewWorkflow, offerEligibility, attributeOrder } = PIPELINE_VERSIONS;
   switch (kind) {
-    case 'text_review': return { ...PIPELINE_VERSIONS };
+    case 'text_review':
     case 'incremental':
     case 'manual_full':
     case 'calibration':
@@ -72,7 +73,7 @@ export function isCurrentPipeline(snapshot: JsonValue | null, kind: AiJobType): 
     && Object.entries(taskExecutionVersions(kind)).every(([key, value]) => snapshot[key] === value);
 }
 export function assertCurrentPipeline(job: { job_type: AiJobType; prompt_version: string; rule_version: string; pipeline_versions: JsonValue | null }): void {
-  const checksHeaders = job.job_type !== 'tag_extraction' && job.job_type !== 'membership_features';
+  const checksHeaders = job.job_type !== 'tag_extraction' && job.job_type !== 'membership_features' && job.job_type !== 'text_review';
   if ((checksHeaders && (job.prompt_version !== STANDARDIZATION_PROMPT_VERSION || job.rule_version !== STANDARDIZATION_POLICY_VERSION))
     || !isCurrentPipeline(job.pipeline_versions, job.job_type)) {
     throw new DomainConflictError('AI_POLICY_STALE', '该任务使用了过期的识别流程，请创建新任务重新处理');
@@ -88,7 +89,7 @@ export function currentExecutionPipeline(jobAlias = 'j') {
   return sql<boolean>`coalesce(case
     when ${field('job_type')} = 'tag_extraction' then ${snapshot('tag_extraction')}
     when ${field('job_type')} = 'membership_features' then ${snapshot('membership_features')}
-    when ${field('job_type')} = 'text_review' then (${headers} and ${snapshot('text_review')})
+    when ${field('job_type')} = 'text_review' then ${snapshot('text_review')}
     when ${field('job_type')} in ('incremental', 'manual_full', 'calibration') then (${headers} and ${snapshot('manual_full')})
     else false end, false)`;
 }
