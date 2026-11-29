@@ -6,8 +6,11 @@ import type { FastifyAdapter } from '@nestjs/platform-fastify';
 import { decodeCatalogCursor } from '../catalog/catalog.repository.js';
 import type { CatalogOffer, CatalogPage, PublicCatalogProduct, PublicCatalogProducts } from '../catalog/catalog.repository.js';
 import type { CatalogQueryInput } from '../catalog/catalog.service.js';
-import { DEFAULT_SITE_URL, PAGE_METADATA, SITE_NAME, PRODUCT_PAGE_SIZE, catalogPageMetadata, pageSchema, productPageMetadata,
+import { PAGE_METADATA, SITE_NAME, PRODUCT_PAGE_SIZE, catalogPageMetadata, pageSchema, productPageMetadata,
   productPagePath, productPageSchema, publicPageNumber, publicSourceUrl, type PageKind } from './page-metadata.js';
+import { escapeHtml, siteOrigin } from './html.js';
+import { registerResourcePages, RESOURCE_STATIC_PATHS } from './resource-pages.js';
+import type { ReferenceCatalog } from '../official-reference/official-reference.types.js';
 
 export interface PublicPagesOptions {
   readonly template: string;
@@ -15,20 +18,7 @@ export interface PublicPagesOptions {
   readonly getCatalog: (input?: CatalogQueryInput) => Promise<CatalogPage>;
   readonly getProducts: () => Promise<PublicCatalogProducts>;
   readonly getProduct: (id: string) => Promise<PublicCatalogProduct | null>;
-}
-
-function siteOrigin(value = DEFAULT_SITE_URL): string {
-  try {
-    const url = new URL(value);
-    if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error();
-    return url.origin;
-  } catch {
-    throw new Error('PUBLIC_SITE_URL must be an HTTPS origin without credentials, path, query or fragment');
-  }
-}
-
-function escapeHtml(value: unknown): string {
-  return String(value ?? '').replace(/[&<>"']/gu, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
+  readonly getOfficialReference?: () => Promise<ReferenceCatalog>;
 }
 
 function renderOffer(offer: CatalogOffer): string {
@@ -140,6 +130,8 @@ function renderPage(template: string, kind: PageKind, origin: string, content: s
 export function registerPublicPages(adapter: FastifyAdapter, options: PublicPagesOptions): void {
   const server = adapter.getInstance();
   const origin = siteOrigin(options.siteUrl);
+  const resourceSitemap = options.getOfficialReference
+    ? registerResourcePages(adapter, origin, options.getOfficialReference) : undefined;
   const excluded = ['/api/', '/v1/', '/metrics', '/ready', '/health'];
   // React replaces the server HTML and needs these public read endpoints to render.
   // Exact/path-query rules avoid accidentally allowing similarly prefixed private routes.
@@ -159,9 +151,17 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
   server.get('/sitemap.xml', async (request, reply) => {
     try {
       const products = await options.getProducts();
+      let resources: readonly string[] = [];
+      if (resourceSitemap) {
+        try { resources = await resourceSitemap(); }
+        catch {
+          request.log.warn('resource price sitemap unavailable');
+          resources = RESOURCE_STATIC_PATHS;
+        }
+      }
       return reply.type('application/xml; charset=utf-8').header('Cache-Control', 'no-cache')
         .send('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-          + ['/', '/tools', '/guide', ...products.items.map(product => '/products/' + product.id)]
+          + ['/', '/tools', '/guide', ...products.items.map(product => '/products/' + product.id), ...resources]
             .map(path => '<url><loc>' + escapeHtml(origin + path) + '</loc></url>').join('') + '</urlset>');
     } catch {
       request.log.warn('public product sitemap unavailable');

@@ -21,6 +21,8 @@ export default defineConfig({
         rewrite: (path) => path.replace(/^\/api/u, '/v1'),
       },
       '/health': 'http://127.0.0.1:3000',
+      // Standalone documents must reach the API before Vite's SPA fallback.
+      '^/resources(?:/|\\?|$)': 'http://127.0.0.1:3000',
     },
   },
   test: {

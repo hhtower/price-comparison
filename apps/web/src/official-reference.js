@@ -1,6 +1,8 @@
 import { durationToDays, normalizePurchaseTag } from '@price-comparison/catalog/purchase-attributes';
 import { normalizeProductTag } from '@price-comparison/catalog/product-tag-policy';
-import { REFERENCE_WEBSITES } from '@price-comparison/catalog/official-reference';
+import { REFERENCE_WEBSITES, formatPeriod, formatPlanName, googlePlanIdentity } from '@price-comparison/catalog/official-reference';
+
+export { formatPeriod, formatPlanName };
 
 export async function readCatalog(signal) {
   const response = await fetch('/api/official-reference/catalog', {
@@ -17,23 +19,6 @@ export async function readCatalog(signal) {
     apps: catalog.apps.map(app => ({ ...app, plans: app.plans.filter(plan => plan.kind !== 'app') }))
       .filter(app => app.plans.some(plan => plan.prices.length > 0)),
   };
-}
-
-export function formatPeriod(period, billingUnit) {
-  const match = /^P([1-9][0-9]*)([DWMY])$/.exec(period);
-  if (!match) return period;
-  const [, count, unit] = match;
-  const units = { D: ['天', '天'], W: ['周', '周'], M: ['月', '个月'], Y: ['年', '年'] };
-  const label = count === '1' ? '每' + units[unit][0] : '每' + count + units[unit][1];
-  return billingUnit === 'seat' ? '每席位 · ' + label : label;
-}
-
-export function formatPlanName(plan) {
-  // Structured billing periods take precedence over stale or localized name suffixes.
-  const suffix = /(?:\s*[-–—·]\s*|\s+)(?:monthly|annual|yearly|mensal|按月付费|按年付费)(\s+#\d+)?\s*$/i;
-  return plan.kind === 'subscription' && /^P[1-9][0-9]*[DWMY]$/.test(plan.period)
-    ? plan.name.replace(suffix, '$1').trim() || plan.name
-    : plan.name;
 }
 
 const identity = value => typeof value === 'string' ? value.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase() : '';
@@ -57,17 +42,6 @@ function knownSuperGrokSku(plan) {
     // Confirmed official SKU variants share the legacy SuperGrok subscription, not unified Premium.
     return ['6741437612', '6744708035', '6741437697'].includes(JSON.parse(plan.id)[0]);
   } catch { return false; }
-}
-
-function googlePlanIdentity(appId, plan) {
-  if (appId !== '6477489729') return null;
-  const name = identity(formatPlanName(plan).replace(/\s+#\d+$/u, ''));
-  // Google's comparison table ties Plus to 400 GB/2 TB, Pro to 5 TB, and Ultra 5x/20x to 20/30 TB.
-  if (name === 'gemini plus' || name === 'google ai plus' || /^google ai plus \((400 gb|2 tb)\)$/u.test(name)) return 'google ai plus';
-  if (name === 'gemini pro' || name === 'google ai pro (5 tb)') return 'gemini pro';
-  if (name === 'gemini ultra 5x' || name === 'google ai ultra (20 tb)') return 'gemini ultra 5x';
-  if (name === 'gemini ultra 20x' || name === 'google ai ultra (30 tb)') return 'gemini ultra 20x';
-  return null;
 }
 
 function planDuration(period) {

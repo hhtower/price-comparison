@@ -11,6 +11,7 @@ import { AppModule } from './app.module.js';
 import { PG_POOL } from './database/database.providers.js';
 import { MetricsService } from './observability/metrics.js';
 import { CatalogService } from './catalog/catalog.service.js';
+import { OfficialReferenceService } from './official-reference/official-reference.service.js';
 import { registerPublicPages } from './seo/public-pages.js';
 import { registerStaticAssets } from './seo/static-assets.js';
 import { registerMcpEndpoint } from './mcp/mcp-server.js';
@@ -65,6 +66,7 @@ export async function createApp(): Promise<NestFastifyApplication> {
       getCatalog: input => app.get(CatalogService).getCatalog(input ?? { limit: 20 }),
       getProducts: () => app.get(CatalogService).getProducts(),
       getProduct: id => app.get(CatalogService).getProduct(id),
+      getOfficialReference: () => app.get(OfficialReferenceService).catalog(),
     });
     registerStaticAssets(fastify, clientRoot);
   }

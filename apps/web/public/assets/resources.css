@@ -1,0 +1,88 @@
+:root {
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", sans-serif;
+  color: #172033;
+  background: #f6f8fb;
+  line-height: 1.6;
+  --resource-accent: #2563eb;
+  --resource-muted: #64748b;
+  --resource-line: #e2e8f0;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+a { color: var(--resource-accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, [tabindex]:focus-visible { outline: 3px solid #93b4eb; outline-offset: 4px; }
+.resource-header, .resource-main, .resource-footer { max-width: 1200px; margin: 0 auto; }
+.resource-header { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 20px 24px 0; }
+.resource-brand { display: inline-flex; align-items: center; gap: 10px; color: #172033; font-size: 22px; font-weight: 800; letter-spacing: -.04em; white-space: nowrap; }
+.resource-brand:hover { text-decoration: none; }
+.resource-brand img { flex-shrink: 0; }
+.home-link { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 9px 14px; border: 1px solid var(--resource-accent); border-radius: 7px; background: var(--resource-accent); color: #fff; font-size: 13px; font-weight: 700; white-space: nowrap; }
+.home-link:hover { background: #1d4ed8; text-decoration: none; }
+.resource-main { padding: 0 24px; }
+.resource-nav { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: 20px; padding-bottom: 12px; border-bottom: 1px solid var(--resource-line); font-size: 13px; }
+.resource-nav a { color: var(--resource-muted); }
+.resource-nav a[aria-current] { color: var(--resource-accent); font-weight: 750; }
+.resource-heading { padding: 24px 0 10px; }
+h1 { margin: 0 0 10px; font-size: clamp(24px, 3vw, 30px); line-height: 1.4; letter-spacing: -.03em; }
+h2 { margin: 0 0 12px; font-size: 18px; line-height: 1.5; overflow-wrap: anywhere; }
+p { margin: 0 0 12px; font-size: 14px; }
+p:last-child { margin-bottom: 0; }
+.resource-heading p { max-width: 850px; color: var(--resource-muted); }
+.resource-panel { min-width: 0; margin-top: 14px; padding: 20px 22px; border: 1px solid var(--resource-line); border-radius: 12px; background: #fff; box-shadow: 0 8px 22px #0f172a08; }
+.resource-panel p, .resource-checklist, .resource-definitions { color: #475569; }
+.resource-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 18px; }
+.resource-card { display: grid; gap: 10px; padding: 18px; border: 1px solid var(--resource-line); border-radius: 9px; color: #172033; }
+.resource-card:hover { border-color: #93b4eb; text-decoration: none; }
+.resource-card strong { font-size: 16px; }
+.resource-card span { color: var(--resource-muted); font-size: 13px; }
+.resource-card .resource-card-action { color: var(--resource-accent); font-weight: 700; }
+.resource-checklist { margin: 0 0 16px; padding-left: 22px; font-size: 14px; }
+.resource-checklist li + li { margin-top: 10px; }
+.resource-checklist strong { color: #172033; }
+.resource-definitions { margin: 0; font-size: 14px; }
+.resource-definitions > div + div { margin-top: 16px; }
+.resource-definitions dt { color: #172033; font-weight: 700; }
+.resource-definitions dd { margin: 4px 0 0; }
+.resource-definitions + p { margin-top: 18px; }
+.resource-note { margin-top: 14px; padding: 16px 20px; border: 1px solid #d5e2f6; border-radius: 12px; background: #eff6ff; }
+.resource-note strong { display: block; margin-bottom: 6px; font-size: 14px; }
+.resource-note p { color: #475569; font-size: 13px; }
+.price-summary { margin-bottom: 16px; }
+.resource-plan > summary { cursor: pointer; }
+.resource-plan > summary h2 { display: inline-block; margin: 0; vertical-align: top; }
+.resource-plan > summary small { display: block; margin-top: 5px; color: var(--resource-muted); font-size: 12px; font-weight: 400; }
+.resource-plan[open] > summary { margin-bottom: 16px; }
+.resource-plan > summary:focus-visible { outline: 3px solid #93b4eb; outline-offset: 4px; }
+.resource-table-hint { display: none; }
+.resource-table-scroll { max-width: 100%; overflow-x: auto; border: 1px solid var(--resource-line); border-radius: 8px; }
+table { width: 100%; min-width: 700px; border-collapse: collapse; font-size: 13px; text-align: left; }
+caption { padding: 10px 14px; color: var(--resource-muted); background: #f8fafc; text-align: left; }
+th, td { padding: 12px 14px; border-top: 1px solid var(--resource-line); vertical-align: middle; }
+thead th { color: #475569; background: #f8fafc; font-size: 12px; font-weight: 700; white-space: nowrap; }
+tbody th { font-weight: 650; }
+.resource-source { display: block; margin-top: 3px; font-size: 12px; font-weight: 400; }
+.resource-money, time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+time { color: var(--resource-muted); font-size: 12px; }
+.resource-current, .resource-stale { display: inline-block; padding: 3px 7px; border-radius: 6px; font-size: 11px; white-space: nowrap; }
+.resource-current { color: #2563eb; background: #eff6ff; }
+.resource-stale { color: #9a641c; background: #fff5e8; }
+.resource-footer { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 24px 24px 40px; }
+.resource-footer strong { font-size: 15px; }
+.resource-footer p { margin-top: 4px; color: var(--resource-muted); font-size: 12px; }
+.skip-link { position: absolute; top: -100px; left: 16px; z-index: 1; padding: 10px 16px; border-radius: 7px; background: #fff; }
+.skip-link:focus { top: 10px; }
+@media (max-width: 680px) {
+  .resource-header { padding: 16px 16px 0; gap: 10px; }
+  .resource-brand { gap: 7px; font-size: 18px; }
+  .resource-brand img { width: 30px; height: 30px; }
+  .home-link { padding: 9px 10px; font-size: 12px; }
+  .resource-main { padding: 0 16px; }
+  .resource-heading { padding-top: 20px; }
+  .resource-panel { padding: 16px; }
+  .resource-note { padding: 14px 16px; }
+  .resource-cards { grid-template-columns: 1fr; gap: 10px; }
+  .resource-card { padding: 14px; }
+  .resource-table-hint { display: block; margin-top: 4px; font-size: 11px; }
+  .resource-footer { flex-direction: column; align-items: flex-start; gap: 14px; padding: 24px 16px 32px; }
+}
