@@ -266,20 +266,25 @@ for (const [label, response, validationReason] of [
   ['unknown product', '{"selections":[{"productId":"private-model-text","evidenceIds":["unknown"]}]}', 'unknown_product'],
   ['unknown evidence', '{"selections":[{"productId":"1","evidenceIds":["private-model-text"]}]}', 'unknown_evidence'],
 ] as const) {
-  test(`reranking diagnostics identify ${label} without logging model text or saving a partial reply`, async () => {
+  test(`reranking diagnostics identify ${label} and save only a complete factual fallback`, async () => {
     const state = fixture(async (_url, init) => {
       const input = JSON.parse(JSON.parse(String(init?.body)).messages.at(-1).content);
       return input.candidates ? stream([response]) : stream([recommendation]);
     }, environment, true);
-    await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
+    await state.run();
     const records = state.logs.map(line => JSON.parse(line));
     assert.equal(records.length, 1);
     assert.equal(records[0].message, 'assistant.validation_failed');
     assert.equal(records[0].turnId, '1');
     assert.equal(records[0].phase, 'explaining');
     assert.equal(records[0].validationReason, validationReason);
+    assert.equal(records[0].recovered, true);
     assert.doesNotMatch(state.logs.join(''), /private-model-text|先看需求|帮我选商品/u);
-    assert.equal(state.committed, 0);
+    assert.equal(state.committed, 1);
+    assert.match(state.saved!.text, /回答整理未完成/u);
+    assert.ok(state.saved!.cards.length > 0);
+    assert.ok(state.saved!.cards.every(card => ['1', '2', '3', '4', '5'].includes(card.productId)));
+    assert.doesNotMatch(JSON.stringify(state.saved), /private-model-text|unknown/u);
     assert.equal(state.requests, 2);
     assert.equal(state.progressClosed, 1);
   });
@@ -325,9 +330,17 @@ for (const [label, parts, reason] of [
       assert.equal(request.stream, true);
       return JSON.parse(request.messages.at(-1).content).candidates ? stream([...parts], reason) : stream([recommendation]);
     }, environment, true);
-    await assert.rejects(state.run());
+    if (['invalid JSON', 'invalid schema', 'invented candidate'].includes(label)) {
+      await state.run();
+      assert.equal(state.committed, 1);
+      assert.match(state.saved!.text, /回答整理未完成/u);
+      assert.ok(state.saved!.cards.every(card => ['1', '2', '3', '4', '5'].includes(card.productId)));
+      assert.doesNotMatch(JSON.stringify(state.saved), /invented/u);
+    } else {
+      await assert.rejects(state.run());
+      assert.equal(state.committed, 0);
+    }
     assert.equal(state.requests, 2);
-    assert.equal(state.committed, 0);
   });
 }
 
@@ -384,8 +397,6 @@ for (const [label, response, reason] of [
   ['invalid JSON', '{"answer":', 'stop'],
   ['unknown source', '{"answer":{"text":"{{d999}}","evidenceIds":["d999"]}}', 'stop'],
   ['invented number', '{"answer":{"text":"有9999条报价","evidenceIds":[]}}', 'stop'],
-  ['four messages', JSON.stringify({ answer: { text: '甲\n\n乙\n\n丙\n\n丁', evidenceIds: [] } }), 'stop'],
-  ['long message', JSON.stringify({ answer: { text: '字'.repeat(201), evidenceIds: [] } }), 'stop'],
 ] as const) {
   test(`consultation ${label} never saves a partial explanation`, async () => {
     const state = fixture(async (_url, init) => {
@@ -395,6 +406,21 @@ for (const [label, response, reason] of [
     await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
     assert.equal(state.requests, 2);
     assert.equal(state.committed, 0);
+  });
+}
+
+for (const text of ['甲\n\n乙\n\n丙\n\n丁', '字'.repeat(201)]) {
+  test(`complete consultation is reformatted atomically (${text.length} chars)`, async () => {
+    const state = fixture(async (_url, init) => {
+      const input = JSON.parse(JSON.parse(String(init?.body)).messages.at(-1).content);
+      const response = input.facts ? JSON.stringify({ answer: { text, evidenceIds: [] } }) : consultation;
+      return stream([response.slice(0, 19), response.slice(19)]);
+    });
+    await state.run();
+    assert.equal(state.requests, 2);
+    assert.equal(state.committed, 1);
+    assert.equal(state.saved!.messages!.join('').replace(/\s/gu, ''), text.replace(/\s/gu, ''));
+    assert.ok(state.saved!.messages!.every(message => message.length <= 200));
   });
 }
 

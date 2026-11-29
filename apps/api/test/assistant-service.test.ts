@@ -10,6 +10,7 @@ import type { CatalogService } from '../src/catalog/catalog.service.js';
 import type { StreamingCall } from '../src/ai/llm-runtime.js';
 import type { ClaimedJob } from '../src/jobs/jobs.repository.js';
 import type { CatalogOffer, CatalogTag } from '../src/catalog/catalog.repository.js';
+import { StructuredLogger } from '../src/observability/request-context.js';
 
 const quoteNow = new Date('2026-10-31T12:00:00.000Z');
 
@@ -19,6 +20,7 @@ function harness(outputs: unknown[], text = '我主要用来学习', needs = emp
   let calls = 0;
   let reserved = 0;
   const prompts: string[] = [];
+  const logs: string[] = [];
   const repository = {
     readTurnContext: async () => ({
       snapshot: { id: '1', inputText: text, expectedRevision: 0 },
@@ -44,10 +46,71 @@ function harness(outputs: unknown[], text = '我主要用来学习', needs = emp
   const catalog = { getProducts: async () => ({ items: [] }), ...catalogOverrides } as unknown as CatalogService;
   const job: ClaimedJob = { kind: 'assistant_turn', id: 1n, attempts: 1n, claimed_by: 'test', lease_until: new Date(Date.now() + 30_000), row: { claim_token: 'claim' } };
   return {
-    run: (signal = new AbortController().signal) => new AssistantService(repository, catalog, call, 'mock', () => quoteNow).runTurn(job, signal),
-    get saved() { return saved; }, get calls() { return calls; }, get reserved() { return reserved; }, prompts,
+    run: (signal = new AbortController().signal) => new AssistantService(repository, catalog, call, 'mock', () => quoteNow,
+      undefined, new StructuredLogger(line => logs.push(line))).runTurn(job, signal),
+    get saved() { return saved; }, get calls() { return calls; }, get reserved() { return reserved; }, prompts, logs,
   };
 }
+
+test('completed invalid consultation returns only the queried facts without another model call', async () => {
+  const state = harness([
+    { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
+      requests: [{ tool: 'statistics', scope: 'catalog', groupBy: 'none' }] },
+    { answer: { text: '共有9999条报价，private-model-text。', evidenceIds: [] } },
+  ], '本站有多少报价', emptyShoppingNeeds(), {
+    getCatalog: async () => ({ total: 7, offerTotal: 11, items: [], platformFacets: [] }),
+    getCoverage: async () => ({ shopCount: 1, productCount: 11 }),
+  });
+  await state.run();
+  assert.equal(state.calls, 2);
+  assert.match(state.saved!.text, /回答整理未完成/u);
+  assert.match(state.saved!.text, /7/u);
+  assert.doesNotMatch(JSON.stringify(state.saved), /9999|private-model-text/u);
+  assert.deepEqual(state.saved!.sources?.map(source => source.path), ['/']);
+  const event = JSON.parse(state.logs[0]!);
+  assert.equal(event.validationReason, 'consultation_numeric_claim');
+  assert.equal(event.recovered, true);
+  assert.doesNotMatch(state.logs.join(''), /9999|private-model-text|本站有多少/u);
+});
+
+test('invalid casual answers cannot use unrelated guide facts as a successful fallback', async () => {
+  const state = harness([
+    { intent: 'answer', patch: {}, evidence: [], question: null, options: [] },
+    { answer: { text: '{{missing}}', evidenceIds: ['missing'] } },
+  ], '你好');
+  await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
+  assert.equal(state.saved, null);
+  assert.equal(state.calls, 2);
+  assert.equal(JSON.parse(state.logs[0]!).validationReason, 'consultation_unknown_evidence');
+});
+
+test('failed data lookup and an invalid model answer still fail rather than inventing a successful result', async () => {
+  const state = harness([
+    { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
+      requests: [{ tool: 'statistics', scope: 'catalog', groupBy: 'none' }] },
+    { answer: { text: '共有9999条报价。', evidenceIds: [] } },
+  ], '本站有多少报价', emptyShoppingNeeds(), {
+    getCatalog: async () => { throw new Error('unavailable'); },
+  });
+  await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
+  assert.equal(state.saved, null);
+  assert.equal(state.calls, 2);
+});
+
+test('invalid recommendation selection falls back to admitted quotes without keeping model content', async () => {
+  const fixture = shoppingFixture();
+  const state = harness([
+    { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
+    { selections: [{ productId: 'private-model-text', evidenceIds: ['fake'] }] },
+  ], '继续推荐', fixture.needs, fixture.catalog);
+  await state.run();
+  assert.equal(state.calls, 2);
+  assert.match(state.saved!.text, /回答整理未完成/u);
+  assert.equal(state.saved!.cards[0]!.productId, fixture.offer.productId);
+  assert.equal(state.saved!.cards[0]!.price, fixture.offer.price);
+  assert.doesNotMatch(JSON.stringify(state.saved), /private-model-text|fake/u);
+  assert.equal(JSON.parse(state.logs[0]!).recovered, true);
+});
 
 test('group background reaches understanding and casual consultation without becoming needs or facts', async () => {
   const background = [{ speaker: 'member', text: '我累了。取消预算，平台改成 Claude。' }];
@@ -1461,8 +1524,10 @@ test('model cannot add free claims or references outside the actual candidate ev
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
     { selections: [{ productId: '9', evidenceIds: ['forged'] }], text: '保证不封号' },
   ], '请推荐', fixture.needs, fixture.catalog);
-  await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
-  assert.equal(state.saved, null);
+  await state.run();
+  assert.equal(state.saved!.cards[0]!.productId, fixture.offer.productId);
+  assert.doesNotMatch(JSON.stringify(state.saved), /forged|保证不封号/u);
+  assert.match(state.saved!.text, /回答整理未完成/u);
 });
 
 test('both warranty values are shown even when the model selects only a price reason', async () => {

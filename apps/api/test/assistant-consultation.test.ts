@@ -42,9 +42,88 @@ test('a response contains one to three short messages, not three mandatory messa
     assert.ok(result.messages!.every(message => message.length <= 200));
     assert.equal(result.text, result.messages?.join('\n\n'));
   }
-  for (const text of ['甲\n\n乙\n\n丙\n\n丁', '字'.repeat(201)]) {
-    assert.throws(() => renderConsultation({ text, evidenceIds: [] }, facts), /MODEL_INVALID_RESPONSE/u);
+});
+
+test('ordinary model names, indefinite quantities and conversational numbers are accepted', () => {
+  for (const text of ['GPT-5 和 GPT-4.1 的能力请以官方说明为准。', '成品号给你一个账号，代充用你自己的账号。',
+    'Choose the one that fits your needs.', 'You can compare two options before choosing.',
+    '先做第1步，再看第2步。', '今天跑了5公里，辛苦了。', '累了就休息一天。',
+    '先看一条建议，再选一款适合自己的套餐。', 'Take one day off if you need a rest.',
+    '仅给你一条建议：先核对条件。', '先了解共享方式，再选一款适合自己的套餐。',
+    '成品号给你一个账号，不代表独享或共享。']) {
+    assert.equal(renderConsultation({ text, evidenceIds: [] }, []).text, text);
   }
+});
+
+test('business quantities still require fact placeholders rather than model-written values', () => {
+  for (const text of ['售价是20。', '价格为 USD20。', '$20 per month', '库存有2个', '目前共二款商品。',
+    'There are 20 offers.', 'The price is twenty dollars.', '优惠百分之十。', '历史从2026-11-01开始。',
+    '有２０条报价。', '保障三十天。', 'The warranty lasts thirty days.', '订阅有效期30天。',
+    '库存仅剩一个。', 'There are one hundred offers.']) {
+    assert.throws(() => renderConsultation({ text, evidenceIds: [] }, facts),
+      error => error instanceof Error && Reflect.get(error, 'validationReason') === 'consultation_numeric_claim', text);
+  }
+});
+
+test('answer diagnostics distinguish schema, reference, numeric and unsafe output without model text', () => {
+  for (const [answer, reason] of [
+    [{ text: 'private-model-text', evidenceIds: [], extra: true }, 'consultation_schema'],
+    [{ text: '', evidenceIds: [] }, 'consultation_empty_text'],
+    [{ text: 'private-model-text', evidenceIds: ['missing'] }, 'consultation_unknown_evidence'],
+    [{ text: '{{d1}}', evidenceIds: [] }, 'consultation_placeholder'],
+    [{ text: '售价为999元。', evidenceIds: [] }, 'consultation_numeric_claim'],
+    [{ text: 'https://private-model-text.invalid', evidenceIds: [] }, 'consultation_unsafe_text'],
+    [{ text: '保证永不封号。', evidenceIds: [] }, 'consultation_guarantee'],
+  ] as const) {
+    assert.throws(() => renderConsultation(answer, facts), error => {
+      assert.ok(error instanceof Error);
+      assert.equal(Reflect.get(error, 'validationReason'), reason);
+      assert.doesNotMatch(JSON.stringify(error), /private-model-text|missing|999/u);
+      return true;
+    });
+  }
+});
+
+test('currency, entitlements, history and inventory cannot bypass factual numeric checks', () => {
+  for (const text of [
+    '仅需20美元。', '套餐包含30天会员。', '历史覆盖30天。', '历史从2026年11月1日开始。',
+    '目前仅剩一个报价。', '现有5个账号。', '只剩一家店有货。', '共有一款套餐。',
+    '价格为20港币。', '会员使用期限为一个月。', '还剩one offer。', 'Only one offer remains.',
+    '每月20 USD。', '每月20 CNY。', '这是30天会员套餐。', '提供30天质保。',
+  ]) {
+    assert.throws(() => renderConsultation({ text, evidenceIds: [] }, []),
+      error => error instanceof Error && Reflect.get(error, 'validationReason') === 'consultation_numeric_claim', text);
+  }
+});
+
+test('long model paragraphs and expanded facts are split without losing content', () => {
+  for (const text of ['甲\n\n乙\n\n丙\n\n丁', '字'.repeat(201), '先看适用条件。'.repeat(32), '🌱'.repeat(160)]) {
+    const result = renderConsultation({ text, evidenceIds: [] }, []);
+    assert.ok(result.messages!.every(message => message.length <= 200));
+    assert.ok(result.messages!.length <= 3);
+    assert.equal(result.messages!.join('').replace(/\s/gu, ''), text.replace(/\s/gu, ''));
+    assert.ok(result.messages!.every(message => !/[\uD800-\uDBFF]$/u.test(message)));
+    validateAssistantReply({ kind: 'explanation', ...result, options: [], cards: [], needs: emptyShoppingNeeds() });
+  }
+  const longFact = { id: 'd1', title: '完整结果', text: '已核实的条件。'.repeat(40) };
+  const result = renderConsultation({ text: '{{d1}}', evidenceIds: ['d1'] }, [longFact]);
+  assert.equal(result.messages!.join(''), longFact.text);
+  const amount = renderConsultation({ text: '{{d1}}', evidenceIds: ['d1'] },
+    [{ id: 'd1', title: '金额', text: '甲'.repeat(198) + '120.80元。' }]);
+  assert.match(amount.text, /120\.80元/u, 'splitting must not insert a paragraph inside a quoted amount');
+});
+
+test('overflow remains available in details with a visible notice and critical failures', () => {
+  const text = '请核对使用条件。'.repeat(100);
+  const critical = { id: 'd1', title: '查询失败', text: '价格历史暂不可用。', critical: true };
+  const result = renderConsultation({ text, evidenceIds: [] }, [critical], ['d1']);
+  assert.ok(result.messages!.length <= 3);
+  assert.match(result.text, /详情/u);
+  assert.match(result.text, /价格历史暂不可用/u);
+  assert.ok(result.details!.some(detail => detail.text === text));
+  validateAssistantReply({ kind: 'explanation', ...result, options: [], cards: [], needs: emptyShoppingNeeds() });
+  const referenced = renderConsultation({ text: text + '{{d1}}', evidenceIds: ['d1'] }, [critical], ['d1']);
+  assert.match(referenced.text, /价格历史暂不可用/u, 'a critical placeholder moved to details must remain visible');
 });
 
 test('brief server summaries replace references and failed queries cannot be hidden in details', () => {
@@ -61,8 +140,9 @@ test('a critical notice stays visible at the three-message boundary without losi
   const failure = { id: 'd3', title: '查询失败', text: '查询服务暂不可用，请稍后重试。', critical: true };
   const result = renderConsultation({ text: messages.join('\n\n'), evidenceIds: [] }, [...facts, failure], ['d3']);
   assert.equal(result.messages?.length, 3);
-  assert.equal(result.messages?.[2], failure.text);
-  assert.ok(result.details?.some(detail => detail.title === '补充说明' && detail.text === messages[2]));
+  assert.match(result.messages?.[2] ?? '', /查询服务暂不可用/u);
+  assert.equal(result.details?.filter(detail => detail.title === '完整回答').map(detail => detail.text).join('\n\n'),
+    [...messages, failure.text].join('\n\n'));
 });
 
 test('combined bounded queries retain all evidence without increasing visible message count', () => {
