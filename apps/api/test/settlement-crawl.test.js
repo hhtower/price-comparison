@@ -125,7 +125,7 @@ for (const phase of ['channel', 'quote']) test(`proxy authentication failure dur
   ]);
 });
 
-for (const url of ['https://wzyp.cn/shop/test', 'https://catfk.com/shop/test', 'https://www.16688.com.cn/shop/test']) {
+for (const url of ['https://wzyp.cn/shop/test', 'https://catfk.com/shop/test', 'https://www.16688.store/shop/test']) {
   test(`targeted retry never fetches a list at ${url}`, async () => {
     const quoted = [];
     const result = await platformForUrl(url).settle({ url }, [{ externalId: 'failed', name: 'Plus', price: 10, inStock: true, url }], async (endpoint, init) => {
@@ -196,7 +196,7 @@ for (const [name, crawl] of [['liandong', liandong], ['16688', platform16688]]) 
       return Response.json({ code: 1, data: { total_amount: total, ...(quoteQuantity === undefined ? {} : { quantity: quoteQuantity }) } });
     };
     const run = (selected = new Set(['public']), extra = {}) => crawl(null,
-      { url: name === 'liandong' ? 'https://wzyp.cn/shop/test' : 'https://www.16688.com.cn/shop/test' },
+      { url: name === 'liandong' ? 'https://wzyp.cn/shop/test' : 'https://www.16688.store/shop/test' },
       fetchImpl, { settlementProductIds: selected, onSettlementResult: result => results.push(result), signal, ...extra });
     return { run, results, quoted, channelCalls: () => channelCalls };
   }

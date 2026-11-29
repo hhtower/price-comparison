@@ -45,7 +45,7 @@ describe('complete shop snapshot synchronization', () => {
     delete process.env.PG_SCHEMA;
   });
   async function shop() {
-    return database.insertInto('shops').values({ platform: '16688', url: `https://www.16688.com.cn/shop/test-${++sequence}`, name: `shop-${sequence}`, enabled: true }).returning('id').executeTakeFirstOrThrow();
+    return database.insertInto('shops').values({ platform: '16688', url: `https://www.16688.store/shop/test-${++sequence}`, name: `shop-${sequence}`, enabled: true }).returning('id').executeTakeFirstOrThrow();
   }
   function listing(id: string, name = 'ChatGPT Plus', price = 10) {
     return { goods_no: id, name, spec: 'monthly', price, stock_available_quantity: 1 };
@@ -771,7 +771,7 @@ describe('complete shop snapshot synchronization', () => {
       const listJob = await claim(s.id);
       await handler(listJob);
       const queue = await database.selectFrom('fetch_runs').selectAll().where('source_fetch_run_id', '=', listJob.id).executeTakeFirstOrThrow();
-      if (change === 'source') await database.updateTable('shops').set({ url: 'https://www.16688.com.cn/shop/changed' }).where('id', '=', s.id).execute();
+      if (change === 'source') await database.updateTable('shops').set({ url: 'https://www.16688.store/shop/changed' }).where('id', '=', s.id).execute();
       if (change === 'product') await database.updateTable('products').set({ content_version: sql`content_version + 1` }).where('id', '=', product.id).execute();
       if (change === 'newer-quote') await database.updateTable('offers').set({ settlement_price: '9.99', settlement_kind: 'verified', settlement_total_amount: '9.99', settlement_verified_at: new Date(), settlement_payment_method: 'Alipay' }).where('product_id', '=', product.id).execute();
       phase = 'retry';
@@ -955,7 +955,7 @@ describe('complete shop snapshot synchronization', () => {
     const name = `Stock regression ${++sequence}`;
     const s = await database.insertInto('shops').values({
       platform: scenario.platform, name, enabled: true,
-      url: scenario.platform === '16688' ? `https://www.16688.com.cn/shop/stock-${sequence}` : `https://wzyp.cn/shop/stock-${sequence}`,
+      url: scenario.platform === '16688' ? `https://www.16688.store/shop/stock-${sequence}` : `https://wzyp.cn/shop/stock-${sequence}`,
     }).returning('id').executeTakeFirstOrThrow();
     const refreshStock = async (quantity: number | string | undefined) => {
       const item = scenario.platform === '16688'
@@ -1291,7 +1291,7 @@ describe('complete shop snapshot synchronization', () => {
       const old = await claim(s.id);
       const handler = createCrawlerHandler(database, new ProductsRepository(database), { fetchFactory: () => async () => {
         if (obsolete === 'newer-success') await refresh(s.id, [listing('healthy', 'ChatGPT Plus', 25)], await legacyConcurrentClaim(s.id));
-        if (obsolete === 'changed-source') await database.updateTable('shops').set({ url: `https://www.16688.com.cn/shop/changed-${s.id}` }).where('id', '=', s.id).execute();
+        if (obsolete === 'changed-source') await database.updateTable('shops').set({ url: `https://www.16688.store/shop/changed-${s.id}` }).where('id', '=', s.id).execute();
         if (obsolete === 'expired-lease') await database.updateTable('fetch_runs').set({ lease_until: new Date(0) }).where('id', '=', old.id).execute();
         if (obsolete === 'reclaimed') await database.updateTable('fetch_runs').set({ claim_token: 'replacement', attempts: old.attempts + 1n }).where('id', '=', old.id).execute();
         return new Response(JSON.stringify({ code: 0, msg: '店铺链接不存在' }));
@@ -1356,7 +1356,7 @@ describe('complete shop snapshot synchronization', () => {
     const product = await publish(s.id, 'url');
     const job = await claim(s.id);
     globalThis.fetch = async () => {
-      await database.updateTable('shops').set({ url: `https://www.16688.com.cn/shop/replaced-${s.id}` }).where('id', '=', s.id).execute();
+      await database.updateTable('shops').set({ url: `https://www.16688.store/shop/replaced-${s.id}` }).where('id', '=', s.id).execute();
       return new Response(JSON.stringify({ code: 1, data: { list: [] } }));
     };
     try {

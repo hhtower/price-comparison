@@ -40,7 +40,7 @@ export const DEFAULT_CRAWLER_TARGET_INTERVAL_MS = 3_600_000;
 
 const DEFAULT_CRAWLER_HOST_MIN_INTERVAL_MS: Readonly<Record<string, number>> = {
   'wzyp.cn': 500,
-  'www.16688.com.cn': 1_000,
+  'www.16688.store': 1_000,
   'catfk.com': 10_000,
   'ldxp.cn': 1_000,
   'www.ldxp.cn': 1_000,

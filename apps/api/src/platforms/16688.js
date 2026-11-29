@@ -71,7 +71,7 @@ function normalizeListings(items) {
       ...(typeof item.sourceCategory === 'string' ? { sourceCategory: item.sourceCategory } : {}),
       ...(Object.keys(sourceData).length ? { sourceData } : {}),
       price: item.price,
-      url: `https://www.16688.com.cn/goods/${encodeURIComponent(externalId)}`,
+      url: `https://www.16688.store/goods/${encodeURIComponent(externalId)}`,
       imageUrl: item.image || null,
       stockQuantity: Number.isSafeInteger(stock) && stock >= 0 ? stock : null,
       // -1 is the platform's undisclosed quantity; an explicit sold-out flag wins.
@@ -138,4 +138,4 @@ export async function probe(shop, fetchImpl = globalThis.fetch) {
   return settle(shop, products, fetchImpl);
 }
 
-export default { id, name: '16688', hosts: ['www.16688.com.cn'], crawl, probe, settle, purchaseQuantity };
+export default { id, name: '16688', hosts: ['www.16688.store'], crawl, probe, settle, purchaseQuantity };

@@ -19,7 +19,7 @@ export class ShopsService {
     const platform = requiredText(input.platform, 'platform');
     const name = requiredText(input.name, 'name');
     const url = normalizeHttpUrl(input.url);
-    const protocol = input.protocol === undefined ? undefined : await this.protocols.requireMatch(input.url, input.protocol || undefined);
+    const protocol = input.protocol === undefined ? undefined : await this.protocols.requireMatch(url, input.protocol || undefined);
     return this.shops.upsert({
       ...input,
       ...(protocol === undefined ? {} : { protocol }),

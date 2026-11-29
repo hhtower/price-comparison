@@ -341,7 +341,7 @@ describe('shop protocol approval and complete snapshots', () => {
     const supported = [
       ['https://wzyp.cn/shop/NEW', 'liandong'],
       ['https://catfk.com/shop/New', 'liandong'],
-      ['https://www.16688.com.cn/shop/New', '16688'],
+      ['https://www.16688.store/shop/New', '16688'],
       ['https://suqiai.cc/', 'public-products-v1'],
       ['https://cccrad.uk/', 'public-products-v1'],
       ['https://xxxyan.cc/', 'public-products-v1'],
@@ -390,6 +390,34 @@ describe('shop protocol approval and complete snapshots', () => {
     } finally { release(); await manual; }
     assert.equal((await submissions.findById(pending.id))?.reviewer, 'admin');
     assert.equal((await database.selectFrom('shops').selectAll().execute()).length, 1);
+  });
+
+  test('16688 old and new domain submissions share one approved shop', async () => {
+    const service = new ShopSubmissionsService(submissions, shops, detector());
+    const approved = await service.create({ name: '16688', url: 'https://www.16688.com.cn/shop/S123' });
+    assert.equal(approved.status, 'approved');
+    assert.equal(approved.url, 'https://www.16688.store/shop/S123');
+    await assert.rejects(service.create({ name: 'Duplicate', url: approved.url }), { code: 'SHOP_SUBMISSION_EXISTS' });
+    assert.equal((await service.listPending(1, 100)).total, 0);
+    assert.equal((await database.selectFrom('shops').selectAll().execute()).length, 1);
+  });
+
+  test('admin 16688 creates and updates normalize legacy URLs before persistence and protocol validation', async () => {
+    const checked: string[] = [];
+    const protocols = { requireMatch: async (url: string) => { checked.push(url); return '16688'; } };
+    const service = new ShopsService(shops, protocols as unknown as ProtocolDetectionService);
+    const first = await service.upsert({ name: 'Original', platform: '16688', enabled: true,
+      url: 'https://www.16688.store/shop/S123' });
+    const duplicate = await service.upsert({ name: 'Renamed', platform: '16688', enabled: true,
+      url: 'https://www.16688.com.cn/shop/S123' });
+    assert.equal(duplicate.id, first.id);
+    const bound = await service.upsert({ name: 'Bound', platform: '16688', enabled: true, protocol: '16688',
+      url: 'https://www.16688.com.cn/shop/S456' });
+    assert.equal(bound.url, 'https://www.16688.store/shop/S456');
+    const updated = await service.update(bound.id, { url: 'https://www.16688.com.cn/shop/S789' });
+    assert.equal(updated.url, 'https://www.16688.store/shop/S789');
+    assert.deepEqual(checked, ['https://www.16688.store/shop/S456', 'https://www.16688.store/shop/S789']);
+    assert.equal((await database.selectFrom('shops').selectAll().execute()).length, 2);
   });
 
   test('a concurrent source edit cannot apply a protocol validated against the old URL', async () => {

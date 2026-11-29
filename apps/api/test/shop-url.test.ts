@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { normalizeShopUrl } from '../src/shops/shop-url.js';
+import { normalizeHttpUrl } from '../src/shops/shop-input.js';
 
 test('public shop identities preserve tenant paths and meaningful queries, excluding unsafe URLs', () => {
   const normalize = normalizeShopUrl;
@@ -8,10 +9,27 @@ test('public shop identities preserve tenant paths and meaningful queries, exclu
   assert.equal(normalize('https://store.example/?tenant=two&utm_source=test'), 'https://store.example/?tenant=two');
   assert.equal(normalize('https://store.example/catalog/'), 'https://store.example/catalog');
   assert.equal(normalize('https://WZYP.cn./shop/A'), 'https://wzyp.cn/shop/a');
-  assert.equal(normalize('https://www.16688.com.cn/shop/S123/?ref=source'), 'https://www.16688.com.cn/shop/S123');
+  assert.equal(normalize('https://www.16688.com.cn/shop/S123/?ref=source'), 'https://www.16688.store/shop/S123');
   for (const url of ['https://wzyp.cn/', 'https://www.16688.com.cn/', 'https://catfk.com/item/one', 'http://127.0.0.1/',
     'https://[::1]/', 'https://localhost/', 'https://private.local/', 'https://private.local./', 'https://user:pass@store.example/',
     'https://store.example:8080/', 'javascript:alert(1)', 'https://wzyp.cn/shop/a%2Fb']) assert.equal(normalize(url), null, url);
+});
+
+test('16688 domain migration preserves shop identity and rejects non-storefront paths', () => {
+  for (const host of ['www.16688.com.cn', 'www.16688.store']) {
+    assert.equal(normalizeShopUrl(`http://${host}/shop/S123/?ref=source`), 'https://www.16688.store/shop/S123');
+    for (const path of ['/', '/goods/G1', '/shop/a%2Fb']) assert.equal(normalizeShopUrl(`https://${host}${path}`), null);
+  }
+  assert.notEqual(normalizeShopUrl('https://www.16688.store/shop/Alias'), normalizeShopUrl('https://www.16688.store/shop/alias'));
+  assert.equal(normalizeShopUrl('https://www.16688.com.cn.evil.example/shop/S123'), 'https://www.16688.com.cn.evil.example/shop/S123');
+});
+
+test('admin 16688 input shares canonical identities without changing unrelated HTTP sources', () => {
+  for (const host of ['www.16688.com.cn', 'www.16688.store']) {
+    assert.equal(normalizeHttpUrl(`https://${host}/shop/S123/?ref=source`), 'https://www.16688.store/shop/S123');
+    assert.throws(() => normalizeHttpUrl(`https://${host}/goods/G1`), { code: 'INVALID_URL' });
+  }
+  assert.equal(normalizeHttpUrl('http://custom.example/catalog/'), 'http://custom.example/catalog/');
 });
 
 test('wzyp shop tokens are case insensitive without folding unrelated paths or tenants', () => {

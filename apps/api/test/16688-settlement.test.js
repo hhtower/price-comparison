@@ -4,7 +4,7 @@ import { settle } from '../src/platforms/16688.js';
 import platform from '../src/platforms/16688.js';
 import { withSettlementEstimates } from '../src/platforms/settlement-estimate.js';
 
-const shop = { url: 'https://www.16688.com.cn/shop/AIDP' };
+const shop = { url: 'https://www.16688.store/shop/AIDP' };
 const products = () => [{ externalId: 'G35841576', price: '10.00', inStock: true }];
 
 test('16688 resolves a storefront alias to its canonical shop number for channels and quotes', async () => {

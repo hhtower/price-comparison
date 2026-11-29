@@ -2,6 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { crawl as crawl16688, settle as settle16688 } from '../src/platforms/16688.js';
 import { crawl as crawlLiandong, probe as probeLiandong } from '../src/platforms/liandong.js';
+import { platformForUrl } from '../src/platforms/index.js';
+
+test('16688 recognizes its current storefront domain', () => {
+  assert.equal(platformForUrl('https://www.16688.store/shop/S620172').id, '16688');
+});
 
 test('16688 crawl reads products from the goods API', async () => {
   let request;
@@ -15,12 +20,12 @@ test('16688 crawl reads products from the goods API', async () => {
       }] }
     }), { status: 200, headers: { 'content-type': 'application/json' } });
   };
-  const products = await crawl16688(null, { url: 'https://www.16688.com.cn/shop/S620172' }, fetchImpl);
-  assert.equal(request.url, 'https://www.16688.com.cn/shopApi/goods/list');
+  const products = await crawl16688(null, { url: 'https://www.16688.store/shop/S620172' }, fetchImpl);
+  assert.equal(request.url, 'https://www.16688.store/shopApi/goods/list');
   assert.deepEqual(JSON.parse(request.options.body), { shop_no: 'S620172', sort: 'default' });
   assert.deepEqual(products, [{
     externalId: 'G1', name: '商品 A', sourceName: '商品 A', description: '', spec: '', price: 12.5,
-    url: 'https://www.16688.com.cn/goods/G1', imageUrl: 'https://img/a.png', inStock: true, stockQuantity: 3
+    url: 'https://www.16688.store/goods/G1', imageUrl: 'https://img/a.png', inStock: true, stockQuantity: 3
   }]);
 });
 
@@ -38,7 +43,7 @@ test('16688 crawl saves the source quoted total with the selected payment channe
       unit_price: '90.00', goods_amount: '90.00', promotion_discount: '0.00', coupon_discount: '0.00', fee: '8.00', total_amount: '98.00'
     } }));
   };
-  const [product] = await crawl16688(null, { url: 'https://www.16688.com.cn/shop/S620172' }, fetchImpl);
+  const [product] = await crawl16688(null, { url: 'https://www.16688.store/shop/S620172' }, fetchImpl);
   assert.equal(product.price, 90);
   assert.equal(product.settlement?.price, '98.00');
   assert.equal(product.settlement?.paymentMethod, '支付宝');
@@ -54,7 +59,7 @@ test('16688 keeps a product unverified when its quote is unavailable', async () 
     if (String(url).endsWith('/shopApi/payment/list')) return new Response(JSON.stringify({ code: 1, data: { list: [] } }));
     throw new Error('quote must not be requested without a channel');
   };
-  const [product] = await crawl16688(null, { url: 'https://www.16688.com.cn/shop/S620172' }, fetchImpl);
+  const [product] = await crawl16688(null, { url: 'https://www.16688.store/shop/S620172' }, fetchImpl);
   assert.equal(product.price, 90);
   assert.equal(product.settlement, undefined);
 });
@@ -79,7 +84,7 @@ test('16688 verifies the quoted amount breakdown without rejecting genuine disco
     [{ ...valid, promotion_discount: '1370.00', total_amount: '0.00' }, undefined],
   ]) {
     const outcomes = [];
-    const [product] = await crawl16688(null, { url: 'https://www.16688.com.cn/shop/test' }, async url => {
+    const [product] = await crawl16688(null, { url: 'https://www.16688.store/shop/test' }, async url => {
       if (String(url).endsWith('/shopApi/goods/list')) return Response.json({
         code: 1, data: { list: [{ goods_no: 'G1', name: 'Annual membership', price: '1369.50', stock_available_quantity: 1 }] },
       });
@@ -105,7 +110,7 @@ test('16688 checks bulk totals in decimal precision and rounds fractional fees o
       coupon_discount: '0', fee: '0', goods_total_amount: '999999999999.99', total_amount: '999999999999.99' }, 1, '999999999999.99'],
   ]) {
     const products = [{ externalId: 'bulk', inStock: true, sourceData: { limit_quantity: quantity } }];
-    await settle16688({ url: 'https://www.16688.com.cn/shop/test' }, products, async url => Response.json({
+    await settle16688({ url: 'https://www.16688.store/shop/test' }, products, async url => Response.json({
       code: 1, data: String(url).endsWith('/list') ? { list: [{ id: 1, show_name: 'Alipay' }] } : data,
     }));
     assert.equal(products[0].settlement?.price, expected, JSON.stringify(data));
@@ -224,7 +229,7 @@ test('liandong rejects an invalid quote without inventing a settlement', async (
 });
 
 test('quote cancellation aborts the crawl instead of producing a settlement', async () => {
-  await assert.rejects(crawl16688(null, { url: 'https://www.16688.com.cn/shop/S620172' }, async url => {
+  await assert.rejects(crawl16688(null, { url: 'https://www.16688.store/shop/S620172' }, async url => {
     if (String(url).endsWith('/shopApi/goods/list')) return new Response(JSON.stringify({ code: 1, data: { list: [{ goods_no: 'G1', name: '商品 A', price: 90, stock_available_quantity: 1 }] } }));
     if (String(url).endsWith('/shopApi/payment/list')) return new Response(JSON.stringify({ code: 1, data: { list: [{ id: 11, show_name: '支付宝' }] } }));
     throw new DOMException('The operation was aborted', 'AbortError');
@@ -249,7 +254,7 @@ for (const [label, fields, expected] of [
   ['boolean inventory', { stock_available_quantity: true }, false],
 ]) {
   test(`16688 stock availability handles ${label}`, async () => {
-    const [product] = await crawl16688(null, { url: 'https://www.16688.com.cn/shop/test' },
+    const [product] = await crawl16688(null, { url: 'https://www.16688.store/shop/test' },
       async () => apiResponse([{ goods_no: 'stock', name: 'Stock test', price: 10, ...fields }]));
     assert.equal(product.inStock, expected);
   });

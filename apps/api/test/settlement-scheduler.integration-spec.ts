@@ -46,7 +46,7 @@ describe('independent settlement expiry scheduling', () => {
   }
 
   async function fixture(count = 1) {
-    const shop = await db.insertInto('shops').values({ url: 'https://www.16688.com.cn/shop/expiry',
+    const shop = await db.insertInto('shops').values({ url: 'https://www.16688.store/shop/expiry',
       platform: '16688', name: 'Expiry', enabled: true, next_fetch_at: new Date(now.getTime() + 3_600_000) }).returningAll().executeTakeFirstOrThrow();
     const standard = await db.insertInto('standard_products').values({ name: 'Plus', platform: 'openai', verification_state: 'verified' }).returning('id').executeTakeFirstOrThrow();
     for (let i = 0; i < count; i++) {

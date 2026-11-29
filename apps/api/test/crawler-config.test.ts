@@ -10,7 +10,7 @@ test('readCrawlerConfig returns defaults when env is empty', () => {
   assert.equal(config.concurrency, 2);
   assert.equal(config.hostConcurrency, 2);
   assert.equal(config.hostMinIntervalMs.get('wzyp.cn'), 500);
-  assert.equal(config.hostMinIntervalMs.get('www.16688.com.cn'), 1000);
+  assert.equal(config.hostMinIntervalMs.get('www.16688.store'), 1000);
   assert.equal(config.hostMinIntervalMs.get('catfk.com'), 10000);
   for (const host of ['ldxp.cn', 'www.ldxp.cn', 'pay.ldxp.cn', 'pay.qxvx.cn']) {
     assert.equal(config.hostMinIntervalMs.get(host), 1000);
@@ -73,7 +73,7 @@ test('readCrawlerConfig overrides host intervals and rejects malformed entries',
   const config = readCrawlerConfig({ CRAWLER_HOST_MIN_INTERVAL_MS: 'wzyp.cn:2000, example.com:100' });
   assert.equal(config.hostMinIntervalMs.get('wzyp.cn'), 2000);
   assert.equal(config.hostMinIntervalMs.get('example.com'), 100);
-  assert.equal(config.hostMinIntervalMs.get('www.16688.com.cn'), 1000);
+  assert.equal(config.hostMinIntervalMs.get('www.16688.store'), 1000);
   assert.throws(() => readCrawlerConfig({ CRAWLER_HOST_MIN_INTERVAL_MS: 'wzyp.cn' }), /invalid entry/);
   assert.throws(() => readCrawlerConfig({ CRAWLER_HOST_MIN_INTERVAL_MS: 'wzyp.cn:abc' }), /invalid entry/);
   for (const value of ['0', '9007199254740992']) {

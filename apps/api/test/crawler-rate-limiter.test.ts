@@ -19,9 +19,9 @@ test('first request starts immediately, second waits the configured interval', a
 });
 
 test('different hosts do not block each other', async () => {
-  const { limiter, sleepDelays } = harness({ 'wzyp.cn': 1_000, 'www.16688.com.cn': 500 });
+  const { limiter, sleepDelays } = harness({ 'wzyp.cn': 1_000, 'www.16688.store': 500 });
   await limiter.acquire('wzyp.cn');
-  await limiter.acquire('www.16688.com.cn');
+  await limiter.acquire('www.16688.store');
   assert.deepEqual(sleepDelays, []);
 });
 
