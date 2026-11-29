@@ -62,6 +62,52 @@ test('aggregates SSE content while forcing stream mode', async () => {
   assert.ok(result.firstContentMs !== null);
 });
 
+test('empty chunk IDs behave like omitted IDs without losing the known response identity', async () => {
+  for (const ids of [['response-1', '', ''], ['', 'response-1', 'response-1'], ['', '', '']]) {
+    const call = createStreamingCall(environment, async () => eventStream([
+      { id: ids[0], choices: [{ delta: {} }] },
+      { id: ids[1], choices: [{ delta: { content: '{"ok":' } }] },
+      { id: ids[2], choices: [{ delta: { content: 'true}' }, finish_reason: 'stop' }] },
+    ]));
+    const result = await call(input);
+    assert.equal(result.content, '{"ok":true}');
+    assert.equal(result.responseId, ids.find(id => id) ?? null);
+  }
+});
+
+test('empty IDs cannot hide a switch between two nonempty response IDs', async () => {
+  const call = createStreamingCall(environment, async () => eventStream([
+    { id: 'response-1', choices: [{ delta: { content: '{"ok":' } }] },
+    { id: '', choices: [{ delta: {} }] },
+    { id: 'response-2', choices: [{ delta: { content: 'true}' }, finish_reason: 'stop' }] },
+  ]));
+  await assert.rejects(call(input), /message identity changed/u);
+});
+
+test('concurrent streams keep empty IDs, content and cancellation scoped to each call', async () => {
+  const call = createStreamingCall(environment, async (_url, init) => {
+    const label = JSON.parse(String(init?.body)).messages[0].content;
+    return eventStream([
+      { id: `response-${label}`, choices: [{ delta: { reasoning: 'fixture' } }] },
+      { id: '', choices: [{ delta: { content: '{"answer":' } }] },
+      { id: '', choices: [{ delta: { content: JSON.stringify(label) + '}' }, finish_reason: 'stop' }] },
+    ]);
+  });
+  const request = (label: string) => ({ ...input, messages: [{ role: 'user' as const, content: label }] });
+  const pair = await Promise.all([call(request('A')), call(request('B'))]);
+  assert.deepEqual(pair.map(result => [result.responseId, result.content]),
+    [['response-A', '{"answer":"A"}'], ['response-B', '{"answer":"B"}']]);
+  const cancel = new AbortController();
+  const result = await Promise.allSettled([
+    call({ ...request('A'), signal: cancel.signal, onReasoning: () => cancel.abort(new Error('cancel A')) }),
+    call(request('B')),
+  ]);
+  assert.equal(result[0]!.status, 'rejected');
+  const other = result[1]!;
+  assert.equal(other.status, 'fulfilled');
+  if (other.status === 'fulfilled') assert.equal(other.value.content, '{"answer":"B"}');
+});
+
 test('fragmented length completion is confirmed invalid output and never retried', async () => {
   let attempts = 0;
   const events: unknown[] = [];

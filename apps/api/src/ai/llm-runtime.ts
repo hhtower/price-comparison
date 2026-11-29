@@ -141,7 +141,7 @@ export function createStreamingCall(environment: NodeJS.ProcessEnv = process.env
           if (responseModels.size && !responseModels.has(chunk.model)) throw invalidStream('AI response model identity changed during streaming', 'response_model_changed');
           responseModels.add(chunk.model);
         }
-        if (typeof chunk.id === 'string' && chunk.id.length <= 256) {
+        if (typeof chunk.id === 'string' && chunk.id.length > 0 && chunk.id.length <= 256) {
           if (responseId !== null && responseId !== chunk.id) throw invalidStream('AI response message identity changed during streaming', 'response_id_changed');
           responseId ??= chunk.id;
         }
