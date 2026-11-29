@@ -23,14 +23,56 @@ test('visitor analytics migration, atomic writes, deduplication and reports over
     await admin.query('create schema ' + schema);
     const pool = new Pool({ connectionString, options: '-c search_path=' + schema, connectionTimeoutMillis: 5000, max: 4 });
     database = new Kysely({ dialect: new PostgresDialect({ pool }) });
-    const { error } = await new Migrator({ db: database, provider: migrationProvider, migrationTableSchema: schema }).migrateToLatest();
+    const migrator = new Migrator({ db: database, provider: migrationProvider, migrationTableSchema: schema });
+    const before = await migrator.migrateTo('066_assistant_background_20261128');
+    if (before.error) throw before.error;
+    const legacyVisit = randomUUID(), legacyAction = randomUUID();
+    await pool.query(`insert into analytics_visits (id, visitor_id, session_id, page, device, browser, source)
+      values ($1,$2,$3,'catalog','desktop','chrome','direct')`, [legacyVisit, randomUUID(), randomUUID()]);
+    await pool.query("insert into analytics_actions (id, visit_id, name) values ($1,$2,'outbound')", [legacyAction, legacyVisit]);
+    const { error } = await migrator.migrateToLatest();
     if (error) throw error;
+    assert.equal((await pool.query('select standard_product_id from analytics_actions where id=$1', [legacyAction])).rows[0].standard_product_id, null);
+    assert.equal((await migrator.migrateTo('066_assistant_background_20261128')).error, undefined);
+    assert.equal((await migrator.migrateToLatest()).error, undefined);
+    assert.equal((await migrator.migrateToLatest()).results?.length, 0);
     await pool.query('truncate analytics_visits cascade');
     const repository = new AnalyticsRepository(pool);
     assert.deepEqual((await repository.excludedIps()).sort(), ['127.0.0.1', '::1'].sort());
     await repository.addExcludedIp('192.0.2.6');
     const query = { days: 7, page: 1, limit: 20 };
     const payload: AnalyticsCollection = { visitId: randomUUID(), visitorId: randomUUID(), sessionId: randomUUID(), page: 'catalog', device: 'desktop', browser: 'chrome', source: 'direct', activeMs: 0, actions: [] };
+
+    await t.test('standard product identities persist atomically without backfilling or accepting unknown products', async t => {
+      t.after(async () => { await pool.query('truncate analytics_visits cascade'); });
+      const product = await pool.query("insert into standard_products (name) values ('Analytics fixture') returning id::text");
+      const standardProductId = product.rows[0].id as string;
+      const actions: AnalyticsCollection['actions'] = [
+        { id: randomUUID(), name: 'product_view', standardProductId },
+        { id: randomUUID(), name: 'product_detail', standardProductId },
+        { id: randomUUID(), name: 'outbound', standardProductId },
+        { id: randomUUID(), name: 'assistant_quote_detail', standardProductId },
+        { id: randomUUID(), name: 'assistant_outbound', standardProductId },
+        { id: randomUUID(), name: 'outbound' },
+        { id: randomUUID(), name: 'product_view', standardProductId: '9223372036854775807' },
+        { id: randomUUID(), name: 'outbound', standardProductId: '9223372036854775807' },
+      ];
+      await repository.collect({ ...payload, actions });
+      await repository.collect({ ...payload, actions });
+      const stored = await pool.query('select id, standard_product_id::text as product from analytics_actions');
+      assert.equal(stored.rows.length, 6);
+      for (const action of actions.slice(0, 5)) assert.equal(stored.rows.find(row => row.id === action.id)?.product, standardProductId);
+      assert.equal(stored.rows.find(row => row.id === actions[5].id)?.product, null);
+      assert.match(String((await migrator.migrateTo('066_assistant_background_20261128')).error), /Cannot discard standard product analytics history/);
+      await repository.collect({ ...payload, actions: [{ ...actions[0], standardProductId: undefined, name: 'outbound' }] });
+      assert.equal((await pool.query('select standard_product_id::text as product from analytics_actions where id=$1', [actions[0].id])).rows[0].product, standardProductId);
+      await pool.query('delete from standard_products where id=$1', [standardProductId]);
+      assert.equal((await pool.query('select count(*)::integer as count from analytics_actions where standard_product_id=$1', [standardProductId])).rows[0].count, 5);
+      for (const [name, productId] of [['search', standardProductId], ['product_view', null], ['outbound', '0']]) {
+        await assert.rejects(pool.query('insert into analytics_actions (id, visit_id, name, standard_product_id) values ($1,$2,$3,$4)',
+          [randomUUID(), payload.visitId, name, productId]), /check constraint/);
+      }
+    });
 
     await t.test('reports disable JIT only inside their transaction and restore the pooled session after success and SQL failure', async () => {
       const reportPool = new Pool({ connectionString, options: '-c search_path=' + schema + ' -c jit=on', max: 1, connectionTimeoutMillis: 5000 });
@@ -500,6 +542,36 @@ test('visitor analytics migration, atomic writes, deduplication and reports over
       assert.equal(report.regions.length, 10);
       assert.equal(report.regions.reduce((sum: number, row: any) => sum + row.count, 0), 12);
       assert.equal(report.regions.find((row: any) => row.key === '其他').count, 3);
+    });
+    await t.test('downgrade waits for concurrent writers before checking for attributed history', async () => {
+      await pool.query('truncate analytics_visits cascade');
+      await repository.collect(payload);
+      const product = await pool.query("insert into standard_products (name) values ('Concurrent analytics fixture') returning id::text");
+      const actionId = randomUUID(), standardProductId = product.rows[0].id as string;
+      const writer = await pool.connect();
+      let rollback: ReturnType<typeof migrator.migrateTo> | undefined;
+      try {
+        await writer.query('begin');
+        await writer.query("insert into analytics_actions (id, visit_id, name, standard_product_id) values ($1,$2,'outbound',$3)",
+          [actionId, payload.visitId, standardProductId]);
+        rollback = migrator.migrateTo('066_assistant_background_20261128');
+        const deadline = Date.now() + 5000;
+        let waiting = false;
+        while (!waiting && Date.now() < deadline) {
+          waiting = (await pool.query(`select 1 from pg_locks
+            where relation = 'analytics_actions'::regclass and mode = 'AccessExclusiveLock' and not granted`)).rows.length > 0;
+          if (!waiting) await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        assert.ok(waiting, 'downgrade must contend with the separate writer connection');
+        await writer.query('commit');
+        assert.match(String((await rollback).error), /Cannot discard standard product analytics history/);
+        const stored = await pool.query('select standard_product_id::text as product from analytics_actions where id=$1', [actionId]);
+        assert.equal(stored.rows[0].product, standardProductId);
+      } finally {
+        await writer.query('rollback');
+        writer.release();
+        await rollback;
+      }
     });
   } finally {
     await database?.destroy();

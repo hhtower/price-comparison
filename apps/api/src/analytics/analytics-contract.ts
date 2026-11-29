@@ -7,13 +7,18 @@ export const REFERENCE_ACTIONS = { reference_open: '打开官网正价参考', r
 const referenceActions = Object.keys(REFERENCE_ACTIONS) as (keyof typeof REFERENCE_ACTIONS)[];
 export const ASSISTANT_ACTIONS = { assistant_open: '打开导购助手', assistant_ask: '助手提问', assistant_reply: '助手回复成功', assistant_failure: '助手回复失败', assistant_cancelled: '助手查找取消', assistant_connection: '助手连接异常', assistant_quote_detail: '助手查看报价详情', assistant_outbound: '助手前往商家' } as const;
 const assistantActions = Object.keys(ASSISTANT_ACTIONS) as (keyof typeof ASSISTANT_ACTIONS)[];
-export const ANALYTICS_ACTIONS = { search: '商品搜索', filter: '筛选商品', product_detail: '查看商品详情', outbound: '前往商家', shop_submit: '提交商铺', report_submit: '提交举报', ai_test: '发起 AI 检测', ip_test: '发起 IP 检测', ...REFERENCE_ACTIONS, ...ASSISTANT_ACTIONS } as const;
-export const PAGE_ACTIONS = { catalog: ['search', 'filter', 'product_detail', 'outbound', 'shop_submit', 'report_submit', ...referenceActions, ...assistantActions], tools_ai: ['ai_test', ...referenceActions, ...assistantActions], tools_ip: ['ip_test', ...referenceActions, ...assistantActions], guide: assistantActions, assistant: assistantActions } as const;
+export const ANALYTICS_ACTIONS = { search: '商品搜索', filter: '筛选商品', product_view: '浏览标准商品', product_detail: '查看商品详情', outbound: '前往商家', shop_submit: '提交商铺', report_submit: '提交举报', ai_test: '发起 AI 检测', ip_test: '发起 IP 检测', ...REFERENCE_ACTIONS, ...ASSISTANT_ACTIONS } as const;
+export const PAGE_ACTIONS = { catalog: ['search', 'filter', 'product_view', 'product_detail', 'outbound', 'shop_submit', 'report_submit', ...referenceActions, ...assistantActions], tools_ai: ['ai_test', ...referenceActions, ...assistantActions], tools_ip: ['ip_test', ...referenceActions, ...assistantActions], guide: assistantActions, assistant: assistantActions } as const;
 export const ANALYTICS_DEVICES = { desktop: '桌面', mobile: '手机', tablet: '平板' } as const;
 export const ANALYTICS_BROWSERS = { chrome: 'Chrome', edge: 'Edge', firefox: 'Firefox', safari: 'Safari', other: '其他' } as const;
 export const ANALYTICS_SOURCES = { direct: '直接访问', internal: '站内跳转', external: '外部来源' } as const;
 export type AnalyticsPage = keyof typeof ANALYTICS_PAGES;
 export interface AnalyticsReference { appId: string; planId?: string; }
+export function validStandardProductId(name: unknown, value: unknown): boolean {
+  if (value === undefined) return name !== 'product_view';
+  return ['product_view', 'product_detail', 'outbound', 'assistant_quote_detail', 'assistant_outbound'].includes(name as string)
+    && typeof value === 'string' && /^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n;
+}
 export function validReferenceContext(name: unknown, value: unknown): boolean {
   if (name !== 'reference_product' && name !== 'reference_plans_open' && name !== 'reference_plan_select') return value === undefined;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -32,7 +37,7 @@ export function validReferenceContext(name: unknown, value: unknown): boolean {
 export interface AnalyticsCollection {
   visitId: string; visitorId: string; sessionId: string; page: AnalyticsPage;
   device: keyof typeof ANALYTICS_DEVICES; browser: keyof typeof ANALYTICS_BROWSERS; source: keyof typeof ANALYTICS_SOURCES;
-  activeMs: number; actions: { id: string; name: keyof typeof ANALYTICS_ACTIONS; reference?: AnalyticsReference }[];
+  activeMs: number; actions: { id: string; name: keyof typeof ANALYTICS_ACTIONS; reference?: AnalyticsReference; standardProductId?: string }[];
 }
 export interface AnalyticsQuery { days: number; page: number; limit: number; }
 export interface AnalyticsPeriod { start: string; end: string; days: number; timezone: 'Asia/Shanghai'; }

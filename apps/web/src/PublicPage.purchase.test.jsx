@@ -649,17 +649,18 @@ test('a failed visibility refresh preserves the last observed minimum', async ()
   expect(document.querySelector('.tile-price.best')).toHaveTextContent('¥12.5');
 });
 
-test.each(['/', '/products/42'])('opens SKU details without requests and keeps nested report and comparison layers on %s', async path => {
+test.each(['/', '/products/42'])('opens SKU details without data requests and keeps nested report and comparison layers on %s', async path => {
   window.history.replaceState({}, '', path);
   const calls = mockApi({ tags: [{ name: 'bulk_purchase', value: 'supported' }, { name: 'sms_verification', value: 'unverified' }, { name: 'duration', value: 30 }, { name: 'subscription_warranty', value: '质保 12 天' }] });
   await renderWithOffers(); await screen.findAllByText('¥12.5');
   expect(screen.queryByRole('button', { name: '举报此报价' })).not.toBeInTheDocument();
   const trigger = screen.getAllByRole('button', { name: '商品说明', exact: true })[0]; trigger.focus();
-  const before = calls.length; fireEvent.click(trigger);
+  const dataCalls = () => calls.filter(url => url.pathname !== '/api/analytics/collect');
+  const before = dataCalls().length; fireEvent.click(trigger);
   let details = screen.getByRole('dialog', { name: quote.name });
   expect(details).toHaveTextContent(quote.spec);
   expect(details).toHaveTextContent('订阅质保12天'); expect(details).toHaveTextContent('1个月');
-  expect(calls).toHaveLength(before);
+  expect(dataCalls()).toHaveLength(before);
   fireEvent.click(within(details).getByRole('button', { name: '举报此报价' }));
   const report = screen.getByRole('dialog', { name: '举报此报价' });
   fireEvent.keyDown(report, { key: 'Escape' });

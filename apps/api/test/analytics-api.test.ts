@@ -65,6 +65,18 @@ test('collection rejects invalid payloads while analytics reads require an admin
   assert.equal(rejectedContext.statusCode, 400);
   assert.ok(!rejectedContext.body.includes('private.example'));
   assert.equal(stored.length, beforeRejected);
+  for (const name of ['product_view', 'product_detail', 'outbound', 'assistant_quote_detail', 'assistant_outbound']) {
+    const action = { id: payload.visitId, name, standardProductId: '9007199254740993' };
+    const accepted = await http.inject({ method: 'POST', url: '/v1/analytics/collect', payload: { ...payload, actions: [action] } });
+    assert.equal(accepted.statusCode, 204);
+    assert.deepEqual(stored.at(-1).input.actions, [action]);
+  }
+  const beforeProductRejection = stored.length;
+  const invalidProduct = await http.inject({ method: 'POST', url: '/v1/analytics/collect',
+    payload: { ...payload, actions: [{ id: payload.visitId, name: 'outbound', standardProductId: 'https://private.example/token' }] } });
+  assert.equal(invalidProduct.statusCode, 400);
+  assert.ok(!invalidProduct.body.includes('private.example'));
+  assert.equal(stored.length, beforeProductRejection);
 });
 
 test('heartbeats skip resolved snapshots and retry only the originally observed IP for missing geography', async () => {

@@ -1,4 +1,4 @@
-import { ANALYTICS_PAGES, PAGE_ACTIONS, validReferenceContext } from '../../api/src/analytics/analytics-contract.ts';
+import { ANALYTICS_PAGES, PAGE_ACTIONS, validReferenceContext, validStandardProductId } from '../../api/src/analytics/analytics-contract.ts';
 const SESSION_IDLE_MS = 30 * 60 * 1000;
 const VISITOR_TTL_MS = 365 * 86400000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -65,11 +65,14 @@ export function createVisitTracker() {
     current.lastActivity = Date.now();
     session = { id: current.sessionId, at: current.lastActivity }; write(SESSION_KEY, session);
   }
-  function action(name, reference) {
+  function action(name, context) {
     try {
-      if (!current || !PAGE_ACTIONS[current.page]?.includes(name) || !validReferenceContext(name, reference)) return;
+      const product = context && typeof context === 'object' && !Array.isArray(context) && Object.hasOwn(context, 'standardProductId');
+      const standardProductId = product ? context.standardProductId : undefined;
+      if (!current || !PAGE_ACTIONS[current.page]?.includes(name) || !validStandardProductId(name, standardProductId)
+        || (product ? Object.keys(context).length !== 1 || typeof standardProductId !== 'string' : !validReferenceContext(name, context))) return;
       activity();
-      current.actions.push({ id: id(), name, ...(reference ? { reference } : {}) });
+      current.actions.push({ id: id(), name, ...(product ? { standardProductId } : context ? { reference: context } : {}) });
       send();
     } catch { /* A browser restriction must not break the action being measured. */ }
   }

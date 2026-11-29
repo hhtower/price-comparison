@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { normalizeIp } from './analytics-network.js';
-import { ANALYTICS_PAGES, ANALYTICS_DEVICES, ANALYTICS_BROWSERS, ANALYTICS_SOURCES, PAGE_ACTIONS, validReferenceContext, type AnalyticsCollection, type AnalyticsPage, type AnalyticsQuery, type AnalyticsPeriod } from './analytics-contract.js';
+import { ANALYTICS_PAGES, ANALYTICS_DEVICES, ANALYTICS_BROWSERS, ANALYTICS_SOURCES, PAGE_ACTIONS, validReferenceContext, validStandardProductId, type AnalyticsCollection, type AnalyticsPage, type AnalyticsQuery, type AnalyticsPeriod } from './analytics-contract.js';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 function invalid(): never { throw new BadRequestException('访问统计参数无效'); }
 function object(value: unknown): Record<string, unknown> {
@@ -23,9 +23,10 @@ export function parseCollection(value: unknown): AnalyticsCollection {
   category(input.page, ANALYTICS_PAGES); category(input.device, ANALYTICS_DEVICES); category(input.browser, ANALYTICS_BROWSERS); category(input.source, ANALYTICS_SOURCES);
   if (!Number.isSafeInteger(input.activeMs) || Number(input.activeMs) < 0 || Number(input.activeMs) > 86400000 || !Array.isArray(input.actions) || input.actions.length > 20) invalid();
   for (const raw of input.actions as unknown[]) {
-    const action = object(raw); keys(action, ['id', 'name', 'reference']);
+    const action = object(raw); keys(action, ['id', 'name', 'reference', 'standardProductId']);
     if (typeof action.id !== 'string' || !UUID.test(action.id) || !(PAGE_ACTIONS[input.page as AnalyticsPage] as readonly unknown[]).includes(action.name)) invalid();
     if (!validReferenceContext(action.name, action.reference)) invalid();
+    if (!validStandardProductId(action.name, action.standardProductId)) invalid();
   }
   return input as unknown as AnalyticsCollection;
 }

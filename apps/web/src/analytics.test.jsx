@@ -56,6 +56,25 @@ it('drops arbitrary reference metadata before it can leave the browser', () => {
   expect(payloads().flatMap(payload => payload.actions)).toEqual([{ id: expect.any(String), name: 'reference_product', reference: { appId: '6448311069' } }]);
   expect(JSON.stringify(payloads())).not.toMatch(/private|secret|https:/);
 });
+it('records only bounded standard-product context and leaves generic actions unassociated', () => {
+  const tracker = createVisitTracker(); stop = tracker.start('catalog');
+  for (const name of ['product_view', 'product_detail', 'outbound', 'assistant_quote_detail', 'assistant_outbound']) {
+    tracker.action(name, { standardProductId: '9007199254740993' });
+  }
+  tracker.action('outbound');
+  expect(payloads().flatMap(payload => payload.actions)).toEqual([
+    ...['product_view', 'product_detail', 'outbound', 'assistant_quote_detail', 'assistant_outbound']
+      .map(name => ({ id: expect.any(String), name, standardProductId: '9007199254740993' })),
+    { id: expect.any(String), name: 'outbound' },
+  ]);
+  const count = payloads().length;
+  for (const context of [{ standardProductId: '01' }, { standardProductId: '9223372036854775808' },
+    { standardProductId: 1 }, { standardProductId: '1', productUrl: 'https://private.example' },
+    { standardProductId: '1', appId: '6448311069' }, { productId: '1' }, null]) tracker.action('outbound', context);
+  tracker.action('search', { standardProductId: '1' });
+  tracker.action('product_view');
+  expect(payloads()).toHaveLength(count);
+});
 it('rotates inactive sessions and stops idle duration after thirty minutes', async () => {
   const tracker = createVisitTracker(); stop = tracker.start('catalog');
   const first = payloads()[0];

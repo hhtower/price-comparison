@@ -69,6 +69,11 @@ test('records quote details and merchant clicks without replaying restored resul
   fireEvent.click(link);
   fireEvent.click(within(dialog).getByRole('button', { name: '确认' }));
   expect(events()).toEqual(['assistant_open', 'assistant_quote_detail', 'assistant_outbound']);
+  expect(collected().flatMap(payload => payload.actions).filter(action => action.name !== 'assistant_open'))
+    .toEqual([
+      expect.objectContaining({ name: 'assistant_quote_detail', standardProductId: '42' }),
+      expect.objectContaining({ name: 'assistant_outbound', standardProductId: '42' }),
+    ]);
   expect(JSON.stringify(collected())).not.toMatch(/private|https:/);
 });
 
@@ -89,6 +94,17 @@ test.each(['catalog', 'guide', 'tools_ai', 'tools_ip'])('widget events stay on t
   expect(events()).toEqual(['assistant_open', 'assistant_ask', 'assistant_reply']);
   fireEvent.click(launcher);
   expect(events()).toEqual(['assistant_open', 'assistant_ask', 'assistant_reply', 'assistant_open']);
+  expect(collected().every(payload => payload.page === page)).toBe(true);
+  expect(new Set(collected().map(payload => payload.visitId)).size).toBe(1);
+  fireEvent.click(await screen.findByRole('button', { name: '查看报价详情' }));
+  const link = within(screen.getByRole('dialog', { name: 'private product' })).getByRole('link', { name: '前往商家核对报价' });
+  link.addEventListener('click', event => event.preventDefault());
+  fireEvent.click(link);
+  const productActions = collected().flatMap(payload => payload.actions).filter(action => action.standardProductId);
+  expect(productActions).toEqual([
+    expect.objectContaining({ name: 'assistant_quote_detail', standardProductId: '42' }),
+    expect.objectContaining({ name: 'assistant_outbound', standardProductId: '42' }),
+  ]);
   expect(collected().every(payload => payload.page === page)).toBe(true);
   expect(new Set(collected().map(payload => payload.visitId)).size).toBe(1);
 });

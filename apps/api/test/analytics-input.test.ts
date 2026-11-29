@@ -7,6 +7,24 @@ export const collection = {
   visitId: '11111111-1111-4111-8111-111111111111', visitorId: '22222222-2222-4222-8222-222222222222', sessionId: '33333333-3333-4333-8333-333333333333',
   page: 'catalog', device: 'desktop', browser: 'chrome', source: 'direct', activeMs: 0, actions: [],
 };
+test('standard product events accept canonical int64 IDs without unrelated metadata', () => {
+  for (const name of ['product_view', 'product_detail', 'outbound', 'assistant_quote_detail', 'assistant_outbound']) {
+    for (const standardProductId of ['1', '9007199254740993', '9223372036854775807']) {
+      const input = { ...collection, actions: [{ id: collection.visitId, name, standardProductId }] };
+      assert.deepEqual(parseCollection(input), input);
+    }
+    for (const standardProductId of ['', '0', '-1', '01', '1.5', '1e2', '9223372036854775808', 1, null, {}, 'https://example.com']) {
+      assert.throws(() => parseCollection({ ...collection, actions: [{ id: collection.visitId, name, standardProductId }] }));
+    }
+  }
+  for (const name of ['search', 'filter', 'reference_open', 'assistant_ask']) {
+    assert.throws(() => parseCollection({ ...collection, actions: [{ id: collection.visitId, name, standardProductId: '1' }] }));
+  }
+  assert.throws(() => parseCollection({ ...collection, actions: [{ id: collection.visitId, name: 'product_view' }] }));
+  assert.throws(() => parseCollection({ ...collection, page: 'tools_ai', actions: [{ id: collection.visitId, name: 'product_view', standardProductId: '1' }] }));
+  assert.deepEqual(parseCollection({ ...collection, actions: [{ id: collection.visitId, name: 'outbound' }] }).actions,
+    [{ id: collection.visitId, name: 'outbound' }]);
+});
 test('accepts only bounded analytics fields and rejects credentials, URLs and invented metrics', () => {
   assert.deepEqual(parseCollection(collection), collection);
   for (const changes of [{ page: '/admin' }, { page: '/?token=secret' }, { visitorId: 'bad' }, { activeMs: -1 }, { activeMs: 86400001 }, { activeMs: 1.1 }, { browser: 'raw-user-agent' }, { source: 'https://secret.example' }, { apiKey: 'secret' }, { actions: [{ id: collection.visitId, name: 'ai_test' }] }, { actions: Array(21).fill({ id: collection.visitId, name: 'search' }) }]) {

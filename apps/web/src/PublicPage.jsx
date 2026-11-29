@@ -131,10 +131,10 @@ function readCatalogLocation(params = new URLSearchParams(window.location.search
         : typeof window.history.state?.catalogNewcomer === 'boolean' ? window.history.state.catalogNewcomer : mode === 'newcomer' };
 }
 
-function navigateProduct(event, href) {
+function navigateProduct(event, href, item) {
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  trackUsage('product_detail');
+  trackUsage('product_detail', item.id ? { standardProductId: item.id } : undefined);
   const catalogScroll = window.scrollY;
   const catalogUrl = window.location.pathname + window.location.search;
   window.history.replaceState({ ...window.history.state, catalogScroll }, '', catalogUrl);
@@ -474,7 +474,7 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, b
         <OfferFacts formatValue={displayPurchaseValue} tags={offer.tags} settlementQuantity={offer.settlementQuantity} membershipKind={offer.membershipKind} limit={factLimit} onOpenDetails={() => onOfferDetails(offer, item)} />
         <span className="offer-footer">
           <OfferPrice offer={offer} className={`tile-price ${best && availableOffer(offer) ? 'best' : ''}`} />
-          <span className="offer-actions">{onCompare ? <label><input type="checkbox" aria-label={`对比报价 ${offer.name || item.name}`} checked={Boolean(checked)} disabled={!checked && comparison.length >= 3} onChange={() => onCompare(offer, item)} />对比</label> : null}<button type="button" className="offer-details-button" onClick={() => onOfferDetails(offer, item)}>商品说明</button>{offer.productUrl ? <a href={offer.productUrl} target="_blank" rel="noreferrer" onClick={() => trackUsage('outbound')}>去商家</a> : null}</span>
+          <span className="offer-actions">{onCompare ? <label><input type="checkbox" aria-label={`对比报价 ${offer.name || item.name}`} checked={Boolean(checked)} disabled={!checked && comparison.length >= 3} onChange={() => onCompare(offer, item)} />对比</label> : null}<button type="button" className="offer-details-button" onClick={() => onOfferDetails(offer, item)}>商品说明</button>{offer.productUrl ? <a href={offer.productUrl} target="_blank" rel="noreferrer" onClick={() => trackUsage('outbound', item.id ? { standardProductId: item.id } : undefined)}>去商家</a> : null}</span>
         </span>
         {showHistory && offer.productId ? <PriceHistory standardProductId={item.id} productId={String(offer.productId)} currency={offer.currency} membershipKinds={membershipKinds} newcomer={newcomer} /> : null}
       </div>
@@ -490,7 +490,7 @@ function OfferComparison({ entries, onRemove, onClose, onOfferDetails }) {
     <div className="comparison-scroll" tabIndex={0} role="region" aria-label="报价对比表"><div className="comparison-table"><table><thead><tr><th scope="col">报价</th>{entries.map(({ offer, item }) => <th scope="col" key={offerIdentity(offer)}><div className="comparison-offer-heading"><strong>{offer.name || item.name}</strong><button type="button" aria-label={`移除${offer.name || item.name}`} onClick={() => onRemove(offer, item)}>×</button></div></th>)}</tr></thead><tbody>
       {[['商品', ({ item }) => formatStandardName(item.name)], ['商铺', ({ offer }) => <>{offer.shop}<ShopScore offer={offer} /><ShopBadge offer={offer} /></>], ['价格', ({ offer }) => <OfferPrice offer={offer} />], ...COMPARISON_FACTS.filter(([name]) => entries.some(({ offer }) => offerFact(offer, name))).map(([name, label]) => [label, ({ offer }) => offerFact(offer, name) || '—']), ['规格', ({ offer }) => offer.spec || '—'], ['更新', ({ offer }) => formatRelativeTime(offer.capturedAt)]].map(([label, value]) => <tr key={label} className={label === '价格' ? 'comparison-price-row' : undefined}><th scope="row">{label}</th>{entries.map(entry => <td key={offerIdentity(entry.offer)}>{value(entry)}</td>)}</tr>)}
       <tr><th scope="row">商品说明</th>{entries.map(({ offer, item }) => <td key={offerIdentity(offer)}><button type="button" onClick={() => onOfferDetails(offer, item)}>商品说明</button></td>)}</tr>
-      <tr><th scope="row">购买</th>{entries.map(({ offer }) => <td key={offerIdentity(offer)}>{offer.productUrl ? <a className="comparison-merchant-link" href={offer.productUrl} target="_blank" rel="noreferrer" onClick={() => trackUsage('outbound')}>去商家</a> : '—'}</td>)}</tr>
+      <tr><th scope="row">购买</th>{entries.map(({ offer, item }) => <td key={offerIdentity(offer)}>{offer.productUrl ? <a className="comparison-merchant-link" href={offer.productUrl} target="_blank" rel="noreferrer" onClick={() => trackUsage('outbound', item.id ? { standardProductId: item.id } : undefined)}>去商家</a> : '—'}</td>)}</tr>
     </tbody></table></div></div>
   </ModalDialog>;
 }
@@ -514,7 +514,7 @@ function readDetailSearch(params, item) {
     membershipKinds: item.isAiMembership ? membershipKinds.length ? membershipKinds : membership.kinds : [] };
 }
 
-function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCompare, onOpenComparison, desktop, standalone = false, referenceRef }) {
+function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCompare, onOpenComparison, desktop, standalone = false, referenceRef, onProductLoaded }) {
   const fixedMembershipKind = detail.membershipKind;
   const title = membershipName(detail.item, fixedMembershipKind);
   const initial = { keyword: '', tags: [], shopId: '', shopName: '', priceMin: '', priceMax: '', currency: 'CNY',
@@ -608,6 +608,10 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const firstDetailItems = detailProducts(detailQuery.data?.pages[0]);
   const missingPage = standalone && state.page > 1 && detailQuery.data !== undefined
     && !firstDetailItems.some(item => item.detail?.entries?.length && (state.page - 1) * state.pageSize < item.detail.total);
+  const loadedProductId = standalone && detailQuery.isSuccess && !missingPage ? firstDetailItems[0]?.id : null;
+  useEffect(() => {
+    if (loadedProductId) onProductLoaded?.(loadedProductId);
+  }, [loadedProductId, onProductLoaded]);
   useEffect(() => {
     if (!standalone) return;
     if (missingPage) {
@@ -793,7 +797,7 @@ const StandardProductCard = memo(function StandardProductCard({ item, group, exp
         <div className="shop-grid">
         {visible.map((offer, index) => <OfferCard key={offerIdentity(offer, index)} offer={offer} item={item} rank={index + 1} onOfferDetails={onOfferDetails} comparison={comparison} onCompare={onCompare} factLimit={factLimit} />)}
         </div>
-        <div className="product-offers-more"><a href={detailHref} aria-label={`更多报价：${membershipName(item, kind)}`} onClick={event => navigateProduct(event, detailHref)}>更多</a></div>
+        <div className="product-offers-more"><a href={detailHref} aria-label={`更多报价：${membershipName(item, kind)}`} onClick={event => navigateProduct(event, detailHref, item)}>更多</a></div>
       </div> : null}
     </article>
   );
@@ -821,6 +825,18 @@ const CatalogList = memo(function CatalogList({ items, activeTagLabels, onOpenDe
 
 function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatformChange, assistantEnabled, referenceRef, restoreCatalogScroll }) {
   usePageAnalytics('catalog');
+  const [loadedProductId, setLoadedProductId] = useState(null);
+  useEffect(() => {
+    if (!loadedProductId) return undefined;
+    const recordView = () => trackUsage('product_view', { standardProductId: loadedProductId });
+    const onPageShow = event => { if (event.persisted) recordView(); };
+    // Start the visit first, including when navigation reuses cached query data.
+    const timer = window.setTimeout(() => {
+      recordView();
+      window.addEventListener('pageshow', onPageShow);
+    }, 0);
+    return () => { window.clearTimeout(timer); window.removeEventListener('pageshow', onPageShow); };
+  }, [loadedProductId]);
   const requestedProductPage = publicPageNumber(new URLSearchParams(window.location.search).getAll('page'));
   const invalidProductPage = Boolean(productId && requestedProductPage === null);
   const [initial] = useState(readCatalogLocation);
@@ -861,7 +877,10 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
   const [selectedTags, setSelectedTags] = useState(initial.tags);
   const [invalidFilters, setInvalidFilters] = useState(initial.invalidFilters);
   const [offerDetails, setOfferDetails] = useState(null);
-  const openOfferDetails = useCallback((offer, item) => setOfferDetails({ offer, item }), []);
+  const openOfferDetails = useCallback((offer, item) => {
+    setOfferDetails({ offer, item });
+    trackUsage('product_detail', item.id ? { standardProductId: item.id } : undefined);
+  }, []);
   const [reportOffer, setReportOffer] = useState(null);
   const [catalogDetail, setCatalogDetail] = useState(null);
   const [comparison, setComparison] = useState([]);
@@ -1091,7 +1110,7 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
     params.set('newcomer', String(effectiveNewcomer && !detailMembershipKinds.length));
     params.delete('membershipKind');
     for (const membershipKind of detailMembershipKinds) params.append('membershipKind', membershipKind);
-    setCatalogDetail({ kind, item, membershipKind: detailMembershipKinds[0], query: params.toString(), key }); trackUsage('product_detail');
+    setCatalogDetail({ kind, item, membershipKind: detailMembershipKinds[0], query: params.toString(), key }); trackUsage('product_detail', item.id ? { standardProductId: item.id } : undefined);
   }, [request, effectiveNewcomer]);
   const toggleComparison = useCallback((offer, item) => setComparison(current => current.some(entry => offerIdentity(entry.offer) === offerIdentity(offer))
     ? current.filter(entry => offerIdentity(entry.offer) !== offerIdentity(offer)) : current.length < 3 ? [...current, { offer, item }] : current), []);
@@ -1221,7 +1240,7 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
       {productId ? <div className="product-page-content">
         {invalidFeature || invalidProductPage || productQuery.isPending || productQuery.isError ? <header className="product-page-heading"><a className="product-back-link" href={window.history.state?.catalogUrl || '/'} onClick={returnToCatalog}>返回商品列表</a><span className="official-reference-slot" ref={referenceRef} /></header> : null}
         {invalidFeature || invalidProductPage ? <section className="product-route-state" role="alert"><h1>{invalidFeature ? '商品特性不存在' : '商品分页不存在'}</h1></section> : productQuery.isPending ? <p role="status">正在加载商品…</p> : productQuery.isError ? <section className="product-route-state" role="alert"><h1>{productQuery.error?.status === 404 ? '商品不存在或已下架' : '商品暂时无法加载'}</h1>{productQuery.error?.status !== 404 ? <button type="button" className="primary-button" onClick={() => productQuery.refetch()}>重试</button> : null}</section> : productDetail && !productQuery.data.mergedIntoId ? <>
-          <CatalogDetailDialog key={productId} standalone desktop={desktopFilters} detail={productDetail} onOfferDetails={openOfferDetails} comparison={comparison} onCompare={toggleComparison} onOpenComparison={() => setComparisonOpen(true)} referenceRef={referenceRef} />
+          <CatalogDetailDialog key={productId} standalone desktop={desktopFilters} detail={productDetail} onOfferDetails={openOfferDetails} comparison={comparison} onCompare={toggleComparison} onOpenComparison={() => setComparisonOpen(true)} referenceRef={referenceRef} onProductLoaded={setLoadedProductId} />
         </> : null}
       </div> : <>
       {!desktopFilters && platformPickerOpen ? <ModalDialog open id="catalog-platform-picker" className="platform-picker-dialog" aria-labelledby="platform-picker-title" onClose={() => setPlatformPickerOpen(false)}>
