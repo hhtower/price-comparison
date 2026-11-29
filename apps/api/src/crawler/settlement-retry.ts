@@ -131,8 +131,7 @@ export async function runSettlementRetry(
   try {
     if (products.length && adapter.settle && adapter.canVerifySettlement !== false) await adapter.settle(shop, products, fetchImpl, {
       signal, maxSettlementProducts: settlementBatchSize(adapter.id),
-      // prism: the crawler egress cannot reach the FX feed; reuse the official-reference snapshot.
-      ...(adapter.id === 'prism' ? { cnyPerUsd: await latestCnyPerUsd(db) } : {}),
+      ...(['prism', 'acg-faka'].includes(adapter.id) ? { cnyPerUsd: await latestCnyPerUsd(db) } : {}),
       onSettlementResult: result => outcomes.set(result.externalId, result),
     });
   } finally { metrics.data.durations.settlement += Math.round(performance.now() - settlementStarted); }
@@ -164,7 +163,7 @@ export async function runSettlementRetry(
       const quote = byExternal.get(row.external_id)?.settlement;
       const estimated = isEstimatedSettlement(quote);
       // A retry's estimate must not invalidate its frozen verification baseline or replace a real quote.
-      if (quote && (!estimated || (!outcome?.retryable && (row.settlement_price === null
+      if (quote && (!estimated || (!outcome?.retryable && (byExternal.get(row.external_id)?.sourceCurrency || row.settlement_price === null
         || isEstimatedSettlement({ kind: row.settlement_kind })
         || row.settlement_quantity !== quote.quantity)))) {
         quotes.push({ id: String(row.offer_id), price: quote.price, at: quote.verifiedAt,

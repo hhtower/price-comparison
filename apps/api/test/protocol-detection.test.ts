@@ -214,11 +214,12 @@ test('detects a later acg-faka candidate on an unfamiliar host without exhaustin
     if (path === '/user/api/index/commodityDetail') return Response.json({ code: 200, data: product });
     if (path === '/user/api/index/stock') return Response.json({ code: 200, data: { stock: 3, stock_state: 1 } });
     if (path === '/user/api/index/valuation') return Response.json({ code: 200, data: { price: '5.00' } });
+    if (path === '/') return new Response('<html><script>setVar("CURRENCY",{"code":"CNY"});</script></html>', { headers: { 'content-type': 'text/html' } });
     return new Response(null, { status: 404 });
   } });
   const result = await detector.detect('https://unfamiliar.example/');
   assert.equal(result.status, 'matched'); assert.equal(result.protocol, 'acg-faka');
-  assert.equal(result.products.length, 2); assert.ok(requests <= platforms.length * 6);
+  assert.equal(result.products.length, 1); assert.ok(requests <= platforms.length * 6);
 });
 
 test('protocol detection allows HTML only for HTML adapters and binds detail-backed classic Dujiaoka', async () => {

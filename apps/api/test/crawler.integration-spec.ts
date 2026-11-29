@@ -648,6 +648,77 @@ describe('complete shop snapshot synchronization', () => {
     assert.equal((await database.selectFrom('fetch_runs').select('status').where('id', '=', queued.id).executeTakeFirstOrThrow()).status, 'succeeded');
   });
 
+  test('ACG USD recrawls repair mislabeled CNY offers and never retain native verification', async () => {
+    const s = await shop();
+    await database.updateTable('shops').set({ url: 'https://ellaixshop.com/', protocol: 'acg-faka' }).where('id', '=', s.id).execute();
+    let currency = 'CNY', rate = 0.125, failRate = false;
+    const fetchImpl: typeof fetch = async input => {
+      const url = new URL(String(input));
+      const json = (data: unknown) => Response.json({ code: 200, data });
+      if (url.hostname === 'cdn.jsdelivr.net') {
+        if (failRate) throw new Error('FX unavailable');
+        return Response.json({ cny: { usd: rate } });
+      }
+      if (url.pathname === '/') return new Response(`<html><script>setVar("CURRENCY",{"code":"${currency}"});</script></html>`);
+      if (url.pathname.endsWith('/data')) return json([]);
+      if (url.pathname.endsWith('/commodity')) return Response.json({ code: 200, total: 1, data: [{ id: 110, name: 'Plus', status: 1 }] });
+      if (url.pathname.endsWith('/commodityDetail')) return json({ id: 110, name: 'Plus', status: 1,
+        description: 'Monthly subscription', inventory_hidden: 0, minimum: 1, maximum: 0,
+        draft_status: 0, only_user: 0, purchase_count: 0, config: [] });
+      if (url.pathname.endsWith('/stock')) return json({ stock: 1, stock_state: 1 });
+      if (url.pathname.endsWith('/valuation')) return json({ price: '17.12' });
+      if (url.pathname.endsWith('/pay')) return json([]);
+      throw new Error(`unexpected endpoint ${url.pathname}`);
+    };
+    const handler = createCrawlerHandler(database, new ProductsRepository(database), {
+      publicFetchFactory: async () => ({ fetch: fetchImpl, dial: async () => { throw new Error('Unexpected socket dial'); }, close: async () => {} }),
+    });
+    await handler(await claim(s.id));
+    const product = await publish(s.id, '110');
+    const offer = () => database.selectFrom('offers').selectAll().where('product_id', '=', product.id).executeTakeFirstOrThrow();
+    assert.equal((await offer()).settlement_price, '18.15');
+    currency = 'USD';
+    await handler(await claim(s.id));
+    let saved = await offer();
+    assert.equal(saved.currency, 'CNY');
+    assert.equal(saved.price, '136.96');
+    assert.equal(saved.settlement_price, '145.18');
+    assert.equal(saved.settlement_kind, 'estimated');
+    assert.match(saved.settlement_payment_method!, /USD.*汇率/);
+    assert.equal((await database.selectFrom('products').select('content_version')
+      .where('id', '=', product.id).executeTakeFirstOrThrow()).content_version, product.content_version);
+    const fakeVerification = () => database.updateTable('offers').set({ settlement_price: '200.00',
+      settlement_total_amount: '200.00', settlement_kind: 'verified', settlement_verified_at: new Date(),
+      settlement_payment_method: 'Old CNY checkout' }).where('id', '=', saved.id).execute();
+    await fakeVerification();
+    await handler(await claim(s.id));
+    assert.equal((await offer()).settlement_kind, 'estimated', 'same numeric base cannot preserve a native quote');
+    await fakeVerification();
+    const queued = await queueSupplement(s.id);
+    const retry = (await new JobsRepository(database).claimNext('fetch_run', 'usd-retry', 120000))!;
+    assert.equal(retry.id, queued.id);
+    await handler(retry);
+    saved = await offer();
+    assert.equal(saved.settlement_price, '145.18');
+    assert.equal(saved.settlement_kind, 'estimated', 'supplement replaces incompatible native verification');
+    await publishChanges();
+    const catalog = await new CatalogRepository(database).search({ shopId: String(s.id), currency: 'CNY', tags: [], limit: 10 });
+    assert.equal(catalog.items[0]?.offers[0]?.price, '145.18');
+    assert.equal(catalog.items[0]?.offers[0]?.currency, 'CNY');
+    failRate = true;
+    const failed = await claim(s.id);
+    await assert.rejects(handler(failed), /FX unavailable/);
+    assert.deepEqual(await offer(), saved, 'FX failure cannot overwrite price or renew its timestamp');
+    await database.updateTable('fetch_runs').set({ status: 'cancelled' }).where('id', '=', failed.id).execute();
+    failRate = false;
+    rate = 0.1;
+    await handler(await claim(s.id));
+    saved = await offer();
+    assert.equal(saved.price, '171.20');
+    assert.equal(saved.settlement_price, '181.47');
+    assert.equal(saved.settlement_kind, 'estimated');
+  });
+
   test('missing ACG goods are retired by supplemental quotes and restore only after a complete live snapshot', async () => {
     const s = await shop();
     await database.updateTable('shops').set({ url: 'https://apiciyuan.top/', protocol: 'acg-faka' }).where('id', '=', s.id).execute();
@@ -655,6 +726,7 @@ describe('complete shop snapshot synchronization', () => {
     const fetchImpl: typeof fetch = async input => {
       const url = new URL(String(input));
       const json = (data: unknown) => Response.json({ code: 200, data });
+      if (url.pathname === '/') return new Response('<html><script>setVar("CURRENCY",{"code":"CNY"});</script></html>');
       if (url.pathname.endsWith('/data')) return json([]);
       if (url.pathname.endsWith('/commodity')) return Response.json({ code: 200, total: 1, data: [{ id: 220, name: 'Plus', status: 1 }] });
       if (url.pathname.endsWith('/commodityDetail')) return missing ? Response.json({ code: 0, msg: '商品不存在' })
@@ -707,6 +779,7 @@ describe('complete shop snapshot synchronization', () => {
     const fetchImpl: typeof fetch = async input => {
       const url = new URL(String(input));
       const json = (data: unknown) => Response.json({ code: 200, data });
+      if (url.pathname === '/') return new Response('<html><script>setVar("CURRENCY",{"code":"CNY"});</script></html>');
       if (url.pathname.endsWith('/data')) return json([{ id: 1, commodity_count: 30 }]);
       if (url.pathname.endsWith('/commodity')) {
         const page = Number(url.searchParams.get('page'));

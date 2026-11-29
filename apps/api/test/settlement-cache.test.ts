@@ -31,6 +31,10 @@ test('rechecks changed prices and missing quotes but not ordinary evidence chang
   assert.equal(needsSettlementRefresh(item, undefined, now, ttl), true);
 });
 
+test('a converted foreign price never reuses a native verification with the same number', () => {
+  assert.equal(needsSettlementRefresh({ ...item, sourceCurrency: 'USD' }, previous, now, ttl), true);
+});
+
 test('invalid or future verification timestamps cannot suppress requests', () => {
   assert.equal(refresh(item, { ...previous, settlement_verified_at: new Date(NaN) }), true);
   assert.equal(refresh(item, { ...previous, settlement_verified_at: new Date(now + 1000) }), true);

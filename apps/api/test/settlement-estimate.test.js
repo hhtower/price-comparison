@@ -474,7 +474,10 @@ test('real settlement can replace a previous estimate on the next refresh', asyn
 test('member-only ACG goods use the published minimum for estimates without requesting member access', async () => {
   const item=product({ externalId:'10', sourceData:{only_user:1,minimum:5} });
   await platformForUrl('https://fk.10886.xyz/', 'acg-faka').settle({url:'https://fk.10886.xyz/'}, [item],
-    () => { throw Error('member checkout must not be requested'); });
+    async url => {
+      if (new URL(url).pathname === '/') return new Response('<html><script>setVar("CURRENCY",{"code":"CNY"});</script></html>');
+      throw Error('member checkout must not be requested');
+    });
   assert.equal(item.settlement?.quantity,5);
   assert.equal(item.settlement?.totalAmount,'530.00');
   assert.match(item.settlement.paymentMethod,/预估/);

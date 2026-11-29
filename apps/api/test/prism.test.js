@@ -50,7 +50,7 @@ test('prism rejects malformed catalogs and exchange rates', async () => {
     await assert.rejects(crawl(null, shop, network({ products }).fetch), /prism goods API:/);
   }
   for (const rate of [fx('0'), fx('abc'), fx('-1'), fx('0.0000000000001'), JSON.stringify({ cny: {} })]) {
-    await assert.rejects(crawl(null, shop, network({ rate }).fetch), /prism goods API:/);
+    await assert.rejects(crawl(null, shop, network({ rate }).fetch), /invalid exchange rate/);
   }
   await assert.rejects(crawl(null, shop, network({ rate: null }).fetch), /fx down/);
 });

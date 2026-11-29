@@ -11,7 +11,10 @@ const detail = (id: number, extra: Record<string, unknown> = {}) => ({ code: 200
   config: {}, only_user: 0, purchase_count: 0, description: '', delivery_way: 1, cover: '', ...extra } });
 const jsonResponse = (payload: unknown) => Response.json(payload);
 const makeFetch = (route: (url: URL, init: RequestInit) => unknown): typeof fetch =>
-  async (input, init = {}) => jsonResponse(route(new URL(input instanceof Request ? input.url : String(input)), init));
+  async (input, init = {}) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    return url.pathname === '/' ? new Response('<html><script>setVar("CURRENCY",{"code":"CNY"});</script></html>') : jsonResponse(route(url, init));
+  };
 const standardItemReads = (over: { stock?: unknown; quote?: unknown } = {}) => (url: URL): unknown => {
   if (url.pathname.endsWith('/commodityDetail')) return detail(Number(url.searchParams.get('commodityId')));
   if (url.pathname.endsWith('/stock')) return { code: 200, data: over.stock ?? { stock: '5', stock_state: 1 } };

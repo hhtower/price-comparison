@@ -17,6 +17,7 @@ function api({ pages = [[listing()]], total = 1, product = detail(), stock = { s
     const url = new URL(input), body = new URLSearchParams(init.body);
     const changed = await intercept?.(url, body, init);
     if (changed) return changed;
+    if (url.pathname === '/') return new Response('<html><script>setVar("CURRENCY",{"code":"CNY"});</script></html>');
     if (url.pathname === '/user/api/index/data') return json([]);
     if (url.pathname === '/user/api/index/commodity') return Response.json({ code: 200, msg: 'success', total, data: pages[Number(url.searchParams.get('page')) - 1] ?? [] });
     if (url.pathname === '/user/api/index/commodityDetail') return json({ ...product, id: Number(url.searchParams.get('commodityId')) });
@@ -27,6 +28,102 @@ function api({ pages = [[listing()]], total = 1, product = detail(), stock = { s
   };
 }
 const run = fetchImpl => crawl(null, shop, fetchImpl);
+
+test('ACG converts storefront USD prices to CNY before adding estimated fees', async () => {
+  const fetchImpl = api({ price: '17.12', intercept: url => url.pathname === '/'
+    ? new Response('<html><script>setVar("CURRENCY",{"code":"USD","symbol":"$","rate":"6.66","decimals":2});</script></html>')
+    : undefined });
+  const [preview] = await probe(shop, fetchImpl);
+  assert.equal(preview.sourceCurrency, 'USD');
+  const [product] = await withSettlementEstimates(acg.default).crawl(null, shop, fetchImpl, { cnyPerUsd: '0.125' });
+  assert.equal(product.price, '136.96');
+  assert.equal(product.sourceCurrency, 'USD');
+  assert.equal(product.settlement.price, '145.18');
+  assert.equal(product.settlement.kind, 'estimated');
+  assert.match(product.settlement.paymentMethod, /USD.*汇率/);
+});
+
+test('ACG refuses unavailable, malformed or conflicting currency declarations', async () => {
+  for (const html of [
+    '<html><script>setVar("CURRENCY",{"code":"usd"});</script></html>',
+    '<html><script>setVar("CURRENCY",{"code":null});</script></html>',
+    '<html><script>setVar("CURRENCY",broken);</script></html>',
+    '<html><script>setVar("CURRENCY",{"code":"USD"};</script></html>',
+    '<html><script>setVar("CURRENCY",{"code":"USD"});setVar("CURRENCY",{"code":"CNY"});</script></html>',
+    '<html><script>setVar("CURRENCY",{"code":"USD"});</script>',
+  ]) {
+    await assert.rejects(run(api({ intercept: url => url.pathname === '/' ? new Response(html) : undefined })), /currency|incomplete/i);
+  }
+  await assert.rejects(run(api({ intercept: url => url.pathname === '/' ? new Response('', { status: 503 }) : undefined })), /503/);
+});
+
+test('ACG USD supplementary quotes remain converted and cannot apply CNY fixed channel fees', async () => {
+  const source = api({ price: '17.12', channels: [{ id: 1, name: '支付宝', handle: 'Epay', cost: '20', cost_type: 0 }],
+    intercept: url => url.pathname === '/'
+      ? new Response('<html><script>setVar("CURRENCY",{"code":"USD"});</script></html>') : undefined });
+  const adapter = withSettlementEstimates(acg.default);
+  const [product] = await adapter.crawl(null, shop, source, { cnyPerUsd: '0.125' });
+  const persisted = { ...product, ...normalizeProductEvidence(product), settlement: undefined };
+  await adapter.settle(shop, [persisted], source, { cnyPerUsd: '0.125' });
+  assert.equal(persisted.price, '136.96');
+  assert.equal(persisted.settlement.totalAmount, '145.18');
+  assert.match(persisted.settlement.paymentMethod, /USD.*汇率/);
+  await assert.rejects(adapter.settle(shop, [persisted], source, { cnyPerUsd: '0.1' }), /converted price changed/);
+});
+
+test('ACG supplemental estimates reject a changed currency even when the numeric price is unchanged', async () => {
+  const [product] = await run(api());
+  await assert.rejects(withSettlementEstimates(acg.default).settle(shop, [product], api({
+    intercept: url => url.pathname === '/'
+      ? new Response('<html><script>setVar("CURRENCY",{"code":"USD","rate":"6.66"});</script></html>') : undefined,
+  }), { cnyPerUsd: '0.125' }), /currency|converted price/i);
+  assert.equal(product.settlement, undefined);
+});
+
+test('ACG never falls back to unconverted dollars when FX is missing or invalid', async () => {
+  const fetchImpl = api({ intercept: url => url.pathname === '/'
+    ? new Response('<html><script>setVar("CURRENCY",{"code":"USD"});</script></html>') : undefined });
+  for (const rate of ['0', '-1', 'NaN', '']) {
+    await assert.rejects(withSettlementEstimates(acg.default).crawl(null, shop, fetchImpl, { cnyPerUsd: rate }), /exchange rate/);
+  }
+  await assert.rejects(withSettlementEstimates(acg.default).crawl(null, shop, fetchImpl), /Unexpected/);
+});
+
+test('ACG accepts whitespace in currency calls and refuses unknown maintenance pages', async () => {
+  const adapter = withSettlementEstimates(acg.default);
+  const [product] = await adapter.crawl(null, shop, api({ price: '17.12', intercept: url => url.pathname === '/'
+    ? new Response('<html><script>setVar ("CURRENCY", {"code":"USD"});</script></html>') : undefined }), { cnyPerUsd: '0.125' });
+  assert.equal(product.price, '136.96');
+  for (const html of ['<html>Maintenance</html>', '<html><script src="/assets/common/js/ready.js?v=3.8.6"></script></html>']) {
+    await assert.rejects(adapter.crawl(null, shop, api({ intercept: url =>
+      ['/', '/item/17'].includes(url.pathname) ? new Response(html) : undefined })), /currency/);
+  }
+});
+
+test('ACG confirms legacy CNY pages and resolves custom landing pages through the native item page', async () => {
+  const legacy = '<html><script src="/assets/common/js/ready.js?v=3.6.0"></script><script>setVar("CAT_ID",0);</script></html>';
+  const [old] = await run(api({ intercept: url => url.pathname === '/' ? new Response(legacy) : undefined }));
+  assert.equal(old.price, '5.00');
+  const [converted] = await withSettlementEstimates(acg.default).crawl(null, shop, api({
+    intercept: url => url.pathname === '/' ? new Response('<html>Custom landing</html>')
+      : url.pathname === '/item/17'
+        ? new Response('<html><script>setVar("CURRENCY",{"code":"USD"});</script></html><!--hook--><script src="/plugin.js"></script>')
+        : undefined,
+  }), { cnyPerUsd: '0.125' });
+  assert.equal(converted.price, '40.00');
+  assert.equal(converted.settlement.price, '42.40');
+});
+
+test('ACG completes empty or fully delisted snapshots without guessing a currency', async () => {
+  for (const rows of [[], [{ ...listing(), status: 0 }]]) {
+    let completed = 0;
+    const products = await crawl(null, shop, api({ pages: [rows], total: rows.length,
+      intercept: url => { if (url.pathname === '/') assert.fail('empty snapshot needs no currency page'); },
+    }), { onListComplete: () => { completed++; } });
+    assert.deepEqual(products, []);
+    assert.equal(completed, 1);
+  }
+});
 
 test('explicitly missing or delisted ACG details retire only that listing, while ambiguous errors reject the snapshot', async () => {
   for (const response of [{ code: 0, msg: '商品不存在' }, { code: 0, msg: '该商品暂未上架' }, { code: 200, data: detail({ status: 0 }) },
@@ -282,7 +379,6 @@ test('Sunnydolls reads its live payment announcement only for its exact undecora
     [announcement('2'), { name: '支付宝（备用）' }, undefined],
     [announcement('101'), {}, undefined],
     [announcement('2').replace('2%', '最高2%'), {}, undefined],
-    [announcement('2').replace('</html>', ''), {}, undefined],
     [`<html><script>${announcement('2')}</script></html>`, {}, undefined],
     [`<html><!--${announcement('2')}--></html>`, {}, undefined],
     [announcement('2') + announcement('4'), {}, undefined],
@@ -290,18 +386,18 @@ test('Sunnydolls reads its live payment announcement only for its exact undecora
   ]) {
     let reads = 0;
     const [product] = await crawl(null, sunny, api({ price: '0.50', channels: [{ ...channel, ...changes }],
-      intercept: url => { if (url.pathname === '/') { reads++; return new Response(html); } } }));
+      intercept: url => { if (url.pathname === '/') {
+        reads++;
+        return new Response(html.replace('<html>', '<html><script>setVar("CURRENCY",{"code":"CNY"});</script>'));
+      } } }));
     assert.equal(product.settlement?.totalAmount, total, JSON.stringify({ html, changes }));
     assert.ok(reads <= 1);
   }
-  const [other] = await run(api({ channels: [channel], intercept: url => {
-    assert.notEqual(url.pathname, '/');
-  } }));
+  const [other] = await run(api({ channels: [channel] }));
   assert.equal(other.settlement, undefined);
   for (const status of [403, 503]) {
-    const [product] = await crawl(null, sunny, api({ channels: [channel],
-      intercept: url => url.pathname === '/' ? new Response('', { status }) : undefined }));
-    assert.equal(product.settlement, undefined);
+    await assert.rejects(crawl(null, sunny, api({ channels: [channel],
+      intercept: url => url.pathname === '/' ? new Response('', { status }) : undefined })), /currency HTTP/);
   }
   const controller = new AbortController();
   await assert.rejects(crawl(null, sunny, api({ channels: [channel], intercept: url => {
@@ -515,7 +611,7 @@ for (const value of ['月卡', '独享']) {
 }
 const initIsQuote = url => ['/user/api/index/stock', '/user/api/index/valuation'].includes(url.pathname);
 
-test('acg-faka probe previews at most two complete combinations within six requests', async () => {
+test('acg-faka probe reads currency and one complete combination within six requests', async () => {
   let count = 0;
   const send = api({ product: detail({ config: { category: { 一: 1, 二: 2, 三: 3 } } }), intercept: (url, body, init) => {
     count++;
@@ -527,8 +623,8 @@ test('acg-faka probe previews at most two complete combinations within six reque
     }
   } });
   const preview = await probe(shop, send);
-  assert.equal(preview.length, 2);
-  assert.equal(count, 6);
+  assert.equal(preview.length, 1);
+  assert.equal(count, 5);
 });
 
 test('acg-faka accepts hidden stock only with explicit stock state', async () => {

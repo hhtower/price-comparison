@@ -14,6 +14,7 @@ function network({ categories = [{ id: 9, commodity_count: 30 }], defaultLimit =
     calls.push(url);
     const changed = await intercept?.(url, init);
     if (changed) return changed;
+    if (url.pathname === '/') return new Response('<html><script>setVar("CURRENCY",{"code":"CNY"});</script></html>');
     if (url.pathname.endsWith('/data')) return json(categories);
     if (url.pathname.endsWith('/commodity')) {
       const current = Number(url.searchParams.get('page') ?? 1);

@@ -53,7 +53,7 @@ export class ProtocolDetectionService {
     const client = await createQualityFetch(undefined, { serverProxyUrl: egress.proxyUrl, proxyDns: egress.proxyDns, signal, reuseConnections: false,
       fetchImpl: this.options.fetchImpl, lookup: this.options.lookup });
     const requestBudget = protocol === undefined ? platforms.length * 6 : 6;
-    let requests = 0, expectsHtml = false;
+    let requests = 0, expectsHtml = false, mixedFormat = false;
     const fetchImpl: typeof fetch = async (input, init) => {
       signal.throwIfAborted();
       const target = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
@@ -79,7 +79,8 @@ export class ProtocolDetectionService {
         await response.body?.cancel();
         throw new Error('检测请求不允许重定向');
       }
-      if ([404, 405].includes(response.status) || (response.ok && !contentType.includes(expectsHtml ? 'html' : 'json'))) {
+      const html = expectsHtml || mixedFormat && new Headers(init?.headers).get('accept') === 'text/html';
+      if ([404, 405].includes(response.status) || (response.ok && !contentType.includes(html ? 'html' : 'json'))) {
         await response.body?.cancel();
         throw new NotThisProtocol();
       }
@@ -92,6 +93,7 @@ export class ProtocolDetectionService {
       for (const adapter of candidates) {
         try {
           expectsHtml = adapter.responseFormat === 'html';
+          mixedFormat = adapter.responseFormat === 'mixed';
           signal.throwIfAborted();
           const products = await adapter.probe({ url: url.href }, fetchImpl);
           result.candidates.push({ protocol: adapter.id, name: adapter.name, products });

@@ -9,6 +9,8 @@ export interface CrawlProduct {
   sourceData?: Record<string, SourceEvidenceValue>;
   ratingText?: { unitId: string; name: string; description: string; hash: string };
   price: string | number;
+  /** Original currency when the adapter has converted the price to CNY. */
+  sourceCurrency?: 'USD';
   url: string;
   imageUrl?: string | null;
   inStock: boolean;
@@ -18,7 +20,7 @@ export interface CrawlProduct {
 }
 export interface PlatformAdapter {
   id: string; name: string; hosts: string[];
-  responseFormat?: 'html';
+  responseFormat?: 'html' | 'mixed';
   crawl(page: unknown, shop: { url: string }, fetchImpl?: typeof fetch, options?: CrawlOptions): Promise<CrawlProduct[]>;
   probe(shop: { url: string }, fetchImpl?: typeof fetch): Promise<CrawlProduct[]>;
   canVerifySettlement?: boolean;
@@ -65,7 +67,7 @@ export interface CrawlOptions {
   onPartialList?: () => void;
   /** acg-faka: 列表完成度上报(去重条数/重复数/分类与平铺声称值),写入 crawl_metrics。 */
   onListStats?: (stats: { unique: number; duplicates: number; categories: number | null; categoryClaims: number | null; flatTotal: number | null; partial?: true; missingSkuProducts?: number }) => void;
-  /** prism: injected official-reference USD-per-CNY rate; falls back to fetching the FX feed. */
+  /** Injected official-reference USD-per-CNY rate; falls back to fetching the FX feed. */
   cnyPerUsd?: string;
 }
 export function platformForUrl(value: string, protocol?: string | null): PlatformAdapter;

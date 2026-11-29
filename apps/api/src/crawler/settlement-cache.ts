@@ -20,7 +20,7 @@ export function needsSettlementRefresh(
   item: CrawlProduct, previous: SettlementBaseline | undefined,
   nowMs: number, ttlMs: number, quantity = 1,
 ): boolean {
-  if (!previous || previous.is_stale !== false
+  if (item.sourceCurrency || !previous || previous.is_stale !== false
     || previous.settlement_price === null || previous.settlement_verified_at === null
     || !previous.settlement_payment_method?.trim() || previous.price === null
     || isEstimatedSettlement({ kind: previous.settlement_kind })) return true;

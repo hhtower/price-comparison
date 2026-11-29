@@ -4,6 +4,8 @@ import { collectSettlements, minimumPurchaseQuantity, settlementJson, settlement
 import { normalizeProductEvidence } from '../standardization/fingerprint.js';
 import { specificationText } from '../products/product-spec.js';
 import { parse } from 'parse5';
+import { usdPerCnyRate, usdToCny } from './exchange-rate.js';
+import { estimateSettlement } from './settlement-estimate.js';
 
 export const id = 'acg-faka';
 const PAGE_SIZE = 12, MAX_PAGES = 1000;
@@ -18,6 +20,55 @@ const price = value => {
   if (!/^\d+(?:\.\d+)?$/.test(text) || !Number.isFinite(Number(text))) fail('invalid price');
   return text;
 };
+
+function pageCurrency(html) {
+  const document = parse(html, { sourceCodeLocationInfo: true });
+  if (!document.childNodes.find(node => node.tagName === 'html')?.sourceCodeLocation?.endTag) fail('incomplete currency page');
+  const scripts = node => node.tagName === 'script'
+    ? [node]
+    : (node.childNodes ?? []).flatMap(scripts);
+  const nodes = scripts(document);
+  const code = nodes.map(node => node.childNodes?.map(child => child.value ?? '').join('') ?? '');
+  const declared = code.flatMap(script => [...script.matchAll(/\bsetVar\s*\(\s*["']CURRENCY["']\s*,/g)]).length;
+  const declarations = code.flatMap(script =>
+    [...script.matchAll(/\bsetVar\s*\(\s*["']CURRENCY["']\s*,\s*([^;]*?)\s*\)\s*;?/g)]);
+  if (declared !== declarations.length) fail('invalid currency');
+  if (!declarations.length) {
+    // Only the pre-multicurrency ACG shell proves legacy CNY; arbitrary HTML does not.
+    const legacy = nodes.some(node => node.attrs?.some(attr => attr.name === 'src'
+      && /^\/assets\/common\/js\/ready\.js\?v=3\.[0-6]\.\d+$/.test(attr.value)))
+      && code.some(script => /\bsetVar\s*\(\s*["']CAT_ID["']\s*,\s*\d+\s*\)/.test(script));
+    return legacy ? 'CNY' : undefined;
+  }
+  if (declarations.length !== 1) fail('conflicting currency');
+  let config;
+  try { config = JSON.parse(declarations[0][1]); } catch { fail('invalid currency'); }
+  if (!['CNY', 'USD'].includes(config?.code)) fail('unsupported currency');
+  return config.code;
+}
+
+async function readCurrency(shop, fetchImpl, options = {}, itemId) {
+  const readPage = async path => {
+    options.signal?.throwIfAborted();
+    const response = await fetchImpl(new URL(path, shop.url).href, {
+      headers: { accept: 'text/html' }, redirect: 'error', ...(options.signal ? { signal: options.signal } : {}),
+    });
+    if (!response.ok) fail(`currency HTTP ${response.status}`);
+    const html = await response.text();
+    options.signal?.throwIfAborted();
+    return html;
+  };
+  const html = await readPage('/');
+  let currency = pageCurrency(html);
+  if (!currency && /^[1-9]\d*$/.test(String(itemId))) currency = pageCurrency(await readPage(`/item/${itemId}`));
+  if (!currency) fail('missing currency');
+  return { currency, html };
+}
+
+async function readPricing(shop, fetchImpl, options, itemId) {
+  const page = await readCurrency(shop, fetchImpl, options, itemId);
+  return { ...page, rate: page.currency === 'USD' ? await usdPerCnyRate(fetchImpl, options.signal, options.cnyPerUsd) : undefined };
+}
 
 async function read(shop, path, fetchImpl, options, form) {
   options.signal?.throwIfAborted();
@@ -158,7 +209,7 @@ function combinations(config) {
   return result;
 }
 
-async function normalize(shop, listing, fetchImpl, options, preview = false, settlementProduct, freshProducts) {
+async function normalize(shop, listing, fetchImpl, options, preview = false, settlementProduct, freshProducts, pricing) {
   const { data: item } = await read(shop, `/user/api/index/commodityDetail?commodityId=${listing.id}`, fetchImpl, options);
   if (item?.id === listing.id && (item.status === 0 || item.draft_status === 1)) unavailable();
   if (!item || item.id !== listing.id || typeof item.name !== 'string' || !item.name.trim()
@@ -169,8 +220,8 @@ async function normalize(shop, listing, fetchImpl, options, preview = false, set
   const guestEstimate = estimatedGuestShop(shop.url);
   if (settlementProduct && (item.only_user === 1 && !guestEstimate || item.purchase_count > 0
     || (item.maximum > 0 && Math.max(1, item.minimum) > item.maximum))) unavailable();
-  // Probe results are only a preview, never a complete snapshot: one list, one detail, two pairs of reads.
-  for (const selected of preview ? selections.slice(0, 2) : selections) {
+  // One preview keeps the homepage currency read within the six-request detection budget.
+  for (const selected of preview ? selections.slice(0, 1) : selections) {
     const originalSpec = [selected.race ? `类型: ${selected.race}` : '', ...Object.entries(selected.sku).map(([group, value]) => `${group}: ${value}`)].filter(Boolean).join(' / ');
     const externalId = String(item.id) + (originalSpec ? `:${encodeURIComponent(JSON.stringify(selected))}` : '');
     const spec = specificationText([
@@ -212,7 +263,9 @@ async function normalize(shop, listing, fetchImpl, options, preview = false, set
       sourceCategory: typeof listing.category?.name === 'string' ? listing.category.name : '',
       sourceData: buildSourceEvidence({ description: item.description,
         minimum: item.minimum, maximum: item.maximum, only_user: item.only_user, delivery_way: item.delivery_way }),
-      price: price(quote?.price), url: new URL(`/item/${item.id}`, shop.url).href,
+      price: pricing?.rate ? usdToCny(price(quote?.price), pricing.rate) : price(quote?.price),
+      ...(pricing?.currency === 'USD' ? { sourceCurrency: 'USD' } : {}),
+      url: new URL(`/item/${item.id}`, shop.url).href,
       imageUrl: image && ['http:', 'https:'].includes(image.protocol) ? image.href : null,
       inStock: (Number.isFinite(counted) ? counted : lower) >= minimum,
       stockQuantity: Number.isSafeInteger(counted) ? counted : null,
@@ -228,20 +281,28 @@ async function normalize(shop, listing, fetchImpl, options, preview = false, set
 export async function probe(shop, fetchImpl = globalThis.fetch) {
   const first = await page(shop, 1, fetchImpl, {});
   const live = first.data.find(item => item.status === 1);
-  return live ? normalize(shop, live, fetchImpl, {}, true) : [];
+  return live ? normalize(shop, live, fetchImpl, {}, true, undefined, undefined,
+    await readCurrency(shop, fetchImpl, {}, live.id)) : [];
 }
 
 export async function crawl(_page, shop, fetchImpl = globalThis.fetch, options = {}) {
   const result = [], freshProducts = new Map();
   const listings = await discoverListings(shop, fetchImpl, options);
+  const first = listings.find(item => item.status === 1);
+  if (!first) {
+    options.signal?.throwIfAborted();
+    options.onListComplete?.();
+    return result;
+  }
+  const pricing = await readPricing(shop, fetchImpl, options, first.id);
   for (const item of listings) {
     if (item.status === 0) continue;
-    try { result.push(...await normalize(shop, item, fetchImpl, options, false, undefined, freshProducts)); }
+    try { result.push(...await normalize(shop, item, fetchImpl, options, false, undefined, freshProducts, pricing)); }
     catch (error) { if (error?.name !== 'ProductUnavailableError') throw error; }
   }
   options.signal?.throwIfAborted();
   options.onListComplete?.();
-  return settle(shop, result, fetchImpl, options, freshProducts);
+  return settle(shop, result, fetchImpl, options, freshProducts, pricing);
 }
 
 export const purchaseQuantity = product => product.sourceData?.only_user === 1 && !estimatedGuestShop(product.url) ? undefined
@@ -289,16 +350,34 @@ export function paymentFee(channel, origin) {
   return amount ? { value: amount.value, scale: amount.scale * 100n, fixed: false } : undefined;
 }
 
-export async function settle(shop, products, fetchImpl = globalThis.fetch, options = {}, freshProducts = new Map()) {
+export async function settle(shop, products, fetchImpl = globalThis.fetch, options = {}, freshProducts = new Map(), pricing) {
+  pricing ??= await readPricing(shop, fetchImpl, options, String(products[0]?.externalId).split(':')[0]);
+  if (pricing.currency === 'USD') {
+    for (const product of products) {
+      options.signal?.throwIfAborted();
+      if (!product.inStock) continue;
+      if (!freshProducts.has(product)) {
+        const [fresh] = await normalize(shop, { id: Number(String(product.externalId).split(':')[0]) },
+          fetchImpl, options, false, product, undefined, pricing);
+        if (!fresh?.inStock || cents(fresh.price) !== cents(product.price)
+          || !isDeepStrictEqual(normalizeProductEvidence({ ...fresh, sourceCategory: '' }),
+            normalizeProductEvidence({ ...product, sourceCategory: '' }))) fail('currency or converted price changed; recrawl required');
+      }
+      product.sourceCurrency = 'USD';
+      const quote = estimateSettlement(shop, product, estimatePurchaseQuantity(product));
+      if (quote) {
+        product.settlement = { ...quote, paymentMethod: 'USD 汇率折算（预估：含6%手续费）' };
+        options.onSettlementResult?.({ externalId: String(product.externalId), status: 'estimated',
+          reason: 'estimated', retryable: false, estimated: true });
+      }
+    }
+    return products;
+  }
   const origin = new URL(shop.url).origin;
   let announcement;
   const announcedFee = async () => {
-    const response = await fetchImpl(`${origin}/`, { headers: { accept: 'text/html' }, redirect: 'error',
-      ...(options.signal ? { signal: options.signal } : {}) });
-    if (!response.ok) await settlementJson(response);
-    const html = await response.text();
+    const html = pricing.html;
     options.signal?.throwIfAborted();
-    if (!/<\/html>\s*$/i.test(html)) return undefined;
     const declarations = node => {
       if (['script', 'style', 'template'].includes(node.tagName)) return [];
       const text = node.tagName === 'strong' && node.childNodes?.length === 1 && node.childNodes[0].value;
@@ -405,5 +484,5 @@ export default { id, name: '异次元发卡（acg-faka）', hosts: [
   'store.codesky.qzz.io', 'shop.sunnydolls.dpdns.org', 'gmailsol.com', 'shop.bmoplus.com',
   'shopgpt.plus', 'dimosky.com', 'yufenggpt.com', 'tehuio.com', 'shihuiai.cn',
   'accharbor.com', 'apiciyuan.top', 'aiaimallss.cn', 'www.aixiamo.com',
-], crawl, probe, settle, purchaseQuantity, estimatePurchaseQuantity,
+], responseFormat: 'mixed', crawl, probe, settle, purchaseQuantity, estimatePurchaseQuantity,
   settlementFeePath: '/user/api/index/pay', readSettlementFees, settlementFeeKey };

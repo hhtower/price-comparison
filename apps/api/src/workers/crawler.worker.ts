@@ -102,7 +102,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
         });
         const client = publicClient;
         fetchImpl = async (url, options = {}) => {
-          if (new URL(url).origin !== new URL(shop.url).origin && !(adapter.id === 'prism' && String(url) === FX_URL)) throw new Error('crawler endpoint escaped shop origin');
+          if (new URL(url).origin !== new URL(shop.url).origin && !(['prism', 'acg-faka'].includes(adapter.id) && String(url) === FX_URL)) throw new Error('crawler endpoint escaped shop origin');
           // The shared transport bounds the actual network/body operation after admission.
           if (deps.fetchFactory) return client.fetch(url, { ...options, signal: options.signal ? AbortSignal.any([signal, options.signal]) : signal });
           const controller = new AbortController();
@@ -143,8 +143,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
         signal,
         onShopObservation: observation => { shopObservation = observation; },
         onPartialList: () => { partialList = true; },
-        // prism: the crawler egress cannot reach the FX feed; reuse the official-reference snapshot.
-        ...(adapter.id === 'prism' ? { cnyPerUsd: await latestCnyPerUsd(database) } : {}),
+        ...(['prism', 'acg-faka'].includes(adapter.id) ? { cnyPerUsd: await latestCnyPerUsd(database) } : {}),
         maxSettlementProducts: 5,
         settlementProductIds: new Set(previousProducts.filter(product => product.eligible).map(product => product.external_id)),
         needsSettlement,
@@ -208,7 +207,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
                 adapter.purchaseQuantity?.(item) ?? 1) ? new Date()
                 : new Date(previousById.get(String(item.externalId))!.settlement_verified_at!.getTime() + ttlMs)
               : null,
-          preserveSettlement: adapter.canVerifySettlement !== false
+          preserveSettlement: !item.sourceCurrency && adapter.canVerifySettlement !== false
             && previousById.get(String(item.externalId))?.settlement_quantity
               === (adapter.purchaseQuantity ? adapter.purchaseQuantity(item) : 1)
             && (isEstimatedSettlement(item.settlement) || outcomes.get(String(item.externalId))?.status === 'failed'
