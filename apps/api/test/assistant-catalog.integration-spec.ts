@@ -13,6 +13,8 @@ import { CatalogRepository } from '../src/catalog/catalog.repository.js';
 import { CatalogService } from '../src/catalog/catalog.service.js';
 import { selectCandidates } from '../src/assistant/assistant-candidates.js';
 import { buildMembershipFeatures } from '../src/standardization/membership-classification.js';
+import { emptyShoppingNeeds } from '@price-comparison/catalog/assistant-contract';
+import { readAssistantData } from '../src/assistant/assistant-data.js';
 
 // An explicit test URL is mandatory; never fall back to the configured DATABASE_URL.
 describe('assistant public identity and real offers', { skip: !process.env.TEST_DATABASE_URL }, () => {
@@ -65,6 +67,30 @@ describe('assistant public identity and real offers', { skip: !process.env.TEST_
     }).execute();
     return { identity, shop, standard, source };
   }
+
+  test('assistant product discovery keeps literal product names and applies the real quote budget', async () => {
+    const sample = await fixture('agent-discovery');
+    await database.updateTable('standard_products').set({ name: '共享查询套餐' })
+      .where('id', '=', sample.standard.id).execute();
+    await database.insertInto('offers').values({
+      product_id: sample.source.id, price: '10.00', settlement_price: '10.00',
+      settlement_quantity: 1, settlement_total_amount: '10.00', currency: 'CNY',
+      idempotency_key: `agent-${sample.standard.id}`, captured_at: now, settlement_verified_at: now,
+      settlement_payment_method: 'alipay', stock_available: true, is_stale: false,
+    }).execute();
+    for (const amount of ['9', '20']) {
+      const facts = await readAssistantData({ tool: 'products', scope: 'current' }, {
+        ...emptyShoppingNeeds(), product: '共享查询套餐', newcomer: false,
+        budget: { amount, currency: 'CNY', basis: 'purchase' },
+      }, service, new AbortController().signal, now);
+      const products = facts.filter(fact => fact.title === '公开商品');
+      assert.equal(products.length, amount === '9' ? 0 : 1);
+      if (products.length) {
+        assert.equal(products[0]!.summary, '共享查询套餐');
+        assert.equal(products[0]!.path, `/products/${sample.standard.id}`);
+      }
+    }
+  });
 
   test('resolves only exact canonical identities and rejects ambiguous public matches', async () => {
     const { identity, standard } = await fixture('exact');

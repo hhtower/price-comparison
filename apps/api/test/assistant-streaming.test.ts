@@ -11,6 +11,7 @@ import { StructuredLogger } from '../src/observability/request-context.js';
 
 const environment = { AI_BASE_URL: 'http://model.invalid/v1', AI_API_KEY: 'local-mock', AI_TIMEOUT_MS: '200', AI_MAX_OUTPUT_BYTES: '16384' };
 const output = JSON.stringify({ intent: 'clarify', patch: {}, evidence: [], question: '主要用来做什么？', options: ['工作', '学习'] });
+const background = [{ speaker: 'internal-member', text: '群里正在讨论套餐区别' }];
 
 function fixture(fetcher: typeof fetch, env = environment, recommend = false) {
   let committed = 0;
@@ -24,7 +25,7 @@ function fixture(fetcher: typeof fetch, env = environment, recommend = false) {
     readTurnContext: async () => ({
       snapshot: { id: '1', sessionId: '11111111-1111-4111-8111-111111111111', inputText: '帮我选商品', expectedRevision: 0 },
       needs: { ...emptyShoppingNeeds(), ...recommend ? { platform: 'fictional', product: 'Fictional subscription' } : {} }, history: [],
-      deadlineAt: new Date(Date.now() + 10_000),
+      deadlineAt: new Date(Date.now() + 10_000), background,
     }),
     reserveModelRequest: async () => { requests++; },
     finishModelRequest: async () => { finishes++; },
@@ -57,6 +58,63 @@ function stream(parts: string[], finishReason = 'stop') {
   return new Response('data: {"id":"r1","model":"mock","choices":[{"delta":{"reasoning_content":"先看需求"}}]}\n\n' + parts.map((content, index) => `data: ${JSON.stringify({
     id: 'r1', model: 'mock', choices: [{ index: 0, delta: { content }, ...(index === parts.length - 1 ? { finish_reason: finishReason } : {}) }],
   })}\n\n`).join('') + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+}
+
+const discover = JSON.stringify({ requests: [{ tool: 'products', scope: 'catalog' }] });
+
+test('agent follow-up streams aggregate each tool decision and persist only the complete final answer', async () => {
+  let count = 0;
+  const state = fixture(async (_url, init) => {
+    const request = JSON.parse(String(init?.body));
+    assert.equal(request.stream, true);
+    assert.deepEqual(JSON.parse(request.messages.at(-1).content).background, background);
+    const response = [consultation, discover,
+      JSON.stringify({ answer: { text: '目前无法核实商品，请稍后再查。', evidenceIds: [] } })][count++]!;
+    return stream([response.slice(0, 17), response.slice(17)]);
+  });
+  await state.run();
+  assert.equal(state.requests, 3);
+  assert.equal(state.finishes, 3);
+  assert.equal(state.committed, 1);
+});
+
+for (const [label, parts, reason] of [
+  ['truncated tool response', [discover], 'length'],
+  ['malformed tool JSON', ['{"requests":'], 'stop'],
+  ['unsupported tool', ['{"requests":[{"tool":"shell","command":"private-command"}]}'], 'stop'],
+] as const) {
+  test(`${label} during a follow-up never persists or retries`, async () => {
+    let count = 0;
+    const state = fixture(async () => ++count === 1 ? stream([consultation]) : stream([...parts], reason));
+    await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
+    assert.equal(state.requests, 2);
+    assert.equal(state.finishes, 2);
+    assert.equal(state.committed, 0);
+    assert.doesNotMatch(state.logs.join(''), /private-command/u);
+  });
+}
+
+for (const cancellation of [false, true]) {
+  test(`follow-up ${cancellation ? 'cancellation' : 'timeout'} aborts the shared stream without saving intermediate observations`, async () => {
+    const controller = new AbortController();
+    let started!: () => void;
+    const ready = new Promise<void>(resolve => { started = resolve; });
+    let count = 0;
+    const state = fixture(async (_url, init) => {
+      if (++count === 1) return stream([consultation]);
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+        started();
+      });
+    }, { ...environment, AI_TIMEOUT_MS: cancellation ? '200' : '20' });
+    const running = state.run(controller.signal);
+    await ready;
+    if (cancellation) controller.abort(new Error('cancelled'));
+    await assert.rejects(running);
+    assert.equal(state.requests, 2);
+    assert.equal(state.finishes, 1);
+    assert.equal(state.committed, 0);
+  });
 }
 
 test('fragmented JSON is aggregated by shared transport and committed once only after validation', async () => {
@@ -306,6 +364,7 @@ test('consultation uses two fragmented shared streams and commits sourced facts 
     const request = JSON.parse(String(init?.body));
     assert.equal(request.stream, true);
     const input = JSON.parse(request.messages.at(-1).content);
+    assert.deepEqual(input.background, background);
     if (!input.facts) return stream([consultation.slice(0, 17), consultation.slice(17)]);
     const fact = input.facts.find((item: { title: string }) => item.title === '短期');
     const result = JSON.stringify({ answer: { text: `{{${fact.id}}}`, evidenceIds: [fact.id] } });

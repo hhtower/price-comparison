@@ -96,7 +96,9 @@ test('creation accepts only absent or empty object bodies and turns reject extra
     await assert.rejects(controller.create(body, {}, reply), hasStatus(400));
   }
   for (const body of [null, undefined, [], 'text', 1, false, {},
-    { ...input, role: 'system' }, { ...input, model: 'paid' }, { ...input, text: 'x'.repeat(2001) },
+    { ...input, role: 'system' }, { ...input, background: [] },
+    { ...input, background: [{ speaker: 'member', text: 'hello' }] },
+    { ...input, model: 'paid' }, { ...input, text: 'x'.repeat(2001) },
     { ...input, text: '' }, { ...input, text: '\u0000' }, { ...input, expectedRevision: -1 },
     { ...input, expectedRevision: 0.5 }, { ...input, expectedRevision: '0' },
     { ...input, clientMessageId: 'not-a-uuid' }]) {

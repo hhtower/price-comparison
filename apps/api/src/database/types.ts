@@ -627,6 +627,7 @@ export interface AssistantTurnTable {
   client_message_id: string;
   expected_revision: number;
   input_text: string;
+  background: GeneratedJsonbColumn;
   status: Generated<'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'>;
   phase: Generated<'queued' | 'understanding' | 'searching' | 'explaining'>;
   event_version: Generated<number>;

@@ -67,6 +67,17 @@ test('combined bounded queries retain all evidence without increasing visible me
   assert.equal(reply.details?.length, 56);
 });
 
+test('bounded product discovery preserves every product source across four queries', () => {
+  const products = Array.from({ length: 20 }, (_, index) => ({
+    id: `d${index + 1}`, title: '公开商品', text: `套餐 ${index + 1}`, path: `/products/${index + 1}`,
+  }));
+  const rendered = renderConsultation({ text: '{{d1}}', evidenceIds: ['d1'] }, products, products.map(fact => fact.id));
+  const reply = validateAssistantReply({ kind: 'explanation', ...rendered, options: [], cards: [], needs: emptyShoppingNeeds() });
+  assert.equal(reply.sources?.length, 20);
+  assert.equal(reply.details?.length, 20);
+  assert.equal(reply.messages?.length, 1);
+});
+
 test('answers reject invented references, numbers, links, control characters and malformed payloads', () => {
   for (const answer of [
     null, [], { text: '你好', evidenceIds: [], extra: 'x' },

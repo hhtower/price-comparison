@@ -21,6 +21,7 @@ import type { CatalogService } from '../src/catalog/catalog.service.js';
 import { RATE_LIMIT_STORE, RedisRateLimitStore } from '../src/common/rate-limit.guard.js';
 import { DATABASE } from '../src/database/database.providers.js';
 import { up } from '../src/database/migrations/027_assistant_20261031.js';
+import { up as upgradeBackground } from '../src/database/migrations/066_assistant_background_20261128.js';
 import type { DatabaseSchema } from '../src/database/types.js';
 import { JobsRepository } from '../src/jobs/jobs.repository.js';
 import { WorkerRuntime } from '../src/workers/worker-runtime.js';
@@ -111,6 +112,7 @@ test('real database HTTP/SSE flow uses shared worker and fragmented mock model, 
   });
   db = new Kysely<DatabaseSchema>({ dialect: new PostgresDialect({ pool }) });
   await up(db as unknown as Kysely<unknown>);
+  await upgradeBackground(db);
   redis = new Redis(redisUrl, { enableOfflineQueue: false, maxRetriesPerRequest: 1, connectTimeout: 2000, commandTimeout: 2000 });
   redis.on('error', () => undefined);
   if (redis.status !== 'ready') await once(redis, 'ready', { signal: AbortSignal.timeout(3000) });

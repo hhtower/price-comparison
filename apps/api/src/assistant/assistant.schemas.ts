@@ -75,15 +75,15 @@ export function parseUnderstanding(value: unknown, userText: string): Understand
     ...(requests ? { requests } : {}) };
 }
 
-function parseDataRequests(value: unknown, userText: string): AssistantDataRequest[] {
-  if (!Array.isArray(value) || value.length > 4) invalid('requests');
+export function parseDataRequests(value: unknown, userText: string): AssistantDataRequest[] {
+  if (!Array.isArray(value) || value.length > ASSISTANT_LIMITS.dataRequestsMax) invalid('requests');
   const seen = new Set<string>();
   return value.map(item => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) invalid('requests');
     const tool = Reflect.get(item, 'tool');
     const allowed = tool === 'knowledge' ? ['tool'] : ['tool', 'scope', 'filters', 'evidence', 'currency', 'currencyQuote',
       ...(tool === 'statistics' ? ['groupBy'] : [])];
-    if (!['knowledge', 'statistics', 'history'].includes(tool)
+    if (!['knowledge', 'products', 'statistics', 'history'].includes(tool)
       || Object.keys(item).some(key => !allowed.includes(key))) invalid('requests');
     if (tool === 'knowledge') {
       if (seen.has('knowledge')) invalid('requests');

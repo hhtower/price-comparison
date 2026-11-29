@@ -28,6 +28,15 @@ test('consultation plans accept only bounded read requests and never update shop
     evidence: [{ field: 'membershipKinds', quote: '成品号' }] }, '成品号是什么'));
 });
 
+test('product discovery uses the same original-text evidence boundary and rejects grouping or invented filters', () => {
+  const plan = { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
+    requests: [{ tool: 'products', scope: 'catalog', filters: { product: 'Plus' },
+      evidence: [{ field: 'product', quote: 'Plus' }] }] };
+  assert.deepEqual(parseUnderstanding(plan, '有哪些Plus套餐'), plan);
+  assert.throws(() => parseUnderstanding(plan, '有哪些套餐'));
+  assert.throws(() => parseUnderstanding({ ...plan, requests: [{ ...plan.requests[0], groupBy: 'platform' }] }, 'Plus'));
+});
+
 test('temporary query filters keep current-turn evidence without writing a needs patch', () => {
   const plan = { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
     requests: [{ tool: 'statistics', scope: 'current', filters: { budget: null },

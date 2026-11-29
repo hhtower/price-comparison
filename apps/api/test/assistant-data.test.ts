@@ -63,6 +63,28 @@ test('statistics uses whole-query standard and quote totals, never page or cover
     [{ currency: 'CNY', tags: [], limit: 1 }]);
 });
 
+test('product discovery respects current purchase filters and exposes bounded names with source links', async () => {
+  const needs: ShoppingNeeds = { ...emptyShoppingNeeds(), product: 'GPT', platform: 'openai',
+    budget: { amount: '80', currency: 'CNY', basis: 'month' }, membershipKinds: ['top_up'] };
+  const mock = mockCatalog({
+    getCatalog: async () => ({ ...page, total: 12, items: [
+      { ...product, standardProductId: product.id, productCount: 2, shopCount: 1, offers: [], minPrice: null, tags: [] },
+    ] }),
+    getProducts: async () => { assert.fail('product discovery must not require a unique identity'); },
+  });
+  const { facts, calls, text } = await read({ tool: 'products', scope: 'current' }, needs, mock);
+  assert.match(text, /ChatGPT Plus/u);
+  assert.match(text, /12/u);
+  assert.ok(facts.some(fact => fact.path === '/products/42'));
+  const query = calls[0]!.args[0] as Record<string, unknown>;
+  assert.equal(query.q, 'GPT');
+  assert.equal(query.limit, 5);
+  assert.equal(query.priceMax, '80.00');
+  assert.deepEqual(query.tags, [{ name: 'duration', value: 30 }]);
+  assert.deepEqual(query.membershipKinds, ['top_up']);
+  assert.match(text, /不代表.*可购买|不代表.*推荐/u);
+});
+
 test('current filters are inherited and overridden transiently, including monthly duration', async () => {
   const needs: ShoppingNeeds = { ...emptyShoppingNeeds(), platform: 'openai', product: 'GPT Plus',
     newcomer: false, membershipKinds: ['top_up'], preferences: ['lower_price'],

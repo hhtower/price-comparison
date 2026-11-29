@@ -4,6 +4,9 @@ import { MEMBERSHIP_KINDS, MEMBERSHIP_GROUPS, type MembershipKind, type Membersh
 
 export const ASSISTANT_LIMITS = Object.freeze({
   userTextMaxChars: 2000,
+  backgroundMessagesMax: 12,
+  backgroundTextMaxChars: 500,
+  backgroundMaxBytes: 8192,
   contextMaxBytes: 24 * 1024,
   contextTurns: 6,
   evidenceMaxBytes: 32 * 1024,
@@ -22,7 +25,8 @@ export const ASSISTANT_LIMITS = Object.freeze({
   sessionMaxSubscriptions: 2,
   sessionCreatesPerIpPerMinute: 5,
   messagesPerIpPerMinute: 10,
-  requestsMax: 2,
+  requestsMax: 4,
+  dataRequestsMax: 4,
   standardProductsMax: 5,
   offersPerProductMax: 20,
   cleanupBatchMax: 100,
@@ -55,6 +59,7 @@ export const ASSISTANT_TURN_PHASES = ['queued', 'understanding', 'searching', 'e
 export const SHOPPING_NEEDS_FIELDS = ['purpose', 'platform', 'product', 'budget', 'requiredTags', 'preferences', 'membershipKinds', 'newcomer'] as const;
 
 export type Budget = { amount: string; currency: string; basis: 'purchase' | 'month' };
+export type AssistantBackgroundMessage = { speaker: string; text: string };
 export type ShoppingNeeds = {
   purpose: string | null;
   platform: string | null;
@@ -68,7 +73,7 @@ export type ShoppingNeeds = {
 export type NeedsPatch = Partial<ShoppingNeeds>;
 export type AssistantDataRequest =
   | { tool: 'knowledge' }
-  | { tool: 'statistics' | 'history'; scope: 'catalog' | 'current'; filters?: NeedsPatch;
+  | { tool: 'products' | 'statistics' | 'history'; scope: 'catalog' | 'current'; filters?: NeedsPatch;
     evidence?: Array<{ field: keyof ShoppingNeeds; quote: string }>;
     currency?: string; currencyQuote?: string; groupBy?: 'none' | 'membership' | 'platform' };
 export type Understanding = {
@@ -210,6 +215,19 @@ export function validateAssistantInput(value: unknown): string {
   return text(value, 'inputText', ASSISTANT_LIMITS.userTextMaxChars, true);
 }
 
+export function validateAssistantBackground(value: unknown): AssistantBackgroundMessage[] {
+  const background = list(value, ASSISTANT_LIMITS.backgroundMessagesMax, value => {
+    const entry = record(value, ['speaker', 'text']);
+    const speaker = text(entry.speaker, 'background speaker', 120);
+    const message = text(entry.text, 'background text', ASSISTANT_LIMITS.backgroundTextMaxChars, true);
+    if ([speaker, message].some(value => /[\ud800-\udfff]/u.test(value))) invalid('background encoding');
+    if (/[\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(speaker + message)) invalid('background controls');
+    return { speaker, text: message };
+  });
+  if (new TextEncoder().encode(JSON.stringify(background)).length > ASSISTANT_LIMITS.backgroundMaxBytes) invalid('background size');
+  return background;
+}
+
 export function emptyShoppingNeeds(): ShoppingNeeds {
   return { purpose: null, platform: null, budget: null, requiredTags: [], preferences: [] };
 }
@@ -328,7 +346,8 @@ export function validateAssistantReply(value: unknown): AssistantReply {
   });
   unique(cards.map(card => card.productId));
   if ((kind === 'question' || kind === 'no_match') && cards.length) invalid('cards for reply kind');
-  const sources = Object.hasOwn(source, 'sources') ? list(source.sources, 12, value => {
+  const sources = Object.hasOwn(source, 'sources') ? list(source.sources,
+    ASSISTANT_LIMITS.dataRequestsMax * ASSISTANT_LIMITS.standardProductsMax + 2, value => {
     const item = record(value, ['title', 'path']);
     const path = text(item.path, 'source path', 120);
     if (!/^(?:\/|\/guide|\/products\/[1-9][0-9]{0,18})$/u.test(path)) invalid('source path');

@@ -5,12 +5,14 @@ import { Kysely, PostgresDialect, sql } from 'kysely';
 import { Pool } from 'pg';
 import { jsonb, type DatabaseSchema, type JsonValue } from '../src/database/types.js';
 import { up } from '../src/database/migrations/027_assistant_20261031.js';
+import { up as upgradeSteps, down as downgradeSteps } from '../src/database/migrations/065_assistant_steps_20261128.js';
+import { up as upgradeBackground, down as downgradeBackground } from '../src/database/migrations/066_assistant_background_20261128.js';
 import { AssistantRepository } from '../src/assistant/assistant.repository.js';
 import { JobsRepository } from '../src/jobs/jobs.repository.js';
 import { AssistantService } from '../src/assistant/assistant.service.js';
 import { createStreamingCall } from '../src/ai/llm-runtime.js';
 import type { CatalogService } from '../src/catalog/catalog.service.js';
-import { emptyShoppingNeeds, validateSessionSnapshot, type AssistantReply } from '@price-comparison/catalog/assistant-contract';
+import { ASSISTANT_LIMITS, emptyShoppingNeeds, validateSessionSnapshot, type AssistantReply } from '@price-comparison/catalog/assistant-contract';
 
 const schema = `assistant_${randomUUID().replaceAll('-', '')}`;
 let admin: Pool;
@@ -25,6 +27,8 @@ before(async () => {
   const pool = new Pool({ connectionString: process.env.TEST_DATABASE_URL, options: `-c search_path=${schema},public`, max: 5 });
   db = new Kysely<DatabaseSchema>({ dialect: new PostgresDialect({ pool }) });
   await up(db);
+  await upgradeSteps(db);
+  await upgradeBackground(db);
   repository = new AssistantRepository(db);
   jobs = new JobsRepository(db);
 });
@@ -39,6 +43,82 @@ const input = (text = '便宜一点') => ({ clientMessageId: randomUUID(), expec
 const reply = (): AssistantReply => ({
   kind: 'question', text: '主要用来做什么？', options: ['学习', '写代码'],
   needs: emptyShoppingNeeds(), cards: [],
+});
+
+test('background migration backfills legacy turns and defaults subsequent inserts to an empty array', async () => {
+  const session = await repository.createSession();
+  await db.transaction().execute(async tx => {
+    await downgradeBackground(tx);
+    const legacy = await sql<{ id: bigint }>`insert into assistant_turns
+      (session_id, client_message_id, expected_revision, input_text, deadline_at)
+      values (${session.sessionId}::uuid, ${randomUUID()}::uuid, 0, 'legacy', now()) returning id`.execute(tx);
+    await upgradeBackground(tx);
+    const row = await tx.selectFrom('assistant_turns').selectAll().where('id', '=', legacy.rows[0]!.id).executeTakeFirstOrThrow();
+    assert.deepEqual(row.background, []);
+    assert.equal(row.input_text, 'legacy');
+    await tx.deleteFrom('assistant_turns').where('id', '=', row.id).execute();
+  });
+  const accepted = await repository.acceptTurn(session.sessionId, session.accessToken, input());
+  const row = await db.selectFrom('assistant_turns').select('background').where('id', '=', BigInt(accepted.snapshot.id)).executeTakeFirstOrThrow();
+  assert.deepEqual(row.background, []);
+  await repository.deleteSession(session.sessionId, session.accessToken);
+});
+
+test('background is atomic, private to worker context and part of duplicate acceptance identity', async () => {
+  const session = await repository.createSession();
+  const message = input('继续聊聊');
+  const background = [{ speaker: 'member-a', text: '我累了' }, { speaker: 'member-b', text: '歇会儿吧' }];
+  const accepted = await repository.acceptTurn(session.sessionId, session.accessToken, message, background);
+  assert.equal(Object.hasOwn(accepted.snapshot, 'background'), false);
+  const stored = await db.selectFrom('assistant_turns').selectAll().where('id', '=', BigInt(accepted.snapshot.id)).executeTakeFirstOrThrow();
+  assert.deepEqual(stored.background, background);
+  const repeated = await repository.acceptTurn(session.sessionId, session.accessToken, message,
+    background.map(({ speaker, text }) => ({ text, speaker })));
+  assert.equal(repeated.created, false);
+  assert.equal(repeated.snapshot.id, accepted.snapshot.id);
+  for (const different of [
+    [], [...background].reverse(),
+    [{ ...background[0]!, speaker: 'member-c' }, background[1]!],
+    [{ ...background[0]!, text: '取消预算' }, background[1]!],
+  ]) {
+    await assert.rejects(repository.acceptTurn(session.sessionId, session.accessToken, message, different),
+      error => Reflect.get(error as object, 'code') === 'ASSISTANT_REVISION_CONFLICT');
+  }
+  await assert.rejects(repository.acceptTurn(session.sessionId, session.accessToken, message),
+    error => Reflect.get(error as object, 'code') === 'ASSISTANT_REVISION_CONFLICT');
+  const claim = await claimTurn(accepted.snapshot.id);
+  const context = await repository.readTurnContext(accepted.snapshot.id, claim.claimed_by, String(claim.row.claim_token));
+  assert.deepEqual(context.background, background);
+  assert.equal(Object.hasOwn(context.snapshot, 'background'), false);
+  assert.equal(Object.hasOwn(await repository.readTurn(session.sessionId, accepted.snapshot.id, session.accessToken), 'background'), false);
+  const snapshot = await repository.readSession(session.sessionId, session.accessToken);
+  assert.equal(Object.hasOwn(snapshot.turns[0]!, 'background'), false);
+  assert.deepEqual(validateSessionSnapshot(snapshot), snapshot);
+  await repository.deleteSession(session.sessionId, session.accessToken);
+});
+
+test('agent requests share a database-enforced budget and migration never discards multi-step history', async () => {
+  const session = await repository.createSession();
+  const accepted = await repository.acceptTurn(session.sessionId, session.accessToken, input());
+  const claim = await claimTurn(accepted.snapshot.id);
+  const args = [claim.id.toString(), claim.claimed_by, String(claim.row.claim_token)] as const;
+  for (let step = 0; step < ASSISTANT_LIMITS.requestsMax; step++) {
+    await repository.reserveModelRequest(...args, 'mock');
+    await assert.rejects(repository.reserveModelRequest(...args, 'mock'));
+    await repository.finishModelRequest(...args, null);
+  }
+  await assert.rejects(repository.reserveModelRequest(...args, 'mock'));
+  await assert.rejects(sql`update assistant_turns set requests_started = 5 where id = ${claim.id}`.execute(db));
+  await assert.rejects(db.transaction().execute(tx => downgradeSteps(tx)));
+  const stored = await db.selectFrom('assistant_turns').selectAll().where('id', '=', claim.id).executeTakeFirstOrThrow();
+  assert.equal(stored.requests_started, ASSISTANT_LIMITS.requestsMax);
+  assert.equal(stored.reply, null);
+  assert.equal(stored.request_in_flight, false);
+  await repository.completeTurn({ turnId: args[0], workerId: args[1], claimToken: args[2], expectedRevision: 0, reply: reply() });
+  assert.equal((await repository.readSession(session.sessionId, session.accessToken)).revision, 1);
+  await repository.deleteSession(session.sessionId, session.accessToken);
+  await downgradeSteps(db);
+  await upgradeSteps(db);
 });
 
 test('session credentials are hashed and cannot access another session', async () => {
@@ -58,6 +138,7 @@ test('message idempotency survives duplicate submission and rejects conflicting 
   const repeated = await repository.acceptTurn(session.sessionId, session.accessToken, message);
   assert.equal(repeated.snapshot.id, accepted.snapshot.id);
   assert.equal(repeated.created, false);
+  assert.equal((await repository.acceptTurn(session.sessionId, session.accessToken, message, [])).created, false);
   await assert.rejects(repository.acceptTurn(session.sessionId, session.accessToken, { ...message, text: '另一个问题' }));
 });
 

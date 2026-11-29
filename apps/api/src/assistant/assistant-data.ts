@@ -1,4 +1,4 @@
-import { emptyShoppingNeeds, validateShoppingNeeds, type ShoppingNeeds } from '@price-comparison/catalog/assistant-contract';
+import { ASSISTANT_LIMITS, emptyShoppingNeeds, validateShoppingNeeds, type ShoppingNeeds } from '@price-comparison/catalog/assistant-contract';
 import { catalogNameMatch } from '@price-comparison/catalog/catalog-search';
 import { membershipGroupKinds, membershipFilterKinds, membershipKindLabel, isNewcomerMembership } from '@price-comparison/catalog/membership-policy';
 import { CATALOG_PLATFORMS, groupCatalogPlatforms } from '@price-comparison/catalog/platform-groups';
@@ -8,7 +8,7 @@ import { normalizeCatalogQuery, type CatalogQuery, type CatalogService } from '.
 import { matchesRequestedProduct } from './assistant-candidates.js';
 
 export interface CatalogDataRequest {
-  tool: 'statistics' | 'history';
+  tool: 'products' | 'statistics' | 'history';
   scope: 'catalog' | 'current';
   filters?: Partial<ShoppingNeeds>;
   groupBy?: 'none' | 'membership' | 'platform';
@@ -55,7 +55,7 @@ export async function readAssistantData(
   let selected: ShoppingNeeds;
   let query: CatalogQuery;
   try {
-    if (!['statistics', 'history'].includes(request.tool) || !['catalog', 'current'].includes(request.scope)
+    if (!['products', 'statistics', 'history'].includes(request.tool) || !['catalog', 'current'].includes(request.scope)
       || (request.groupBy !== undefined && !['none', 'membership', 'platform'].includes(request.groupBy))) {
       return unavailable('查询类型或范围无效。');
     }
@@ -101,6 +101,19 @@ export async function readAssistantData(
   ].join(''), '按本次条件统计；商品是否符合实际购买要求仍需核对，完整筛选条件见详情。');
 
   try {
+    if (request.tool === 'products') {
+      const page = await read(() => catalog.getCatalog({ ...query, q: selected.product ?? undefined,
+        searchMode: 'literal', limit: ASSISTANT_LIMITS.standardProductsMax }));
+      return [
+        scopeFact(),
+        fact('商品检索范围', `${prefix}匹配 ${page.total} 个公开标准商品，本次展示 ${page.items.length} 个。`
+          + '名称仅用于发现商品，不代表已核验可购买或适合用户用途；报价与购买条件仍需另行核对。',
+        `匹配 ${page.total} 个公开商品，本次展示 ${page.items.length} 个；商品名称不代表推荐或可购买。`),
+        ...page.items.map(product => fact('公开商品', `名称：${product.name}；平台：${product.platform}。`
+          + '该记录仅确认本站公开目录中存在此商品，不提供套餐能力或最低价保证。',
+        product.name.slice(0, 160), `/products/${product.id}`)),
+      ];
+    }
     if (request.tool === 'history' && (query.priceMax !== undefined || query.tags.length)) {
       return unavailable(`币种 ${currencyLabel}；历史暂不支持预算和商品标签筛选（包括期限），本次保留这些条件，未查询历史价格。`);
     }
