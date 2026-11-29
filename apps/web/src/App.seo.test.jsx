@@ -27,7 +27,7 @@ test('comparison metadata replaces legacy merchant markup even before quotes fin
 test('client navigation keeps metadata aligned and removes private page structured data', () => {
   window.history.replaceState({}, '', '/');
   render(<App />);
-  expect(document.title).toBe('AI 订阅与账号价格比较 - ' + SITE_NAME);
+  expect(document.title).toBe('AI 订阅与卡网比价平台 - ' + SITE_NAME);
   expect(canonical()).toBe('https://price.yufu.pub/');
   expect(meta('robots')).toContain('index, follow');
   navigate('/tools');

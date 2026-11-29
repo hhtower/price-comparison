@@ -9,8 +9,8 @@ export { SITE_NAME };
 export const PRODUCT_PAGE_SIZE = 12;
 export const PAGE_METADATA = {
   public: {
-    path: '/', title: `AI 订阅与账号价格比较 - ${SITE_NAME}`,
-    description: CATALOG_SEO_CONTENT.conclusion,
+    path: '/', title: `AI 订阅与卡网比价平台 - ${SITE_NAME}`,
+    description: `${SITE_NAME}是面向订阅与账号的 AI比价平台，聚合卡网、发卡站的 ChatGPT、Claude、Gemini、Grok、Cursor 等第三方商铺报价，支持代充、成品号和租号比价、价格走势与官方地区价参考。本站不参与交易，成交价以商家结算页为准。`,
   },
   tools: {
     path: '/tools', title: `AI 与 IP 检测工具 - ${SITE_NAME}`,
@@ -61,6 +61,7 @@ function organizationSchema(origin: string) {
 
 function websiteSchema(origin: string) {
   return { '@type': 'WebSite', '@id': origin + '/#website', url: origin + '/', name: SITE_NAME, inLanguage: 'zh-CN',
+    description: PAGE_METADATA.public.description,
     publisher: { '@id': origin + '/#organization' } };
 }
 

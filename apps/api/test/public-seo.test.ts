@@ -232,6 +232,28 @@ test('home exposes real quotes, source links and timestamps before JavaScript ex
   assert.doesNotMatch(JSON.stringify(data), /AggregateOffer|aggregateRating|priceValidUntil/);
 });
 
+test('home metadata describes the platform while preserving existing visible content', async t => {
+  const response = await setup(t).inject('/');
+  const document = new JSDOM(response.body).window.document;
+  assert.equal(response.statusCode, 200);
+  assert.equal(document.title, 'AI 订阅与卡网比价平台 - ' + SITE_NAME);
+  assert.equal(document.querySelector('h1')!.textContent, 'AI 订阅与账号价格比较');
+  const description = document.querySelector('meta[name="description"]')!.getAttribute('content')!;
+  assert.equal(document.querySelector('.seo-answer')!.textContent,
+    SITE_NAME + '汇总第三方商铺报价，按规格、期限和售后比较；不参与交易，成交价以商家结算页为准。');
+  for (const term of [SITE_NAME, 'AI比价平台', '卡网', 'ChatGPT', 'Claude', 'Gemini', '价格走势', '不参与交易']) {
+    assert.ok(description.includes(term), term);
+  }
+  assert.equal(document.querySelector('meta[property="og:title"]')!.getAttribute('content'), document.title);
+  assert.equal(document.querySelector('meta[property="og:description"]')!.getAttribute('content'), description);
+  assert.equal(document.querySelector('meta[name="twitter:description"]')!.getAttribute('content'), description);
+  assert.equal(schemaNode(document, 'CollectionPage').description, description);
+  assert.equal(schemaNode(document, 'WebSite').description, description);
+  assert.equal(schemaNode(document, 'FAQPage').mainEntity[0].name, '如何比较 ChatGPT、Claude 和 Gemini 的第三方订阅报价？');
+  assert.equal(document.querySelector('link[rel="canonical"]')!.getAttribute('href'), 'https://price.yufu.pub/');
+  assert.doesNotMatch(document.querySelector('meta[name="robots"]')!.getAttribute('content')!, /noindex/);
+});
+
 for (const path of ['/', '/products/42']) test(`SEO answers and purchase facts are readable without JavaScript on ${path}`, async t => {
   const response = await setup(t).inject(path);
   const document = new JSDOM(response.body).window.document;

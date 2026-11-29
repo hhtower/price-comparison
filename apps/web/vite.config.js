@@ -1,14 +1,15 @@
 import { defineConfig } from 'vite';
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
-import { SITE_NAME } from '@price-comparison/catalog/site-brand';
+import { PAGE_METADATA } from '../api/src/seo/page-metadata.ts';
 import { accessAssets } from './access-assets.js';
 
 export default defineConfig({
   root: fileURLToPath(new URL('.', import.meta.url)),
   plugins: [react(), accessAssets(), {
-    name: 'site-brand-html',
-    transformIndexHtml: html => html.replaceAll('%SITE_NAME%', SITE_NAME),
+    name: 'site-metadata-html',
+    transformIndexHtml: html => html.replaceAll('%HOME_TITLE%', PAGE_METADATA.public.title)
+      .replaceAll('%HOME_DESCRIPTION%', PAGE_METADATA.public.description),
   }],
   envDir: false,
   build: { outDir: '../../dist/client', emptyOutDir: true },

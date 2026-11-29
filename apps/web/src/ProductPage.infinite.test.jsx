@@ -74,7 +74,7 @@ test('filtering resets continuous results and keeps filters in the URL', async (
   fireEvent.submit(screen.getByRole('form', { name: '详情查询' }));
   await screen.findByText('筛选0');
   expect(screen.queryByText('报价12')).not.toBeInTheDocument();
-  expect(calls.at(-1).url.searchParams.get('detailPage')).toBe('0');
+  expect(calls.filter(({ url }) => url.pathname === '/api/catalog').at(-1).url.searchParams.get('detailPage')).toBe('0');
   expect(new URLSearchParams(window.location.search).get('q')).toBe('筛选');
   expect(new URLSearchParams(window.location.search).has('detailPage')).toBe(false);
 });
@@ -222,7 +222,7 @@ test.each(['offers', 'shops'])('one-click reset keeps the current %s scope and r
   expect(screen.getByRole('button', { name: '筛选', exact: true })).toBeInTheDocument();
   await act(async () => new Promise(resolve => setTimeout(resolve, 300)));
   expect(calls.some(({ url }) => url.searchParams.get('q') === '待执行搜索')).toBe(false);
-  expect(calls.at(-1).url.searchParams.get('detailPage')).toBe('0');
+  expect(calls.filter(({ url }) => url.pathname === '/api/catalog').at(-1).url.searchParams.get('detailPage')).toBe('0');
 });
 
 test('applying an unchanged query does not leave a scroll reset pending for the next batch', async () => {
