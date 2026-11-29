@@ -93,9 +93,85 @@ test('ambient participation keeps the caller instruction separate from human bac
     assert.match(prompt, /不在回复中打印这些标识/u);
     assert.match(prompt, /只有本轮userText可以授权购买条件变更/u);
     assert.match(prompt, /不强行带出购物/u);
-    assert.match(prompt, /仅当background非空时.*15.?40个汉字/u);
-    assert.match(prompt, /background为空或缺省时.*原有/u);
-    assert.match(prompt, /不能.*截断购买条件/u);
+    assert.doesNotMatch(prompt, /仅当background非空时采用|background为空或缺省时保留原有/u);
+  }
+});
+
+test('concise natural answers apply with or without background and need no polishing call', async () => {
+  for (const background of [undefined, [], [{ speaker: 'member', text: '今天好累' }]]) {
+    const state = harness([
+      { intent: 'answer', patch: {}, evidence: [], question: null, options: [] },
+      { answer: { text: '歇会儿吧。', evidenceIds: [] } },
+    ], '今天好累', emptyShoppingNeeds(), {}, [], background);
+    await state.run();
+    assert.equal(state.saved?.text, '歇会儿吧。');
+    assert.equal(state.calls, 2);
+    const prompt = state.prompts[1]!;
+    assert.match(prompt, /简洁、自然/u);
+    assert.match(prompt, /不复述.*背景/u);
+    assert.match(prompt, /不.*编造.*经历/u);
+    assert.match(prompt, /非critical.*口径.*不.*正文/u);
+    assert.doesNotMatch(prompt, /六十至一百字|仅当background非空时采用/u);
+  }
+});
+
+test('price history renders the short fact while retaining methodology only in details', async () => {
+  const state = harness([
+    { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
+      requests: [{ tool: 'history', scope: 'catalog', filters: { product: 'ChatGPT Plus' },
+        evidence: [{ field: 'product', quote: 'gpt plus' }] }] },
+    (input: { facts: Array<{ id: string; title: string }> }) => {
+      const fact = input.facts.find(fact => fact.title === '价格历史')!;
+      return { answer: { text: `{{${fact.id}}}`, evidenceIds: [fact.id] } };
+    },
+  ], 'gpt plus 价格走势', emptyShoppingNeeds(), {
+    getProducts: async () => ({ items: [{ id: '42', name: 'ChatGPT Plus', identityNames: ['GPT Plus'],
+      platform: 'openai', platformGroup: 'openai', kind: '会员', isAiMembership: true }] }),
+    getPriceHistory: async () => ({ currency: 'CNY', days: 30, startDate: '2026-10-02', endDate: '2026-10-31',
+      points: [['2026-10-02', '51.50'], ['2026-10-31', '49.50']].map(([date, price]) => ({
+        date: date!, price: price!, quantity: 1, productId: '7', shop: '商家', name: '商品', spec: '',
+        contentVersion: '1', paymentMethod: '支付价', verifiedAt: `${date}T01:00:00.000Z`,
+      })) }),
+  });
+  await state.run();
+  assert.equal(state.saved?.text, 'ChatGPT Plus近30天每日最低价：2026-10-02 51.50元；2026-10-31 49.50元。');
+  assert.equal(state.saved?.messages?.length, 1);
+  assert.equal(state.calls, 2);
+  assert.deepEqual(state.saved?.sources, [{ title: '价格历史', path: '/products/42' }]);
+  assert.ok(state.saved?.details?.some(detail => detail.text.includes('缺测日期不补值')));
+});
+
+test('history follow-ups can resolve the conversation product without mutating purchase needs', async () => {
+  const previous: AssistantReply = { kind: 'explanation', text: 'ChatGPT Plus近30天每日最低价：51.50元至49.50元。',
+    cards: [], options: [], needs: emptyShoppingNeeds() };
+  for (const [question, title, expected] of [
+    ['有几天记录？', '历史记录天数', '有0天的价格记录。'],
+    ['查询范围从哪天到哪天？', '历史查询窗口', '查询范围是2026-10-02至2026-10-31。'],
+  ]) {
+    const state = harness([
+      (input: { history: unknown; needs: unknown }) => {
+        assert.ok(JSON.stringify(input.history).includes('ChatGPT Plus'));
+        assert.deepEqual(input.needs, emptyShoppingNeeds());
+        return { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
+          requests: [{ tool: 'history', scope: 'catalog', filters: { product: 'ChatGPT Plus' },
+            evidence: [{ field: 'product', quote: question }] }] };
+      },
+      (input: { facts: Array<{ id: string; title: string }> }) => {
+        const selected = input.facts.filter(fact => [title, '价格历史'].includes(fact.title));
+        return { answer: { text: selected.map(fact => `{{${fact.id}}}`).join('\n\n'),
+          evidenceIds: selected.map(fact => fact.id) } };
+      },
+    ], question!, emptyShoppingNeeds(), {
+      getProducts: async () => ({ items: [{ id: '42', name: 'ChatGPT Plus', platform: 'openai', kind: '会员' }] }),
+      getPriceHistory: async id => {
+        assert.equal(id, '42');
+        return { currency: 'CNY', days: 30, startDate: '2026-10-02', endDate: '2026-10-31', points: [] };
+      },
+    }, [{ text: 'gpt plus 价格走势', reply: previous }]);
+    await state.run();
+    assert.ok(state.saved?.messages?.includes(expected!));
+    assert.deepEqual(state.saved?.needs, emptyShoppingNeeds());
+    assert.equal(state.calls, 2);
   }
 });
 

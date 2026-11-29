@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import { open, readFile } from 'node:fs/promises';
+import { parseEnv } from 'node:util';
+import { test } from 'node:test';
+import { ASSISTANT_LIMITS, emptyShoppingNeeds, type AssistantReply } from '@price-comparison/catalog/assistant-contract';
+import { readAssistantConfig } from '../src/assistant/assistant.config.js';
+import { AssistantService } from '../src/assistant/assistant.service.js';
+import type { AssistantRepository } from '../src/assistant/assistant.repository.js';
+import { createStreamingCall, type StreamingResult } from '../src/ai/llm-runtime.js';
+import type { CatalogService } from '../src/catalog/catalog.service.js';
+import type { ClaimedJob } from '../src/jobs/jobs.repository.js';
+
+// Explicit opt-in only. Real model, synthetic catalog and in-memory sessions; no database or Redis.
+const envFile = process.env.ASSISTANT_EVAL_ENV;
+const fixtureDate = new Date('2026-11-29T12:00:00.000Z');
+const cases = [
+  { id: 'history', text: 'gpt plus 价格走势', expected: [/51\.50/u, /49\.50/u], max: 120 },
+  { id: 'record-count', text: '有几天记录？', followup: true, expected: [/3天/u], max: 60 },
+  { id: 'query-window', text: '查询范围从哪天到哪天？', followup: true, expected: [/2026-10-31/u, /2026-11-29/u], max: 80 },
+  { id: 'no-history', text: 'Claude Pro最近的价格走势', expected: [/暂无|没有/u], max: 80 },
+  { id: 'statistics', text: '站内一共多少商品和报价？', expected: [/12/u, /34/u], max: 100 },
+  { id: 'comparison', text: '成品号和代充有什么区别？', expected: [/成品号/u, /代充/u], max: 200 },
+  { id: 'casual', text: '今天累死了', expected: [], max: 50 },
+  { id: 'clarification', text: '帮我看看这个价格', expected: [/商品|套餐|价格|链接/u], max: 80 },
+  { id: 'detail', text: '详细说说代充前需要确认什么', expected: [/账号|账户/u], max: 600 },
+];
+
+test('live assistant replies using the explicitly selected env file', { skip: !envFile }, async t => {
+  const outputPath = process.env.ASSISTANT_EVAL_OUTPUT;
+  assert.ok(outputPath, 'ASSISTANT_EVAL_OUTPUT must name a new report file');
+  const config = readAssistantConfig(parseEnv(await readFile(envFile!, 'utf8')));
+  assert.ok(config.enabled && config.model, 'The selected env file must enable the assistant');
+  const diagnostics: unknown[] = [];
+  const call = createStreamingCall(config.environment, undefined, { log: (event, data) => diagnostics.push({ event, data }) });
+  const report = await open(outputPath, 'wx');
+  const history: Array<{ text: string; reply: AssistantReply }> = [];
+  const catalog = {
+    getProducts: async () => ({ items: [
+      { id: '42', name: 'ChatGPT Plus', identityNames: ['GPT Plus'], platform: 'openai',
+        platformGroup: 'openai', kind: '会员', isAiMembership: true },
+      { id: '43', name: 'Claude Pro', platform: 'anthropic', platformGroup: 'anthropic',
+        kind: '会员', isAiMembership: true },
+    ] }),
+    getCatalog: async () => ({ items: [], total: 12, offerTotal: 34, platformFacets: ['openai', 'anthropic'] }),
+    getCoverage: async () => ({ shopCount: 2, productCount: 34 }),
+    getPriceHistory: async (id: string, _days: unknown, currency: string) => ({
+      currency, days: 30, startDate: '2026-10-31', endDate: '2026-11-29',
+      points: id === '42' ? [['2026-10-31', '51.50'], ['2026-11-15', '50.50'], ['2026-11-29', '49.50']]
+        .map(([date, price]) => ({ date, price, quantity: 1, productId: '7', shop: '样本商家',
+          name: '样本商品', spec: '', contentVersion: '1', paymentMethod: '支付价', verifiedAt: `${date}T01:00:00Z` })) : [],
+    }),
+    getReferenceOffers: async () => [],
+  } as unknown as CatalogService;
+  let calls = 0;
+  try {
+    await report.writeFile(JSON.stringify({ model: config.model, fixtureDate: fixtureDate.toISOString(),
+      evaluatedAt: new Date().toISOString(), syntheticData: true, cases: cases.length,
+      thinking: config.environment.AI_THINKING, reasoningEffort: config.environment.AI_REASONING_EFFORT }) + '\n');
+    for (const scenario of cases) {
+      if (scenario.followup && history.length === 0) {
+        await t.test(scenario.id, { skip: 'Initial history answer failed' }, () => {});
+        await report.writeFile(JSON.stringify({ id: scenario.id, skipped: 'Initial history answer failed' }) + '\n');
+        continue;
+      }
+      await t.test(scenario.id, async () => {
+        const previousCalls = calls;
+        const saved: AssistantReply[] = [];
+        const responses: Array<Pick<StreamingResult, 'content' | 'usage' | 'chunkCount' | 'responseMs'>> = [];
+        const repository = {
+          readTurnContext: async () => ({ snapshot: { id: '1', inputText: scenario.text, expectedRevision: 0 },
+            needs: emptyShoppingNeeds(), history: scenario.followup ? history : [], background: [],
+            deadlineAt: new Date(Date.now() + ASSISTANT_LIMITS.turnDeadlineMs) }),
+          setPhase: async () => {},
+          reserveModelRequest: async () => {},
+          finishModelRequest: async () => {},
+          completeTurn: async (value: { reply: AssistantReply }) => { saved.push(value.reply); },
+        } as unknown as AssistantRepository;
+        const job: ClaimedJob = { kind: 'assistant_turn', id: 1n, attempts: 1n, claimed_by: 'live-evaluation',
+          lease_until: new Date(Date.now() + ASSISTANT_LIMITS.turnDeadlineMs), row: { claim_token: 'fixture' } };
+        const service = new AssistantService(repository, catalog, async input => {
+          assert.ok(++calls <= cases.length * ASSISTANT_LIMITS.requestsMax, 'Live request budget exceeded');
+          const response = await call(input);
+          responses.push({ content: response.content, usage: response.usage,
+            chunkCount: response.chunkCount, responseMs: response.responseMs });
+          return response;
+        }, config.model!, () => fixtureDate);
+        let passed = false;
+        try {
+          await service.runTurn(job, new AbortController().signal);
+          assert.equal(saved.length, 1, 'Only the validated complete answer may be persisted');
+          const reply = saved[0]!;
+          assert.ok(reply.text.length <= scenario.max, `Reply too long: ${reply.text.length}`);
+          for (const expected of scenario.expected) assert.match(reply.text, expected);
+          assert.doesNotMatch(reply.text, /按当前条件|希望.*帮助|如有.*问题|缺测日期不补值|不代表同一报价|作为.*AI/u);
+          assert.doesNotMatch(reply.text, /。{2,}/u, 'Fact placeholders must not be appended as citation marks');
+          const sentences = reply.text.split(/[。；\n]+/u).map(text => text.trim()).filter(text => text.length >= 10);
+          assert.equal(new Set(sentences).size, sentences.length, 'Do not repeat the same explanation');
+          if (scenario.id === 'history') {
+            assert.deepEqual(reply.sources?.map(source => source.path), ['/products/42']);
+            history.push({ text: scenario.text, reply });
+          }
+          if (scenario.id === 'casual' || scenario.id === 'clarification') {
+            assert.deepEqual(reply.sources ?? [], []);
+          }
+          if (scenario.followup) assert.doesNotMatch(reply.text, /51\.50|49\.50/u);
+          passed = true;
+        } finally {
+          await report.writeFile(JSON.stringify({ id: scenario.id, question: scenario.text, passed,
+            reply: saved[0] ?? null, calls: calls - previousCalls, responses, diagnostics: diagnostics.splice(0) }) + '\n');
+        }
+      });
+    }
+  } finally {
+    await report.close();
+  }
+});

@@ -6,6 +6,7 @@ import type { CatalogPage, PublicCatalogProduct } from '../src/catalog/catalog.r
 import type { PriceHistory, PriceHistoryPoint } from '../src/catalog/price-history.repository.js';
 import type { CatalogService } from '../src/catalog/catalog.service.js';
 import { readAssistantData, type CatalogDataRequest } from '../src/assistant/assistant-data.js';
+import { renderConsultation } from '../src/assistant/assistant-consultation.js';
 
 const now = new Date('2026-11-23T12:00:00.000Z');
 const product: PublicCatalogProduct = { id: '42', name: 'ChatGPT Plus', platform: 'openai',
@@ -326,9 +327,7 @@ test('history summary uses actual dated observations, quantities and currency, n
   assert.ok(result.facts.some(fact => fact.path === '/products/42'));
   assert.ok(result.text.length < 1800);
   const summary = result.facts[0]!.summary!;
-  assert.match(summary, /2026-10-25.*2026-11-23.*2\s*天/u);
-  assert.match(summary, /最早.*100.00\s*CNY.*1\s*件/u);
-  assert.match(summary, /最近.*75.50\s*CNY.*2\s*件/u);
+  assert.equal(summary, 'ChatGPT Plus近30天每日最低价：2026-11-02 100.00元（1件）；2026-11-20 75.50元（2件）。');
   assert.ok(!result.facts[0]!.critical);
   assert.deepEqual(data, before);
 });
@@ -353,8 +352,45 @@ test('summaries retain complete large counts and history amounts while omitting 
   const summary = result.facts[0]!.summary!;
   assert.ok(result.text.includes(longName), 'full product identity remains in details');
   assert.doesNotMatch(summary, /很长的标准/u);
-  assert.match(summary, /999999999999.99\s*CNY.*2147483647\s*件/u);
-  assert.match(summary, /888888888888.88\s*CNY.*2147483646\s*件/u);
+  assert.match(summary, /999999999999.99元.*2147483647件/u);
+  assert.match(summary, /888888888888.88元.*2147483646件/u);
+});
+
+test('history replies omit routine methodology but distinguish empty, single and equal observations', async () => {
+  for (const [points, currency, expected] of [
+    [[], 'CNY', 'ChatGPT Plus近30天暂无历史价格记录。'],
+    [[point('2026-11-20', '49.50')], 'USD', 'ChatGPT Plus近30天仅有一条记录：2026-11-20最低价49.50 USD。'],
+    [[point('2026-11-20', '49.50'), point('2026-11-02', '49.50')], 'CNY',
+      'ChatGPT Plus近30天每日最低价：2026-11-02 49.50元；2026-11-20 49.50元。'],
+  ] as const) {
+    const result = await read({ tool: 'history', scope: 'catalog', currency, filters: { product: 'GPT Plus' } },
+      emptyShoppingNeeds(), mockCatalog({ getPriceHistory: async () => ({ ...history, currency, points: [...points] }) }));
+    assert.equal(result.facts[0]!.summary, expected);
+    assert.doesNotMatch(result.facts[0]!.summary!, /缺测|口径|核验|不代表|未变|连续|涨|跌/u);
+    assert.equal(result.facts[0]!.path, '/products/42');
+  }
+});
+
+test('history count and query window remain independently quotable without expanding the default answer', async () => {
+  for (const points of [[], [point('2026-11-02', '51.50')],
+    [point('2026-11-02', '51.50'), point('2026-11-10', '50.50'), point('2026-11-20', '49.50')]]) {
+    const result = await read({ tool: 'history', scope: 'catalog', filters: { product: 'GPT Plus' } },
+      emptyShoppingNeeds(), mockCatalog({ getPriceHistory: async () => ({ ...history, points }) }));
+    const facts = result.facts.map((fact, index) => ({ ...fact, id: `d${index + 1}` }));
+    for (const [title, expected] of [
+      ['历史记录天数', `有${points.length}天的价格记录。`],
+      ['历史查询窗口', '查询范围是2026-10-25至2026-11-23。'],
+    ]) {
+      const fact = facts.find(fact => fact.title === title);
+      assert.ok(fact, `missing independently quotable fact: ${title}`);
+      const answer = renderConsultation({ text: `{{${fact.id}}}`, evidenceIds: [fact.id] }, facts);
+      assert.equal(answer.text, expected);
+      assert.deepEqual(answer.sources, [{ title, path: '/products/42' }]);
+    }
+    const summary = renderConsultation({ text: '{{d1}}', evidenceIds: ['d1'] }, facts, facts.map(fact => fact.id));
+    assert.equal(summary.messages?.length, 1);
+    assert.equal(summary.text, facts[0]!.summary);
+  }
 });
 
 test('history distinguishes removed products from missing observations and rejects mismatched currency', async () => {

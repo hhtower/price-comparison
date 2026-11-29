@@ -16,6 +16,15 @@ test('consultation knowledge explains both top-up features and the limits of gen
   assert.match(topUp.text, /通用不保证.*其他购买限制/u);
 });
 
+test('category comparisons quote concise definitions while preserving full eligibility details', () => {
+  const facts = consultationKnowledge(new Date()).map((fact, index) => ({ ...fact, id: `d${index + 1}` }));
+  const result = renderConsultation({ text: '{{d1}}{{d2}}', evidenceIds: ['d1', 'd2'] }, facts);
+  assert.equal(result.text, '成品号：用商家提供的账号。代充：用你自己的账号。');
+  assert.ok(result.details?.some(detail => /半价资格.*通用不保证/u.test(detail.text)));
+  const shortTerm = facts.find(fact => fact.title === '短期')!;
+  assert.match(renderConsultation({ text: `{{${shortTerm.id}}}`, evidenceIds: [shortTerm.id] }, facts).text, /25/u);
+});
+
 test('fact placeholders preserve numbers while complete scope stays in expandable details', () => {
   const result = renderConsultation({ text: '先了解分类：{{d2}}', evidenceIds: ['d2'] }, facts, ['d1']);
   assert.equal(result.text, `先了解分类：${facts[1]!.text}`);
