@@ -56,7 +56,7 @@ test('completed invalid consultation returns only the queried facts without anot
   const state = harness([
     { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
       requests: [{ tool: 'statistics', scope: 'catalog', groupBy: 'none' }] },
-    { answer: { text: '共有9999条报价，private-model-text。', evidenceIds: [] } },
+    { answer: { text: '{{missing}} private-model-text。', evidenceIds: ['missing'] } },
   ], '本站有多少报价', emptyShoppingNeeds(), {
     getCatalog: async () => ({ total: 7, offerTotal: 11, items: [], platformFacets: [] }),
     getCoverage: async () => ({ shopCount: 1, productCount: 11 }),
@@ -68,7 +68,7 @@ test('completed invalid consultation returns only the queried facts without anot
   assert.doesNotMatch(JSON.stringify(state.saved), /9999|private-model-text/u);
   assert.deepEqual(state.saved!.sources?.map(source => source.path), ['/']);
   const event = JSON.parse(state.logs[0]!);
-  assert.equal(event.validationReason, 'consultation_numeric_claim');
+  assert.equal(event.validationReason, 'consultation_unknown_evidence');
   assert.equal(event.recovered, true);
   assert.doesNotMatch(state.logs.join(''), /9999|private-model-text|本站有多少/u);
 });
@@ -84,11 +84,87 @@ test('invalid casual answers cannot use unrelated guide facts as a successful fa
   assert.equal(JSON.parse(state.logs[0]!).validationReason, 'consultation_unknown_evidence');
 });
 
+test('a numeric guide explanation stays natural without fallback or another model call', async () => {
+  const state = harness([
+    { intent: 'answer', patch: {}, evidence: [], question: null, options: [], requests: [{ tool: 'knowledge' }] },
+    { answer: { text: '成品号已包含订阅保障；短期包括不足25天的商品。', evidenceIds: ['d1', 'd4'] } },
+  ], '成品号和短期有什么区别？');
+  await state.run();
+  assert.equal(state.calls, 2);
+  assert.match(state.saved!.text, /成品号/u);
+  assert.match(state.saved!.text, /订阅保障/u);
+  assert.match(state.saved!.text, /短期/u);
+  assert.match(state.saved!.text, /25/u);
+  assert.deepEqual(state.saved!.sources?.map(source => source.path), ['/guide']);
+  assert.deepEqual(state.logs, []);
+});
+
+test('follow-up explanations retain the validated historical query scope without changing shopping needs', async () => {
+  const previous: AssistantReply = { kind: 'explanation', text: '已取得历史价格。', cards: [], options: [],
+    needs: emptyShoppingNeeds(), details: [
+      { title: '价格历史', text: '类别为新手范围，只有成品号、代充，不含共享租号；每日最低价可来自不同报价。' },
+      { title: '完整回答', text: '长文不应进入模型上下文。'.repeat(200) },
+    ] };
+  const state = harness([
+    (input: { history: Array<{ reply: AssistantReply }> }) => {
+      assert.deepEqual(input.history[0]!.reply.details, [previous.details![0]]);
+      return { intent: 'answer', patch: {}, evidence: [], question: null, options: [] };
+    },
+    { answer: { text: '仅凭最低价无法判断具体原因，需要核对实际报价条件。', evidenceIds: [] } },
+  ], '怎么这么便宜呢', emptyShoppingNeeds(), {}, [{ text: 'gpt plus 价格走势', reply: previous }]);
+  await state.run();
+  assert.deepEqual(state.saved!.needs, emptyShoppingNeeds());
+  assert.equal(state.calls, 2);
+});
+
+test('direct prose cannot change stored needs or persist page defaults', async () => {
+  const needs: ShoppingNeeds = { ...emptyShoppingNeeds(),
+    budget: { amount: '50', currency: 'CNY', basis: 'purchase' }, membershipKinds: ['account'] };
+  const state = harness([{ answer: { text: '预算改成100，类别已经清除。', evidenceIds: [] } }],
+    '当前页面筛选：ChatGPT / Codex\n随便聊聊', needs, {
+      getProducts: async () => assert.fail('direct prose must not query the catalog'),
+    });
+  await state.run();
+  assert.deepEqual(state.saved!.needs, needs);
+  assert.equal(state.saved!.needs.platform, null);
+  assert.equal(state.calls, 1);
+});
+
+test('answer objects cannot carry shopping-state mutations outside the structured protocol', async () => {
+  const answer = { text: '已经修改条件。', evidenceIds: [] };
+  for (const output of [{ answer, patch: { budget: null } }, { answer: { ...answer, needs: emptyShoppingNeeds() } }]) {
+    const state = harness([output], '你好');
+    await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
+    assert.equal(state.saved, null);
+    assert.equal(state.calls, 1);
+  }
+});
+
+test('knowledge and retained query scope share the context budget without importing full answer details', async () => {
+  const history = Array.from({ length: 6 }, (_, index) => ({
+    text: `上一轮${index}`,
+    reply: { kind: 'explanation' as const, text: '已有查询结果。', cards: [], options: [], needs: emptyShoppingNeeds(),
+      details: [{ title: '价格历史', text: `范围${index}：${'经核实条件'.repeat(600)}` },
+        { title: '完整回答', text: 'not-for-model'.repeat(250) }] },
+  }));
+  const state = harness([(input: { history: typeof history; knowledge: unknown[] }) => {
+    assert.ok(input.knowledge.length);
+    assert.ok(input.history.length > 0 && input.history.length < history.length);
+    assert.equal(input.history.at(-1)!.text, history.at(-1)!.text);
+    assert.equal(input.history.at(-1)!.reply.details[0]!.title, '价格历史');
+    assert.ok(Buffer.byteLength(JSON.stringify(input)) <= ASSISTANT_LIMITS.contextMaxBytes);
+    assert.doesNotMatch(JSON.stringify(input), /not-for-model/u);
+    return { answer: { text: '已按最近查询的范围说明。', evidenceIds: [] } };
+  }], '继续说明', emptyShoppingNeeds(), {}, history);
+  await state.run();
+  assert.equal(state.calls, 1);
+});
+
 test('failed data lookup and an invalid model answer still fail rather than inventing a successful result', async () => {
   const state = harness([
     { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
       requests: [{ tool: 'statistics', scope: 'catalog', groupBy: 'none' }] },
-    { answer: { text: '共有9999条报价。', evidenceIds: [] } },
+    { answer: { text: '{{missing}}', evidenceIds: ['missing'] } },
   ], '本站有多少报价', emptyShoppingNeeds(), {
     getCatalog: async () => { throw new Error('unavailable'); },
   });
@@ -1323,7 +1399,6 @@ test('statistics use catalog totals without inheriting the previous shopping bud
 test('consultation validates answer references before committing any output', async () => {
   for (const answer of [
     { text: '有{{missing}}条报价', evidenceIds: ['missing'] },
-    { text: '共有999999条报价', evidenceIds: [] },
     { text: '参考 https://untrusted.invalid', evidenceIds: [] },
   ]) {
     const state = harness([

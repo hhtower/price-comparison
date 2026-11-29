@@ -13,7 +13,7 @@ const environment = { AI_BASE_URL: 'http://model.invalid/v1', AI_API_KEY: 'local
 const output = JSON.stringify({ intent: 'clarify', patch: {}, evidence: [], question: '主要用来做什么？', options: ['工作', '学习'] });
 const background = [{ speaker: 'internal-member', text: '群里正在讨论套餐区别' }];
 
-function fixture(fetcher: typeof fetch, env = environment, recommend = false) {
+function fixture(fetcher: typeof fetch, env = environment, recommend = false, onClose?: () => void) {
   let committed = 0;
   let requests = 0;
   let finishes = 0;
@@ -46,7 +46,7 @@ function fixture(fetcher: typeof fetch, env = environment, recommend = false) {
   } as unknown as CatalogService;
   const reasoning = { start: async (key: string) => {
     assert.equal(key, '11111111-1111-4111-8111-111111111111:1');
-    return { append: async (text: string) => { thoughts.push(text); }, close: async () => { progressClosed++; } };
+    return { append: async (text: string) => { thoughts.push(text); }, close: async () => { progressClosed++; onClose?.(); } };
   } } as unknown as AssistantReasoning;
   const service = new AssistantService(repository, catalog, createStreamingCall(env, fetcher), 'mock', undefined, reasoning,
     new StructuredLogger(line => logs.push(line)));
@@ -121,7 +121,7 @@ test('fragmented JSON is aggregated by shared transport and committed once only 
   const state = fixture(async (_url, init) => {
     const request = JSON.parse(String(init?.body));
     assert.equal(request.stream, true);
-    assert.deepEqual(request.response_format, { type: 'json_object' });
+    assert.equal(request.response_format, undefined);
     assert.equal(request.max_tokens, 8192);
     assert.deepEqual(request.messages.map((message: { role: string }) => message.role), ['system', 'user']);
     const examples = [...request.messages[0].content.matchAll(/<output>\s*([\s\S]*?)<\/output>/gu)];
@@ -149,6 +149,47 @@ test('a conversational JSON reply cannot masquerade as a validated understanding
   assert.equal(state.finishes, 1);
   assert.equal(JSON.parse(state.logs[0]!).validationReason, 'understanding_fields');
   assert.doesNotMatch(state.logs.join(''), /private-model-text/u);
+});
+
+test('ordinary conversation can finish directly from supplied knowledge without a planning JSON roundtrip', async () => {
+  const text = '成品号已包含订阅保障，短期商品的保障较短或条件不明确。';
+  const state = fixture(async (_url, init) => {
+    const request = JSON.parse(String(init?.body));
+    assert.equal(request.response_format, undefined);
+    const input = JSON.parse(request.messages.at(-1).content);
+    assert.ok(input.knowledge.some((fact: { title: string }) => fact.title === '短期'));
+    return stream([text.slice(0, 9), text.slice(9)]);
+  });
+  await state.run();
+  assert.equal(state.requests, 1);
+  assert.equal(state.committed, 1);
+  assert.equal(state.saved!.text, text);
+  assert.deepEqual(state.saved!.needs, emptyShoppingNeeds());
+  assert.deepEqual(state.saved!.cards, []);
+});
+
+test('cancellation while closing reasoning prevents direct-answer persistence', async () => {
+  const controller = new AbortController();
+  const state = fixture(async () => stream(['普通回答已完整返回。']), environment, false,
+    () => controller.abort(new Error('cancelled during progress close')));
+  await assert.rejects(state.run(controller.signal), /cancelled during progress close/u);
+  assert.equal(state.requests, 1);
+  assert.equal(state.progressClosed, 1);
+  assert.equal(state.committed, 0);
+});
+
+test('plain final fact placeholders are resolved only against supplied facts', async () => {
+  const state = fixture(async (_url, init) => {
+    const input = JSON.parse(JSON.parse(String(init?.body)).messages.at(-1).content);
+    if (!input.facts) return stream([consultation]);
+    const short = input.facts.find((fact: { title: string }) => fact.title === '短期');
+    return stream([`{{${short.id}}}`]);
+  });
+  await state.run();
+  assert.equal(state.requests, 2);
+  assert.equal(state.committed, 1);
+  assert.match(state.saved!.text, /25/u);
+  assert.doesNotMatch(state.saved!.text, /\{\{/u);
 });
 
 for (const [label, opening, closing] of [
@@ -296,7 +337,7 @@ for (const fenced of [false, true]) {
       const request = JSON.parse(String(init?.body));
       assert.equal(request.stream, true);
       const input = JSON.parse(request.messages.at(-1).content);
-      assert.deepEqual(request.response_format, { type: 'json_object' });
+      assert.deepEqual(request.response_format, input.candidates ? { type: 'json_object' } : undefined);
       if (!input.candidates) return stream(fenced ? ['```json\n', recommendation, '\n```'] : [recommendation]);
       assert.equal(input.candidates.length, 5);
       assert.equal(input.candidates[0].evidence[0].id, 'c1e1');
@@ -396,7 +437,6 @@ for (const [label, response, reason] of [
   ['truncated', '{"answer":', 'length'],
   ['invalid JSON', '{"answer":', 'stop'],
   ['unknown source', '{"answer":{"text":"{{d999}}","evidenceIds":["d999"]}}', 'stop'],
-  ['invented number', '{"answer":{"text":"有9999条报价","evidenceIds":[]}}', 'stop'],
 ] as const) {
   test(`consultation ${label} never saves a partial explanation`, async () => {
     const state = fixture(async (_url, init) => {
@@ -406,6 +446,23 @@ for (const [label, response, reason] of [
     await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
     assert.equal(state.requests, 2);
     assert.equal(state.committed, 0);
+  });
+}
+
+for (const encoded of [false, true]) {
+  test(`completed ordinary consultation accepts ${encoded ? 'a JSON string' : 'plain text'} without forcing a reply object`, async () => {
+    const text = '成品号已包含订阅保障；短期包括不足25天的商品，报价一直要结合条件看。';
+    const state = fixture(async (_url, init) => {
+      const input = JSON.parse(JSON.parse(String(init?.body)).messages.at(-1).content);
+      const response = input.facts ? encoded ? JSON.stringify(text) : text : consultation;
+      return stream([response.slice(0, 13), response.slice(13)]);
+    });
+    await state.run();
+    assert.equal(state.requests, 2);
+    assert.equal(state.committed, 1);
+    assert.equal(state.saved!.text, text);
+    assert.deepEqual(state.saved!.cards, []);
+    assert.deepEqual(state.logs, []);
   });
 }
 

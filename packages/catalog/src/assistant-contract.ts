@@ -153,9 +153,7 @@ function text(value: unknown, field: string, max: number, multiline = false): st
 function clarificationText(value: unknown, max: number, multiline = false): string {
   const result = text(value, 'clarification text', max, multiline);
   const normalized = result.normalize('NFKC');
-  if ((normalized.match(/[?？]/gu) ?? []).length > 1
-    || /[a-z][a-z0-9+.-]*:\/\/|\/\/|\bwww\.|\b(?:https?|javascript|data|mailto|tel):|\[[^\]]*\]\s*[([]|<[^>]*\bhref\s*=|\b(?:[a-z0-9-]+\.)+[a-z]{2,63}\b/iu.test(normalized)
-    || /保证(?:永远|永久|永)?不(?:会)?封号|绝不封号|永不封号|绝对安全|完全安全|保证安全|零风险|全网最低|(?:100\s*%|百分之?百)(?:安全|不封号)|guaranteed?\s+(?:safe|never\s+banned)|lowest\s+price\s+(?:anywhere|on\s+the\s+internet)/iu.test(normalized)) invalid('unsafe clarification');
+  if (/[a-z][a-z0-9+.-]*:\/\/|\/\/|\bwww\.|\b(?:https?|javascript|data|mailto|tel):|\[[^\]]*\]\s*[([]|<[^>]*\bhref\s*=|\b(?:[a-z0-9-]+\.)+[a-z]{2,63}\b/iu.test(normalized)) invalid('unsafe clarification');
   return result;
 }
 

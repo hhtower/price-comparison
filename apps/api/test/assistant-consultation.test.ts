@@ -55,25 +55,30 @@ test('ordinary model names, indefinite quantities and conversational numbers are
   }
 });
 
-test('business quantities still require fact placeholders rather than model-written values', () => {
-  for (const text of ['售价是20。', '价格为 USD20。', '$20 per month', '库存有2个', '目前共二款商品。',
-    'There are 20 offers.', 'The price is twenty dollars.', '优惠百分之十。', '历史从2026-11-01开始。',
-    '有２０条报价。', '保障三十天。', 'The warranty lasts thirty days.', '订阅有效期30天。',
-    '库存仅剩一个。', 'There are one hundred offers.']) {
-    assert.throws(() => renderConsultation({ text, evidenceIds: [] }, facts),
-      error => error instanceof Error && Reflect.get(error, 'validationReason') === 'consultation_numeric_claim', text);
+test('price prose does not turn the first character of an ordinary word into a quantity', () => {
+  for (const text of ['报价一直在变。', '价格一般需要核对规格。', '数量一旦变化，请重新核对。',
+    '不是同一份报价一直这么低。']) {
+    assert.equal(renderConsultation({ text, evidenceIds: [] }, []).text, text);
   }
 });
 
-test('answer diagnostics distinguish schema, reference, numeric and unsafe output without model text', () => {
+test('natural prose is not rejected based on numeric wording or treated as a structured quote', () => {
+  for (const text of ['短期包括不足25天的商品。', '资料中的例子是20 USD，不是实时报价。',
+    '不要只看一个月的期限，还要核对保障。', 'There are two ways to compare the supplied options.']) {
+    const result = renderConsultation({ text, evidenceIds: [] }, facts);
+    assert.equal(result.text, text);
+    const reply = validateAssistantReply({ kind: 'explanation', ...result, options: [], cards: [], needs: emptyShoppingNeeds() });
+    assert.deepEqual(reply.cards, []);
+  }
+});
+
+test('answer diagnostics distinguish schema, reference and unsafe output without model text', () => {
   for (const [answer, reason] of [
     [{ text: 'private-model-text', evidenceIds: [], extra: true }, 'consultation_schema'],
     [{ text: '', evidenceIds: [] }, 'consultation_empty_text'],
     [{ text: 'private-model-text', evidenceIds: ['missing'] }, 'consultation_unknown_evidence'],
     [{ text: '{{d1}}', evidenceIds: [] }, 'consultation_placeholder'],
-    [{ text: '售价为999元。', evidenceIds: [] }, 'consultation_numeric_claim'],
     [{ text: 'https://private-model-text.invalid', evidenceIds: [] }, 'consultation_unsafe_text'],
-    [{ text: '保证永不封号。', evidenceIds: [] }, 'consultation_guarantee'],
   ] as const) {
     assert.throws(() => renderConsultation(answer, facts), error => {
       assert.ok(error instanceof Error);
@@ -81,18 +86,6 @@ test('answer diagnostics distinguish schema, reference, numeric and unsafe outpu
       assert.doesNotMatch(JSON.stringify(error), /private-model-text|missing|999/u);
       return true;
     });
-  }
-});
-
-test('currency, entitlements, history and inventory cannot bypass factual numeric checks', () => {
-  for (const text of [
-    '仅需20美元。', '套餐包含30天会员。', '历史覆盖30天。', '历史从2026年11月1日开始。',
-    '目前仅剩一个报价。', '现有5个账号。', '只剩一家店有货。', '共有一款套餐。',
-    '价格为20港币。', '会员使用期限为一个月。', '还剩one offer。', 'Only one offer remains.',
-    '每月20 USD。', '每月20 CNY。', '这是30天会员套餐。', '提供30天质保。',
-  ]) {
-    assert.throws(() => renderConsultation({ text, evidenceIds: [] }, []),
-      error => error instanceof Error && Reflect.get(error, 'validationReason') === 'consultation_numeric_claim', text);
   }
 });
 
@@ -167,16 +160,11 @@ test('bounded product discovery preserves every product source across four queri
   assert.equal(reply.messages?.length, 1);
 });
 
-test('answers reject invented references, numbers, links, control characters and malformed payloads', () => {
+test('answers reject invented references, links, control characters and malformed payloads', () => {
   for (const answer of [
     null, [], { text: '你好', evidenceIds: [], extra: 'x' },
     { text: '{{d3}}', evidenceIds: ['d3'] },
     { text: '{{d1}}', evidenceIds: [] },
-    { text: '共有９９９条', evidenceIds: ['d1'] },
-    { text: '共有九千九百九十九条报价，均价八十元。', evidenceIds: [] },
-    { text: '均价捌拾元，每月八十元。', evidenceIds: ['d1'] },
-    { text: 'There are nine hundred offers, averaging eighty dollars.', evidenceIds: [] },
-    { text: '所有成品号都保证永久独享，永不封号。', evidenceIds: ['d2'] },
     { text: '[详情](//evil.invalid)', evidenceIds: [] },
     { text: '<img src=x>', evidenceIds: [] },
     { text: '你好\u0000', evidenceIds: [] },
@@ -192,11 +180,11 @@ test('quantity checks allow ordinary non-quantitative Chinese phrases', () => {
   }
 });
 
-test('warnings against guarantees are accepted while affirmative promises remain invalid', () => {
-  for (const text of ['不能保证永不封号，请核对商家条款。', '不能说绝对安全，也不是全网最低价。', '不要相信永久独享的承诺。']) {
+test('natural warnings and quoted claims are not judged by semantic regular expressions', () => {
+  for (const text of ['不能保证永不封号，请核对商家条款。', '不能说绝对安全，也不是全网最低价。',
+    '不要相信永久独享的承诺。', '商家说“永不封号”不代表真的有保障。']) {
     assert.equal(renderConsultation({ text, evidenceIds: ['d2'] }, facts).text, text);
   }
-  assert.throws(() => renderConsultation({ text: '不能保证价格最低，但保证永不封号。', evidenceIds: ['d2'] }, facts));
 });
 
 test('knowledge omits expired official capability claims and includes the site classification', () => {

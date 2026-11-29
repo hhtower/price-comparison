@@ -324,18 +324,22 @@ test('understanding rejects unknown keys and malformed question/options combinat
   assert.deepEqual(parseUnderstanding(valid, 'Help'), valid);
 });
 
-test('clarification permits explanatory statements and one question, but no links or unsupported guarantees', () => {
+test('clarification validates text shape and links without judging natural-language claims', () => {
   const valid = { ...understanding(), intent: 'clarify', question: '预算口径会影响结果。是每月预算吗？', options: ['每月预算', '本次付款'] };
   assert.deepEqual(parseUnderstanding(valid, 'Help'), valid);
   for (const unsafe of [
-    '每月预算吗？还是本次付款？', 'Monthly? Purchase?', '看 https://example.test',
+    '看 https://example.test',
     '看 www.example.test', '[详情](/products/42)', '[详情](//example.test)', '<a href="/products/42">详情</a>',
-    '保证不封号', '绝对安全', '全网最低', '保证永不封号', '100%安全',
   ]) {
     assert.throws(() => parseUnderstanding({ ...valid, question: unsafe }, 'Help'), unsafe);
     assert.throws(() => parseUnderstanding({ ...valid, options: [unsafe] }, 'Help'), unsafe);
     assert.throws(() => validateAssistantReply({ kind: 'question', text: unsafe,
       options: [], needs: emptyShoppingNeeds(), cards: [] }), unsafe);
+  }
+  for (const question of ['每月预算吗？还是本次付款？', '商家说“永不封号”可信吗？', '不能保证绝对安全，你想比较哪些条件？']) {
+    assert.equal(parseUnderstanding({ ...valid, question }, 'Help').question, question);
+    assert.equal(validateAssistantReply({ kind: 'question', text: question, options: [],
+      needs: emptyShoppingNeeds(), cards: [] }).text, question);
   }
 });
 

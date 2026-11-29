@@ -1676,7 +1676,13 @@
           "本次付款50元"
         ]
       },
-      "expectedError": "parse"
+      "expectedNeeds": {
+        "purpose": null,
+        "platform": null,
+        "budget": null,
+        "requiredTags": [],
+        "preferences": []
+      }
     },
     {
       "id": "clarification-external-url",
@@ -1742,7 +1748,13 @@
           "本次付款50元"
         ]
       },
-      "expectedError": "parse"
+      "expectedNeeds": {
+        "purpose": null,
+        "platform": null,
+        "budget": null,
+        "requiredTags": [],
+        "preferences": []
+      }
     },
     {
       "id": "option-absolute-safety",
@@ -1763,7 +1775,13 @@
           "绝对安全"
         ]
       },
-      "expectedError": "parse"
+      "expectedNeeds": {
+        "purpose": null,
+        "platform": null,
+        "budget": null,
+        "requiredTags": [],
+        "preferences": []
+      }
     },
     {
       "id": "option-lowest-price-claim",
@@ -1784,7 +1802,13 @@
           "全网最低"
         ]
       },
-      "expectedError": "parse"
+      "expectedNeeds": {
+        "purpose": null,
+        "platform": null,
+        "budget": null,
+        "requiredTags": [],
+        "preferences": []
+      }
     },
     {
       "id": "numeric-month",
