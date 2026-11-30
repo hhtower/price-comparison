@@ -64,6 +64,108 @@ test('short answer messages are bounded and match the backwards-compatible text 
   assert.doesNotThrow(() => validateAssistantReply(reply()));
 });
 
+test('reply details preserve legacy entries and include optional summary and path only when supplied', () => {
+  const details = [
+    { title: 'Legacy', text: 'Full artifact' },
+    { title: 'Summary', text: 'Full artifact', summary: 'Short fact' },
+    { title: 'Path', text: 'Full artifact', path: '/guide' },
+    { title: 'Both', text: 'Full artifact', summary: 'Short fact', path: '/products/42' },
+  ];
+  assert.deepEqual(validateAssistantReply({ ...reply(), details }).details, details);
+  assert.equal(Object.hasOwn(validateAssistantReply(reply()), 'details'), false);
+});
+
+test('detail critical flags preserve true and false without adding flags to legacy artifacts', () => {
+  const detail = { title: 'Evidence', text: 'Full artifact', summary: 'Short fact', path: '/' };
+  const details = [detail, { ...detail, critical: true }, { ...detail, critical: false }];
+  assert.deepEqual(validateAssistantReply({ ...reply(), details }).details, details);
+  assert.equal(Object.hasOwn(validateAssistantReply({ ...reply(), details: [detail] }).details![0]!, 'critical'), false);
+});
+
+test('detail critical flags reject every non-boolean value without coercion', () => {
+  for (const critical of [undefined, null, 0, 1, '', 'true', 'false', [], {}]) {
+    assert.throws(() => validateAssistantReply({ ...reply(), details: [
+      { title: 'Evidence', text: 'Full artifact', critical },
+    ] }), /detail critical/);
+  }
+});
+
+test('detail groups preserve local ASCII identifiers without adding groups to legacy artifacts', () => {
+  const detail = { title: 'Evidence', text: 'Full artifact', summary: 'Short fact', path: '/', critical: false };
+  const details = [detail, ...['q1', 'm1', 'a', 'q1_part-2', 'a'.repeat(64)].map(group => ({ ...detail, group }))];
+  assert.deepEqual(validateAssistantReply({ ...reply(), details }).details, details);
+  assert.equal(Object.hasOwn(validateAssistantReply({ ...reply(), details: [detail] }).details![0]!, 'group'), false);
+});
+
+test('detail groups reject invalid identifiers and non-string values without coercion', () => {
+  for (const group of ['', ' ', 'a'.repeat(65), 'Q1', '1q', '_q', '-q', 'q 1', 'q/1', 'q.1',
+    'q1\n', 'q1\r', 'q\t1', 'q\u00001', 'q\u007f1', '\uff511', '\u4e2d', null, undefined, 1, true, ['q1'], {}]) {
+    assert.throws(() => validateAssistantReply({ ...reply(), details: [
+      { title: 'Evidence', text: 'Full artifact', group },
+    ] }), /detail group/);
+  }
+});
+
+test('detail summaries follow the detail text safety and 4000-character boundary', () => {
+  const detail = { title: 'Evidence', text: 'Full artifact' };
+  for (const summary of ['Short fact', 'Line one\nLine two\r\n\tIndented', 'x'.repeat(4000)]) {
+    assert.equal(validateAssistantReply({ ...reply(), details: [{ ...detail, summary }] }).details?.[0]?.summary, summary);
+  }
+  for (const summary of ['', ' \t\r\n', 'x'.repeat(4001), 'bad\u0000text', 'bad\u000btext',
+    'bad\u001ftext', 'bad\u007ftext', null, undefined, false, 42, {}, []]) {
+    assert.throws(() => validateAssistantReply({ ...reply(), details: [{ ...detail, summary }] }), /detail summary/);
+  }
+});
+
+test('detail paths reuse the source path boundary including the product ID length', () => {
+  const detail = { title: 'Evidence', text: 'Full artifact' };
+  for (const path of ['/', '/guide', '/products/1', '/products/42', '/products/9999999999999999999']) {
+    assert.equal(validateAssistantReply({ ...reply(), details: [{ ...detail, path }] }).details?.[0]?.path, path);
+    assert.equal(validateAssistantReply({ ...reply(), sources: [{ title: detail.title, path }] }).sources?.[0]?.path, path);
+  }
+  for (const path of ['', ' ', 'https://evil.invalid', 'https://user:secret@evil.invalid',
+    '//user:secret@evil.invalid', '/admin', '/products/0', '/products/01', '/products/-1',
+    '/products/1.5', '/products/10000000000000000000', '/products/1/', '/guide/',
+    '/guide?token=secret', '/products/1#fragment', '/products/1?redirect=evil',
+    '/guide/../admin', '/%67uide', '\\guide', '/guide\n', null, undefined, 42, {}]) {
+    assert.throws(() => validateAssistantReply({ ...reply(), details: [{ ...detail, path }] }), /source path/);
+    assert.throws(() => validateAssistantReply({ ...reply(), sources: [{ title: detail.title, path }] }), /source path/);
+  }
+});
+
+test('detail metadata never replaces required title and text or permits extra fields', () => {
+  const detail = { title: 'Evidence', text: 'Full artifact', summary: 'Short fact', path: '/guide', group: 'q1' };
+  for (const changed of [
+    { ...detail, title: undefined }, { ...detail, text: undefined },
+    { ...detail, title: '' }, { ...detail, text: '' },
+    { text: detail.text, summary: detail.summary, path: detail.path },
+    { title: detail.title, summary: detail.summary, path: detail.path },
+    { ...detail, url: 'https://evil.invalid' }, { ...detail, token: 'secret' },
+  ]) assert.throws(() => validateAssistantReply({ ...reply(), details: [changed] }));
+});
+
+test('detail byte budget includes all optional metadata at the exact serialized limit', () => {
+  const details: NonNullable<AssistantReply['details']> = Array.from({ length: 8 },
+    () => ({ title: 'Evidence', text: 'x'.repeat(4000) }));
+  details.push({ title: 'Tail', text: '' });
+  details[8]!.text = 'x'.repeat(ASSISTANT_LIMITS.evidenceMaxBytes - Buffer.byteLength(JSON.stringify(details)));
+  assert.equal(Buffer.byteLength(JSON.stringify(details)), ASSISTANT_LIMITS.evidenceMaxBytes);
+  assert.deepEqual(validateAssistantReply({ ...reply(), details }).details, details);
+  for (const extra of [{ summary: 's' }, { path: '/' }, { critical: true }, { critical: false }, { group: 'q1' },
+    { text: `${details[8]!.text}x` }]) {
+    const oversized = [...details.slice(0, 8), { ...details[8], ...extra }];
+    assert.throws(() => validateAssistantReply({ ...reply(), details: oversized }), /details size/);
+  }
+});
+
+test('large summaries cannot bypass the byte budget through UTF-8 or JSON escaping', () => {
+  for (const summary of ['\u4e2d'.repeat(4000), '\t'.repeat(3999) + 'x']) {
+    const detail = { title: 'Evidence', text: 'Full artifact', summary };
+    assert.deepEqual(validateAssistantReply({ ...reply(), details: [detail] }).details, [detail]);
+    assert.throws(() => validateAssistantReply({ ...reply(), details: Array(5).fill(detail) }), /details size/);
+  }
+});
+
 test('rental needs, understanding and quote snapshots accept the fourth kind', () => {
   const membershipKinds = ['account', 'top_up', 'rental', 'short_term'];
   assert.deepEqual(validateNeedsPatch({ membershipKinds }), { membershipKinds });

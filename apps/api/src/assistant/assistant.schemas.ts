@@ -30,7 +30,10 @@ export function parseUnderstanding(value: unknown, userText: string): Understand
   const serialized = JSON.stringify(value);
   if (!serialized || new TextEncoder().encode(serialized).length > ASSISTANT_LIMITS.outputMaxBytes) invalid('output size');
   const hasRequests = value !== null && typeof value === 'object' && Object.hasOwn(value, 'requests');
-  const source = record(value, ['intent', 'patch', 'evidence', 'question', 'options', ...(hasRequests ? ['requests'] : [])]);
+  const hasDetail = value !== null && typeof value === 'object' && Object.hasOwn(value, 'detail');
+  const source = record(value, ['intent', 'patch', 'evidence', 'question', 'options',
+    ...(hasRequests ? ['requests'] : []), ...(hasDetail ? ['detail'] : [])]);
+  if (hasDetail && typeof source.detail !== 'boolean') invalid('detail');
   if (!ASSISTANT_INTENTS.includes(source.intent as Understanding['intent'])) invalid('intent');
   const patch = validateNeedsPatch(source.patch);
   if (['answer', 'explain'].includes(String(source.intent)) && Object.keys(patch).length) invalid('consultation patch');
@@ -72,7 +75,7 @@ export function parseUnderstanding(value: unknown, userText: string): Understand
     validateAssistantReply({ kind: 'question', text: question, options, needs: emptyShoppingNeeds(), cards: [] });
   }
   return { intent: source.intent as Understanding['intent'], patch, evidence, question, options,
-    ...(requests ? { requests } : {}) };
+    ...(requests ? { requests } : {}), ...(hasDetail ? { detail: source.detail as boolean } : {}) };
 }
 
 export function parseDataRequests(value: unknown, userText: string): AssistantDataRequest[] {

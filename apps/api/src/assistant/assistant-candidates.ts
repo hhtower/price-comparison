@@ -193,8 +193,8 @@ export function candidateEvidence(candidate: AssistantCandidate): Array<{ id: st
   const tags = offer.tags.filter(isCanonicalProductTag).sort((a, b) => compareText(a.name, b.name)
     || compareText(tagValueKey(a.value), tagValueKey(b.value)));
   const facts = [
-    fact('price', `采集参考价为 ${offer.price ?? '未知'} ${offer.currency}，结算数量为 ${offer.settlementQuantity} 件；实际价格以商家为准。`),
-    fact('availability', `采集于 ${offer.capturedAt}；采集时库存：${offer.inStock ? '有货' : '无货'}。同步存在时间差，实际价格与库存请向商家确认。`),
+    fact('price', `采集参考价为 ${offer.price ?? '未知'} ${offer.currency}，结算数量为 ${offer.settlementQuantity} 件。`),
+    fact('availability', `采集于 ${offer.capturedAt}；采集时库存：${offer.inStock ? '有货' : '无货'}；当前库存和交付时间未核实。`),
     ...(offer.spec.trim() ? [fact('spec', `商品规格与购买条件：${offer.spec}`)] : []),
     ...(isMembershipProduct(candidate.standardProduct) && offer.membershipKind ? [fact('membershipKind',
       `会员商品特性：${membershipKindLabel(offer.membershipKind, candidate.standardProduct.identity)}。`)] : []),
@@ -202,6 +202,7 @@ export function candidateEvidence(candidate: AssistantCandidate): Array<{ id: st
       const label = PURCHASE_GUIDE_FIELDS[tag.name]?.label ?? tag.name;
       return fact(`tag:${tag.name}:${tagValueKey(tag.value)}`, `${label}：${purchaseTagLabel(tag)}`);
     }),
+    fact('title', `商家标题原文：${offer.name}`),
     ...[...candidate.capabilityEvidence].sort((a, b) => compareText(a.id, b.id))
       .map(evidence => fact(`capability:${evidence.id}`, evidence.statement)),
   ];

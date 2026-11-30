@@ -406,6 +406,18 @@ test('IP, email and non-AI products never get the AI newcomer priority from thei
   }
 });
 
+test('quote evidence retains title-only warranty terms and distinguishes captured stock from current availability', () => {
+  const title = 'Plus 成品号（质保1H首登）';
+  const candidate = fixture('1', { name: title, spec: '', tags: [] });
+  const facts = candidateEvidence(candidate);
+  assert.ok(facts.some(fact => fact.text.includes(title)));
+  const availability = facts.find(fact => fact.text.includes('采集时库存'))!.text;
+  assert.match(availability, /采集时库存：有货/u);
+  assert.match(availability, /当前库存和交付时间未核实/u);
+  assert.deepEqual(candidate.offer.tags, []);
+  assert.ok(!facts.some(fact => fact.text.startsWith('订阅保障：')));
+});
+
 test('source specifications preserve purchase conditions without turning them into retired tags', () => {
   const facts = candidateEvidence(fixture('1', { spec: '代充给已有账号，需资格账号，禁止转售', tags: [] }));
   assert.ok(facts.some(fact => fact.text.includes('需资格账号，禁止转售')));

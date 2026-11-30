@@ -138,13 +138,13 @@ test('real catalog recommendation persists canonical UTC cards from PostgreSQL o
       const request = JSON.parse(String(init?.body));
       assert.equal(request.stream, true);
       assert.equal(request.model, 'recommendation-mock');
-      const prompt = JSON.parse(request.messages.at(-1).content);
+      const prompt = JSON.parse(request.messages.at(-2).content);
       const call = ++requests;
       assert.ok(call <= 2, 'one recommendation must not start a third model request');
       assert.equal(await redis!.hlen(concurrencyKey), 0, 'assistant model calls do not acquire shared concurrency');
       let output: string;
       if (call === 1) {
-        assert.equal(prompt.userText, 'anthropic coding');
+        assert.equal(request.messages.at(-1).content, 'anthropic coding');
         output = JSON.stringify({
           intent: 'recommend', patch: { platform: 'anthropic', purpose: 'coding' },
           evidence: [{ field: 'platform', quote: 'anthropic' }, { field: 'purpose', quote: 'coding' }],

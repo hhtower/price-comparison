@@ -22,6 +22,7 @@ export interface AssistantFact {
   summary?: string;
   critical?: boolean;
   path?: string;
+  group?: string;
 }
 
 export async function readAssistantData(
@@ -91,14 +92,16 @@ export async function readAssistantData(
   const currencyLabel = `${currency}${!request.currency && !selected.budget ? '（默认币种）' : ''}`;
   const membership = query.membershipKinds?.map(kind => membershipKindLabel(kind)).join('、')
     ?? (query.newcomer ? '新手范围（AI会员限成品号、代充；保留非会员）' : '全部类别');
-  const scopeFact = () => fact('查询范围', [
-    prefix,
+  const scopeConditions = [
     `币种 ${currencyLabel}；平台 ${selected.platform ?? '全部'}；商品 ${selected.product ?? '全部'}；类别 ${membership}。`,
     ...(query.priceMax ? [`预算上限 ${query.priceMax} ${currency}，${selected.budget?.basis === 'month' ? '月预算仅精确 30 天' : '单次购买预算'}。`] : []),
     ...(query.tags.length ? [`标签：${query.tags.map(tag =>
       `${PURCHASE_ATTRIBUTE_DEFINITIONS.find(field => field.name === tag.name)?.label ?? tag.name}=${purchaseTagLabel(tag)}`).join('；')}。`] : []),
+  ];
+  const scopeFact = () => fact('查询范围', [
+    prefix, ...scopeConditions,
     '统计数量不代表所有商品都符合实际购买要求；是否适合用途、购买数量和具体条件仍需逐项核对，偏好不用于排除商品。',
-  ].join(''), '按本次条件统计；商品是否符合实际购买要求仍需核对，完整筛选条件见详情。');
+  ].join(''), `查询于${now.toISOString()}。${scopeConditions.join('')}`);
 
   try {
     if (request.tool === 'products') {
@@ -151,6 +154,8 @@ export async function readAssistantData(
           `有${history.points.length}天的价格记录。`, path),
         fact('历史查询窗口', `${window}窗口起止日期不一定都有价格记录。`,
           `查询范围是${history.startDate}至${history.endDate}。`, path),
+        fact('历史筛选范围', window,
+          `${summaryWindow}；${currency}；${membership}；查询于${now.toISOString()}。`, path),
       ];
       if (!history.points.length) return [fact('价格历史', `${window}暂无已核验历史记录；不能据此认定价格未变。`,
         `${summaryWindow}暂无${currency === 'CNY' ? '' : `${currency} `}历史价格记录。`, path, true), ...historyContext];

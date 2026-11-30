@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ASSISTANT_LIMITS, emptyShoppingNeeds, type AssistantReply, type ShoppingNeeds } from '@price-comparison/catalog/assistant-contract';
+import { ASSISTANT_LIMITS, emptyShoppingNeeds, validateAssistantReply, type AssistantReply, type ShoppingNeeds } from '@price-comparison/catalog/assistant-contract';
 import { catalogIdentityNames } from '@price-comparison/catalog/catalog-search';
 import { AssistantService, parseExplanation } from '../src/assistant/assistant.service.js';
 import { applyNeedsPatch, parseUnderstanding } from '../src/assistant/assistant.schemas.js';
@@ -20,6 +20,7 @@ function harness(outputs: unknown[], text = '我主要用来学习', needs = emp
   let calls = 0;
   let reserved = 0;
   const prompts: string[] = [];
+  const frames: Array<Parameters<StreamingCall>[0]['messages']> = [];
   const logs: string[] = [];
   const repository = {
     readTurnContext: async () => ({
@@ -32,13 +33,16 @@ function harness(outputs: unknown[], text = '我主要用来学习', needs = emp
     completeTurn: async (value: { reply: AssistantReply }) => { saved = value.reply; },
   } as unknown as AssistantRepository;
   const call: StreamingCall = async ({ signal, maxOutputTokens, messages }) => {
+    frames.push(messages);
     prompts.push(String(messages[0]?.content));
     signal.throwIfAborted();
     assert.equal(maxOutputTokens, 8192);
     calls += 1;
     const output = outputs.shift();
     return {
-      content: JSON.stringify(typeof output === 'function' ? output(JSON.parse(String(messages.at(-1)?.content))) : output), finishReason: 'stop', usage: null,
+      content: JSON.stringify(typeof output === 'function'
+        ? output({ ...JSON.parse(String(messages.at(-2)?.content)), userText: messages.at(-1)?.content }, messages)
+        : output), finishReason: 'stop', usage: null,
       toolCalls: [], responseMs: 1, firstContentMs: 1, responseModel: 'mock', responseModels: ['mock'],
       responseId: 'r1', chunkCount: 1, contentChunks: 1,
     };
@@ -48,15 +52,238 @@ function harness(outputs: unknown[], text = '我主要用来学习', needs = emp
   return {
     run: (signal = new AbortController().signal) => new AssistantService(repository, catalog, call, 'mock', () => quoteNow,
       undefined, new StructuredLogger(line => logs.push(line))).runTurn(job, signal),
-    get saved() { return saved; }, get calls() { return calls; }, get reserved() { return reserved; }, prompts, logs,
+    get saved() { return saved; }, get calls() { return calls; }, get reserved() { return reserved; }, prompts, logs, frames,
   };
 }
+
+test('conversation turns use native roles and a short historical fact can answer directly', async () => {
+  const previous: AssistantReply = { kind: 'explanation', text: '刚才查到了价格记录。',
+    needs: emptyShoppingNeeds(), cards: [], options: [], details: [
+      { title: '历史记录天数', text: 'NOT_FOR_BRIEF_MODEL：完整统计口径。',
+        summary: '有3天的价格记录。', path: '/products/42' },
+    ] };
+  const state = harness([(input: { knowledge: Array<{ id: string; title: string; text: string }> }) => {
+    const fact = input.knowledge.find(fact => fact.title === '历史记录天数')!;
+    assert.ok(fact);
+    assert.equal(fact.text, '有3天的价格记录。');
+    assert.doesNotMatch(JSON.stringify(input), /NOT_FOR_BRIEF_MODEL/u);
+    return { answer: { factIds: [fact.id] } };
+  }], '有几天记录？', emptyShoppingNeeds(), {}, [{ text: '查价格历史', reply: previous }]);
+  await state.run();
+  assert.deepEqual(state.frames[0]!.map(message => message.role), ['system', 'user', 'assistant', 'user', 'user']);
+  assert.equal(state.frames[0]![1]!.content, '查价格历史');
+  assert.equal(state.frames[0]![2]!.content, previous.text);
+  assert.equal(Object.hasOwn(JSON.parse(String(state.frames[0]!.at(-2)!.content)), 'history'), false);
+  assert.equal(Object.hasOwn(JSON.parse(String(state.frames[0]!.at(-2)!.content)), 'userText'), false);
+  assert.equal(state.frames[0]!.at(-1)!.content, '有几天记录？');
+  assert.equal(state.saved!.text, '有3天的价格记录。');
+  assert.equal(state.saved!.details![0]!.text, previous.details![0]!.text);
+  assert.equal(state.calls, 1);
+});
+
+test('query methods stay in artifacts by default and are exposed for an explicit detailed response', async () => {
+  for (const detail of [false, true]) {
+    const state = harness([
+      { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
+        detail, requests: [{ tool: 'knowledge' }] },
+      (input: { facts: Array<{ title: string; text: string; summary?: string }> }) => {
+        const fact = input.facts.find(fact => fact.title === '选购比较')!;
+        assert.equal(fact.text.includes('示例报价 A'), detail);
+        assert.equal(fact.summary, undefined);
+        return { answer: { text: '核对使用条件再比较。', evidenceIds: [] } };
+      },
+    ], detail ? '详细解释如何比较报价' : '如何比较报价');
+    await state.run();
+    assert.equal(state.saved!.text, '核对使用条件再比较。');
+  }
+});
+
+test('a completed recommendation stops carrying previous query artifacts into the next turn', async () => {
+  const before: AssistantReply = { kind: 'explanation', text: '旧查询已结束。', cards: [], options: [], needs: emptyShoppingNeeds(),
+    details: [{ title: '历史记录天数', text: '旧窗口', summary: '有3天记录。' }] };
+  const latest: AssistantReply = { ...before, kind: 'recommendation', text: '两类报价已查到。',
+    details: undefined, cards: [{ standardProductId: '42', productId: '9', shopId: '3', title: 'Claude Pro',
+      price: '30.00', currency: 'CNY', detailPath: '/products/42', capturedAt: quoteNow.toISOString(),
+      priceExpiresAt: null, reasons: [], caveats: [], evidenceIds: [] }] };
+  const state = harness([(input: { knowledge: Array<{ title: string }> }) => {
+    assert.ok(!input.knowledge.some(fact => fact.title === '历史记录天数'));
+    return { answer: { text: '两类报价都可以继续比较。', evidenceIds: [] } };
+  }], '一起看', emptyShoppingNeeds(), {}, [{ text: '查历史', reply: before }, { text: '帮我选', reply: latest }]);
+  await state.run();
+  assert.equal(state.calls, 1);
+});
+
+test('large historical artifacts cannot lock the next turn out of its context budget', async () => {
+  const previous = validateAssistantReply({ kind: 'explanation', text: '已查到这些结果。',
+    needs: emptyShoppingNeeds(), cards: [], options: [], details: Array.from({ length: 20 }, (_, index) => ({
+      title: `事实${index}`, text: `完整依据${index}`, summary: 'x'.repeat(1400), path: '/products/42',
+      group: `q${Math.floor(index / 2) + 1}`,
+    })) });
+  const state = harness([(input: { knowledge: Array<{ id: string; text: string; group?: string }> }) => {
+    const memory = input.knowledge.filter(fact => fact.id.startsWith('h'));
+    assert.ok(memory.length > 0 && memory.length < previous.details!.length);
+    assert.ok(memory.every(fact => fact.text.length === 1400), 'Trim whole artifacts, not the terms inside them');
+    for (const group of new Set(memory.map(fact => fact.group))) {
+      assert.equal(memory.filter(fact => fact.group === group).length, 2, 'A result never loses its associated scope');
+    }
+    return { answer: { factIds: [memory[0]!.id] } };
+  }], '看一下刚才的结果', emptyShoppingNeeds(), {}, [{ text: '查询', reply: previous }]);
+  await state.run();
+  assert.equal(state.frames[0]!.length, 5, 'Keep the most recent complete conversation turn');
+  assert.equal(previous.details!.length, 20, 'Stored artifacts remain intact');
+});
+
+test('a detailed follow-up keeps its full historical evidence instead of unrelated guide material', async () => {
+  const previous = validateAssistantReply({ kind: 'explanation', text: '这些资料已查到。',
+    needs: emptyShoppingNeeds(), cards: [], options: [], details: Array.from({ length: 8 }, (_, index) => ({
+      title: `旧资料${index}`, text: 'x'.repeat(3800), summary: `概要${index}`, path: '/products/42', group: 'q1',
+    })) });
+  assert.ok(Buffer.byteLength(JSON.stringify(previous.details)) > 30_000);
+  const state = harness([
+    { intent: 'answer', patch: {}, evidence: [], question: null, options: [], detail: true },
+    (input: { facts: Array<{ id: string; text: string; group?: string }> }) => {
+      assert.equal(input.facts.length, 8);
+      assert.ok(input.facts.every(fact => fact.text.length === 3800 && fact.group === 'm1'));
+      return { answer: { text: '已核对完整资料，可以继续查看对应条件。',
+        evidenceIds: input.facts.map(fact => fact.id) } };
+    },
+  ], '详细解释刚才的资料', emptyShoppingNeeds(), {}, [{ text: '查资料', reply: previous }]);
+  await state.run();
+  assert.equal(state.calls, 2);
+  assert.equal(state.saved!.details!.length, 8);
+});
+
+test('historical failures are not offered as current reusable facts', async () => {
+  const previous: AssistantReply = { kind: 'explanation', text: '上次目录查询失败。',
+    needs: emptyShoppingNeeds(), cards: [], options: [], details: [
+      { title: '数据不可用', text: '上次失败详情', summary: '目录暂不可用。', critical: true },
+    ] };
+  const state = harness([(input: { knowledge: Array<{ title: string }> }) => {
+    assert.ok(!input.knowledge.some(fact => fact.title === '数据不可用'));
+    return { answer: { text: '可以重新查询。', evidenceIds: [] } };
+  }], '再看看', emptyShoppingNeeds(), {}, [{ text: '查询', reply: previous }]);
+  await state.run();
+  assert.equal(state.calls, 1);
+});
+
+test('a brief conversational reply does not erase the recent query, while a new lookup failure or shopping reply closes it', async () => {
+  const query: AssistantReply = { kind: 'explanation', text: '上次查到11条报价。',
+    needs: emptyShoppingNeeds(), cards: [], options: [], details: [
+      { title: '目录总计', text: '11条报价的完整记录', summary: '有11条报价。', path: '/', group: 'q1' },
+      { title: '查询范围', text: '只统计成品号', summary: '类别为成品号。', path: '/', group: 'q1' },
+    ] };
+  const plain: AssistantReply = { kind: 'explanation', text: '不客气。', needs: emptyShoppingNeeds(), cards: [], options: [] };
+  for (const [latest, retain] of [
+    [plain, true],
+    [{ ...plain, kind: 'no_match', text: '当前没有符合条件的报价。' }, false],
+    [{ ...plain, details: [{ title: '数据不可用', text: '查询失败', summary: '查询失败', path: '/', group: 'q1', critical: true }] }, false],
+  ] as Array<[AssistantReply, boolean]>) {
+    const state = harness([(input: { knowledge: Array<{ title: string }> }) => {
+      assert.equal(input.knowledge.some(fact => fact.title === '查询范围'), retain);
+      return { answer: { text: '已按可用资料回答。', evidenceIds: [] } };
+    }], '再看看刚才的结果', emptyShoppingNeeds(), {}, [{ text: '查报价', reply: query }, { text: '谢谢', reply: latest }]);
+    await state.run();
+  }
+});
+
+test('a new query makes room for its complete evidence after large multi-query artifacts', async () => {
+  const catalog: Partial<CatalogService> = {
+    getCatalog: async () => ({ total: 5, items: Array.from({ length: 5 }, (_, index) => ({
+      id: String(index + 1), standardProductId: String(index + 1), name: '商'.repeat(130) + index,
+      platform: 'openai', kind: '会员', productCount: 1, shopCount: 1, minPrice: null, offers: [], tags: [],
+    })), platformFacets: [] }),
+  };
+  const answer = (input: { facts: Array<{ id: string; title: string; group?: string }> }) => {
+    const fact = input.facts.find(fact => fact.title === '商品检索范围' && fact.group === 'q1')
+      ?? input.facts.find(fact => fact.title === '商品检索范围')!;
+    return { answer: { factIds: [fact.id] } };
+  };
+  const first = harness([
+    { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
+      requests: ['openai', 'anthropic', 'google', 'xai'].map(platform => ({
+        tool: 'products', scope: 'catalog', filters: { platform }, evidence: [{ field: 'platform', quote: platform }],
+      })) },
+    answer,
+  ], '查openai anthropic google xai的商品', emptyShoppingNeeds(), catalog);
+  await first.run();
+  assert.ok(Buffer.byteLength(JSON.stringify(first.saved!.details)) > 20_000);
+  const next = harness([
+    { intent: 'answer', patch: {}, evidence: [], question: null, options: [], detail: true,
+      requests: [{ tool: 'products', scope: 'catalog', filters: { platform: 'openai' },
+        evidence: [{ field: 'platform', quote: 'openai' }] }] },
+    (input: Parameters<typeof answer>[0]) => {
+      const current = input.facts.filter(fact => fact.group === 'q1');
+      assert.equal(current.length, 7, 'Keep the scope, result count and all five current products');
+      for (const group of new Set(input.facts.filter(fact => fact.group?.startsWith('m')).map(fact => fact.group))) {
+        assert.equal(input.facts.filter(fact => fact.group === group).length, 7, 'Retain or drop complete historical query groups');
+      }
+      return answer(input);
+    },
+  ], '再查openai', emptyShoppingNeeds(), catalog, [{ text: '四个平台', reply: first.saved! }]);
+  await next.run();
+  assert.equal(next.calls, 2);
+  assert.ok(next.saved!.details!.every(detail => detail.group === 'q1'));
+  assert.ok(Buffer.byteLength(JSON.stringify(next.saved!.details)) <= ASSISTANT_LIMITS.evidenceMaxBytes);
+});
+
+test('filtered counts remain verifiable after the original filter message leaves history', async () => {
+  const first = harness([
+    { intent: 'answer', patch: {}, evidence: [], question: null, options: [], requests: [{
+      tool: 'statistics', scope: 'catalog',
+      filters: { platform: 'openai', membershipKinds: ['account'], budget: { amount: '80', currency: 'CNY', basis: 'purchase' } },
+      evidence: [{ field: 'platform', quote: 'openai' }, { field: 'membershipKinds', quote: '成品号' },
+        { field: 'budget', quote: '80元' }],
+    }] },
+    (input: { facts: Array<{ id: string; title: string }> }) => ({
+      answer: { factIds: [input.facts.find(fact => fact.title === '目录总计')!.id] },
+    }),
+  ], '查openai成品号80元以内数量', emptyShoppingNeeds(), {
+    getCatalog: async () => ({ total: 7, offerTotal: 11, items: [], platformFacets: [] }),
+  });
+  await first.run();
+  type FactView = { id: string; title: string; text: string; group?: string };
+  for (const planned of [false, true]) for (const prose of [false, true]) {
+    const answer = (input: { knowledge?: FactView[]; facts?: FactView[] }) => {
+      const facts = input.facts ?? input.knowledge!;
+      const total = facts.find(fact => fact.title === '目录总计')!;
+      return { answer: prose ? { text: '上次查询共有11条报价。', evidenceIds: [total.id] }
+        : { factIds: [total.id] } };
+    };
+    const next = harness([
+      ...(planned ? [{ intent: 'answer', patch: {}, evidence: [], question: null, options: [], detail: prose }] : []),
+      answer,
+    ], '再说一下刚才的数量', emptyShoppingNeeds(), {}, [{ text: '有多少？', reply: first.saved! }]);
+    await next.run();
+    const followup = harness([(input: { knowledge: FactView[] }) => {
+      const total = input.knowledge.find(fact => fact.title === '目录总计')!;
+      const scope = input.knowledge.find(fact => fact.title === '查询范围' && fact.group === total.group)!;
+      assert.match(total.text, /11/u);
+      assert.match(scope.text, /openai.*成品号.*80(?:\.00)? CNY/u);
+      assert.match(scope.text, /2026-10-31/u);
+      return { answer: { text: '这些只统计了成品号，不包括租号。', evidenceIds: [scope.id] } };
+    }], '这11条包含租号吗？', emptyShoppingNeeds(), {}, [{ text: '再说一下数量', reply: next.saved! }]);
+    await followup.run();
+    assert.equal(followup.calls, 1);
+    assert.deepEqual(followup.saved!.needs, emptyShoppingNeeds());
+  }
+});
+
+test('only a boolean detail mode is accepted and it cannot authorize changes to shopping needs', () => {
+  for (const detail of [true, false]) {
+    assert.equal(parseUnderstanding({ intent: 'answer', patch: {}, evidence: [], question: null, options: [], detail }, '说明一下').detail, detail);
+  }
+  for (const detail of ['true', 1, null, {}, []]) {
+    assert.throws(() => parseUnderstanding({ intent: 'answer', patch: {}, evidence: [], question: null, options: [], detail }, '说明一下'), /Invalid assistant/u);
+  }
+  assert.throws(() => parseUnderstanding({ intent: 'answer', patch: { budget: null },
+    evidence: [{ field: 'budget', quote: '说明' }], question: null, options: [], detail: true }, '说明一下'), /consultation patch/u);
+});
 
 test('completed invalid consultation returns only the queried facts without another model call', async () => {
   const state = harness([
     { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
       requests: [{ tool: 'statistics', scope: 'catalog', groupBy: 'none' }] },
-    { answer: { text: '{{missing}} private-model-text。', evidenceIds: ['missing'] } },
+    { answer: { factIds: ['missing'] } },
   ], '本站有多少报价', emptyShoppingNeeds(), {
     getCatalog: async () => ({ total: 7, offerTotal: 11, items: [], platformFacets: [] }),
     getCoverage: async () => ({ shopCount: 1, productCount: 11 }),
@@ -106,8 +333,9 @@ test('follow-up explanations retain the validated historical query scope without
       { title: '完整回答', text: '长文不应进入模型上下文。'.repeat(200) },
     ] };
   const state = harness([
-    (input: { history: Array<{ reply: AssistantReply }> }) => {
-      assert.deepEqual(input.history[0]!.reply.details, [previous.details![0]]);
+    (input: { knowledge: Array<{ title: string; text: string }> }) => {
+      assert.equal(input.knowledge.find(fact => fact.title === '价格历史')!.text, previous.details![0]!.text);
+      assert.doesNotMatch(JSON.stringify(input), /长文不应进入模型上下文/u);
       return { intent: 'answer', patch: {}, evidence: [], question: null, options: [] };
     },
     { answer: { text: '仅凭最低价无法判断具体原因，需要核对实际报价条件。', evidenceIds: [] } },
@@ -140,6 +368,25 @@ test('answer objects cannot carry shopping-state mutations outside the structure
   }
 });
 
+test('a terminal answer may include validated non-operational intent metadata, but never an action', async () => {
+  const answer = { text: '成品号用商家的账号，代充用你自己的账号。', evidenceIds: [] };
+  const metadata = { intent: 'answer', patch: {}, evidence: [], question: null, options: [] };
+  const state = harness([{ ...metadata, answer }], '成品号和代充有什么区别？');
+  await state.run();
+  assert.equal(state.saved!.text, answer.text);
+  assert.equal(state.calls, 1);
+  for (const extra of [
+    { intent: 'recommend' },
+    { requests: [{ tool: 'knowledge' }] },
+    { patch: { budget: null }, evidence: [{ field: 'budget', quote: '取消预算' }] },
+    { extra: 'unknown' },
+  ]) {
+    const invalid = harness([{ ...metadata, ...extra, answer }], '取消预算');
+    await assert.rejects(invalid.run(), /MODEL_INVALID_RESPONSE/u);
+    assert.equal(invalid.saved, null);
+  }
+});
+
 test('knowledge and retained query scope share the context budget without importing full answer details', async () => {
   const history = Array.from({ length: 6 }, (_, index) => ({
     text: `上一轮${index}`,
@@ -147,11 +394,11 @@ test('knowledge and retained query scope share the context budget without import
       details: [{ title: '价格历史', text: `范围${index}：${'经核实条件'.repeat(600)}` },
         { title: '完整回答', text: 'not-for-model'.repeat(250) }] },
   }));
-  const state = harness([(input: { history: typeof history; knowledge: unknown[] }) => {
+  const state = harness([(input: { knowledge: Array<{ title: string; text: string }> },
+    messages: Parameters<StreamingCall>[0]['messages']) => {
     assert.ok(input.knowledge.length);
-    assert.ok(input.history.length > 0 && input.history.length < history.length);
-    assert.equal(input.history.at(-1)!.text, history.at(-1)!.text);
-    assert.equal(input.history.at(-1)!.reply.details[0]!.title, '价格历史');
+    assert.equal(messages.at(-4)!.content, history.at(-1)!.text);
+    assert.ok(input.knowledge.some(fact => fact.title === '价格历史' && fact.text.startsWith('范围5')));
     assert.ok(Buffer.byteLength(JSON.stringify(input)) <= ASSISTANT_LIMITS.contextMaxBytes);
     assert.doesNotMatch(JSON.stringify(input), /not-for-model/u);
     return { answer: { text: '已按最近查询的范围说明。', evidenceIds: [] } };
@@ -160,7 +407,7 @@ test('knowledge and retained query scope share the context budget without import
   assert.equal(state.calls, 1);
 });
 
-test('failed data lookup and an invalid model answer still fail rather than inventing a successful result', async () => {
+test('failed data lookup reports its actual failure without asking the model to invent a result', async () => {
   const state = harness([
     { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
       requests: [{ tool: 'statistics', scope: 'catalog', groupBy: 'none' }] },
@@ -168,9 +415,10 @@ test('failed data lookup and an invalid model answer still fail rather than inve
   ], '本站有多少报价', emptyShoppingNeeds(), {
     getCatalog: async () => { throw new Error('unavailable'); },
   });
-  await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
-  assert.equal(state.saved, null);
-  assert.equal(state.calls, 2);
+  await state.run();
+  assert.match(state.saved!.text, /暂时不可用/u);
+  assert.doesNotMatch(state.saved!.text, /missing|条报价/u);
+  assert.equal(state.calls, 1);
 });
 
 test('invalid recommendation selection falls back to admitted quotes without keeping model content', async () => {
@@ -207,6 +455,25 @@ test('ordinary recommendations preserve a natural answer grounded in the selecte
   assert.deepEqual(state.logs, []);
 });
 
+test('quote evidence carries decision facts while cards own the common verification reminder', async () => {
+  const fixture = shoppingFixture();
+  const state = harness([
+    { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
+    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string; text: string }> }> }) => {
+      const candidate = input.candidates[0]!;
+      const text = candidate.evidence.map(fact => fact.text).join('\n');
+      assert.match(text, /参考价.*30\.00 CNY/u);
+      assert.match(text, /结算数量.*1.*件/u);
+      assert.match(text, /2026-10-31.*采集时库存/u);
+      assert.doesNotMatch(text, /请向商家确认|实际价格以商家为准/u);
+      return { selections: [{ productId: candidate.productId, evidenceIds: [candidate.evidence[0]!.id] }],
+        answer: { text: '可以先看这条，具体条件见报价。', evidenceIds: [] } };
+    },
+  ], '请推荐', fixture.needs, fixture.catalog);
+  await state.run();
+  assert.match(state.saved!.cards[0]!.caveats.join(''), /报价|价格/u);
+  assert.match(state.saved!.cards[0]!.caveats.join(''), /商家/u);
+});
 test('a completed selection without its natural answer is an explicit fallback rather than a successful template', async () => {
   const fixture = shoppingFixture();
   const state = harness([
@@ -282,7 +549,7 @@ for (const spec of ['merchant\u000bterms', '<img src=x onerror=alert(1)>']) {
         const candidate = input.candidates[0]!;
         const fact = candidate.evidence.find(item => item.text.startsWith('商品规格与购买条件：'))!;
         return { selections: [{ productId: candidate.productId, evidenceIds: [candidate.evidence[0]!.id] }],
-          answer: { text: spec.includes('<') ? `{{${fact.id}}}` : '请核对条件。', evidenceIds: [fact.id] } };
+          answer: spec.includes('<') ? { factIds: [fact.id] } : { text: '请核对条件。', evidenceIds: [fact.id] } };
       },
     ], '请推荐', fixture.needs, fixture.catalog);
     await state.run();
@@ -389,8 +656,8 @@ test('concise natural answers apply with or without background and need no polis
     assert.match(prompt, /简洁、自然/u);
     assert.match(prompt, /不复述.*背景/u);
     assert.match(prompt, /不.*编造.*经历/u);
-    assert.match(prompt, /默认用summary回答/u);
-    assert.match(prompt, /不加缺测说明、采集口径或免责声明/u);
+    assert.match(prompt, /facts.text默认只提供.*简短内容/u);
+    assert.match(prompt, /不再附加解释/u);
     assert.doesNotMatch(prompt, /六十至一百字|仅当background非空时采用/u);
   }
 });
@@ -402,7 +669,7 @@ test('price history renders the short fact while retaining methodology only in d
         evidence: [{ field: 'product', quote: 'gpt plus' }] }] },
     (input: { facts: Array<{ id: string; title: string }> }) => {
       const fact = input.facts.find(fact => fact.title === '价格历史')!;
-      return { answer: { text: `{{${fact.id}}}`, evidenceIds: [fact.id] } };
+      return { answer: { factIds: [fact.id] } };
     },
   ], 'gpt plus 价格走势', emptyShoppingNeeds(), {
     getProducts: async () => ({ items: [{ id: '42', name: 'ChatGPT Plus', identityNames: ['GPT Plus'],
@@ -421,22 +688,19 @@ test('price history renders the short fact while retaining methodology only in d
   assert.ok(state.saved?.details?.some(detail => detail.text.includes('缺测日期不补值')));
 });
 
-test('no-history instructions identify the required notice so natural prose does not duplicate it', async () => {
+test('an empty history selects its prepared notice without generating a duplicate explanation', async () => {
   const state = harness([
     { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
       requests: [{ tool: 'history', scope: 'catalog', filters: { product: 'Claude Pro' },
         evidence: [{ field: 'product', quote: 'Claude Pro' }] }] },
-    (input: { facts: Array<{ id: string; critical?: boolean }> }) => {
-      const notice = input.facts.find(fact => fact.critical)!;
-      return { answer: { text: `{{${notice.id}}}`, evidenceIds: [notice.id] } };
-    },
+    (input: { facts: Array<{ id: string; critical?: boolean }> }) => ({
+      answer: { factIds: [input.facts.find(fact => fact.critical)!.id] },
+    }),
   ], 'Claude Pro最近的价格走势', emptyShoppingNeeds(), {
     getProducts: async () => ({ items: [{ id: '42', name: 'Claude Pro', platform: 'anthropic', kind: '订阅' }] }),
     getPriceHistory: async () => ({ currency: 'CNY', days: 30, startDate: '2026-10-02', endDate: '2026-10-31', points: [] }),
   });
   await state.run();
-  assert.match(state.prompts[1]!, /本轮必须展示的通知：\{\{d\d+\}\}/u);
-  assert.match(state.prompts[1]!, /不另写同义句/u);
   assert.equal(state.saved!.text, 'Claude Pro近30天暂无历史价格记录。');
   assert.equal(state.calls, 2);
 });
@@ -449,8 +713,8 @@ test('history follow-ups can resolve the conversation product without mutating p
     ['查询范围从哪天到哪天？', '历史查询窗口', '查询范围是2026-10-02至2026-10-31。'],
   ]) {
     const state = harness([
-      (input: { history: unknown; needs: unknown }) => {
-        assert.ok(JSON.stringify(input.history).includes('ChatGPT Plus'));
+      (input: { needs: unknown }, messages: Parameters<StreamingCall>[0]['messages']) => {
+        assert.ok(JSON.stringify(messages.slice(1, -2)).includes('ChatGPT Plus'));
         assert.deepEqual(input.needs, emptyShoppingNeeds());
         return { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
           requests: [{ tool: 'history', scope: 'catalog', filters: { product: 'ChatGPT Plus' },
@@ -458,8 +722,7 @@ test('history follow-ups can resolve the conversation product without mutating p
       },
       (input: { facts: Array<{ id: string; title: string }> }) => {
         const selected = input.facts.filter(fact => [title, '价格历史'].includes(fact.title));
-        return { answer: { text: selected.map(fact => `{{${fact.id}}}`).join('\n\n'),
-          evidenceIds: selected.map(fact => fact.id) } };
+        return { answer: { factIds: selected.map(fact => fact.id) } };
       },
     ], question!, emptyShoppingNeeds(), {
       getProducts: async () => ({ items: [{ id: '42', name: 'ChatGPT Plus', platform: 'openai', kind: '会员' }] }),
@@ -480,7 +743,7 @@ test('group brevity leaves requested detail and mandatory critical notices intac
   assert.ok(detail.length > 40);
   for (const background of [[], [{ speaker: 'member', text: '群里正在讨论购买前的注意事项' }]]) {
     const state = harness([
-      { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
+      { intent: 'answer', patch: {}, evidence: [], question: null, options: [], detail: true,
         requests: [{ tool: 'statistics', scope: 'catalog' }] },
       { answer: { text: detail, evidenceIds: [] } },
     ], '详细说说购买注意事项，顺便查目录数量', emptyShoppingNeeds(), {
@@ -518,12 +781,15 @@ test('context budget includes background and current user text while evicting ol
     text: `${index}${'旧'.repeat(1500)}`,
     reply: { kind: 'explanation' as const, text: '收到', needs: emptyShoppingNeeds(), cards: [], options: [] },
   }));
-  const state = harness([(input: { userText: string; background: unknown; needs: unknown; history: typeof history }) => {
+  const state = harness([(input: { userText: string; background: unknown; needs: unknown },
+    messages: Parameters<StreamingCall>[0]['messages']) => {
     assert.equal(input.userText, text);
     assert.deepEqual(input.background, background);
-    assert.ok(input.history.length < history.length);
-    assert.equal(input.history.at(-1)?.text, history.at(-1)?.text);
-    assert.ok(Buffer.byteLength(JSON.stringify(input)) <= ASSISTANT_LIMITS.contextMaxBytes);
+    const prior = messages.slice(1, -2);
+    assert.ok(prior.length / 2 < history.length);
+    assert.equal(prior.at(-2)?.content, history.at(-1)?.text);
+    assert.ok(Buffer.byteLength(JSON.stringify(input)) + prior.reduce((size, message) =>
+      size + Buffer.byteLength(String(message.content)), 0) <= ASSISTANT_LIMITS.contextMaxBytes);
     return { intent: 'answer', patch: {}, evidence: [], question: null, options: [] };
   }, { answer: { text: '收到，慢慢聊。', evidenceIds: [] } }], text, emptyShoppingNeeds(), {}, history, background);
   await state.run();
@@ -591,7 +857,7 @@ test('consultation observes data then requests a different tool before committin
     (input: { facts: Array<{ id: string; title: string }> }) => {
       const product = input.facts.find(fact => fact.title === '公开商品')!;
       assert.ok(product);
-      return { answer: { text: `可以先了解：{{${product.id}}}`, evidenceIds: [product.id] } };
+      return { answer: { factIds: [product.id] } };
     },
   ], '站内有多少商品？有哪些套餐？', emptyShoppingNeeds(), {
     getCatalog: async () => {
@@ -789,7 +1055,7 @@ test('combined recommendation can inspect additional data while retaining the ad
       const candidate = input.candidates[0]!;
       const total = input.facts.find(fact => fact.title === '目录总计')!;
       return { selections: [{ productId: candidate.productId, evidenceIds: [candidate.evidence[0]!.id] }],
-        answer: { text: `{{${total.id}}}`, evidenceIds: [total.id] } };
+        answer: { factIds: [total.id] } };
     },
   ], '推荐报价，并看看本站有多少商品', fixture.needs, {
     ...fixture.catalog,
@@ -1054,7 +1320,7 @@ test('a large evidence pool shrinks without truncating the preferred complementa
 test('mixed recommendation trims complete candidates again when follow-up observations grow', async () => {
   const fixture = shoppingFixture();
   const offers = Array.from({ length: 4 }, (_, index) => ({
-    ...fixture.offer, productId: String(index + 1), price: String(index + 30), spec: 'x'.repeat(4500),
+    ...fixture.offer, productId: String(index + 1), price: String(index + 30), spec: 'x'.repeat(5100),
   }));
   let initialCount = 0;
   let originalCandidates: unknown[] = [];
@@ -1063,7 +1329,7 @@ test('mixed recommendation trims complete candidates again when follow-up observ
   let untrimmedSize = 0;
   let completeSpecs = false;
   const state = harness([
-    { intent: 'recommend', patch: {}, evidence: [], question: null, options: [], requests: [{ tool: 'knowledge' }] },
+    { intent: 'recommend', patch: {}, evidence: [], question: null, options: [], detail: true, requests: [{ tool: 'knowledge' }] },
     (input: { candidates: unknown[] }) => {
       initialCount = input.candidates.length;
       originalCandidates = input.candidates;
@@ -1090,7 +1356,7 @@ test('mixed recommendation trims complete candidates again when follow-up observ
   });
   await state.run();
   assert.ok(finalCount < initialCount, `${initialCount} -> ${finalCount}, ${finalSize} bytes`);
-  assert.ok(untrimmedSize > ASSISTANT_LIMITS.evidenceMaxBytes);
+  assert.ok(untrimmedSize > ASSISTANT_LIMITS.evidenceMaxBytes, `${initialCount} -> ${finalCount}; ${untrimmedSize} / ${finalSize} bytes`);
   assert.ok(finalSize <= ASSISTANT_LIMITS.evidenceMaxBytes);
   assert.ok(completeSpecs);
   assert.equal(state.calls, 3);
@@ -1116,6 +1382,36 @@ test('recommendations preserve the queried price snapshot without reloading chan
   assert.deepEqual(state.saved?.cards.map(card => card.productId), ['1', '2', '3']);
   assert.deepEqual(state.saved?.cards.map(card => card.price), ['30.00', '31.00', '32.00']);
   assert.equal(state.calls, 2);
+});
+
+test('follow-up recommendations receive the previous cards separately from the fresh quote snapshot', async () => {
+  const fixture = shoppingFixture();
+  const answer = (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({
+    selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+    answer: { text: '可以先看这条报价。', evidenceIds: [] },
+  });
+  const initial = harness([
+    { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] }, answer,
+  ], '请推荐', fixture.needs, fixture.catalog);
+  await initial.run();
+  const original = JSON.stringify(initial.saved);
+  let compared = false;
+  const next = harness([
+    { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
+    (input: Parameters<typeof answer>[0] & { lastReply: Pick<AssistantReply, 'kind' | 'cards'> }) => {
+      assert.equal(input.lastReply.kind, 'recommendation');
+      assert.equal(input.lastReply.cards[0]!.price, '30.00');
+      assert.match(JSON.stringify(input.candidates), /35\.00/);
+      compared = true;
+      return answer(input);
+    },
+  ], '再查一下', fixture.needs, {
+    ...fixture.catalog, getReferenceOffers: async () => [{ ...fixture.offer, price: '35.00' }],
+  }, [{ text: '请推荐', reply: initial.saved! }]);
+  await next.run();
+  assert.equal(compared, true);
+  assert.equal(next.saved!.cards[0]!.price, '35.00');
+  assert.equal(JSON.stringify(initial.saved), original);
 });
 
 test('candidate lookup stops on cancellation before requesting an explanation', async () => {
@@ -1211,9 +1507,9 @@ test('follow-up product selection preserves budget and purpose while browsing th
   const needs = { ...fixture.needs, budget: { amount: '80', currency: 'CNY', basis: 'purchase' as const } };
   const product = { id: '42', name: 'ChatGPT Plus', platform: 'openai', kind: '订阅' };
   const state = harness([
-    (input: { needs: ShoppingNeeds; history: unknown[] }) => {
+    (input: { needs: ShoppingNeeds }, messages: Parameters<StreamingCall>[0]['messages']) => {
       assert.equal(input.needs.purpose, '写代码');
-      assert.equal(input.history.length, 1);
+      assert.equal(messages.length, 5);
       return { intent: 'recommend', patch: { platform: 'openai', product: 'ChatGPT Plus' },
         evidence: [{ field: 'platform', quote: 'gpt plus' }, { field: 'product', quote: 'gpt plus' }], question: null, options: [] };
     },
@@ -1529,7 +1825,7 @@ test('warranty explanations use the final forms and never refer to retired suppo
     const state = harness([{ intent: 'explain', patch: {}, evidence: [], question: null, options: [] },
       (input: { facts: Array<{ id: string; title: string }> }) => {
         const ids = input.facts.filter(fact => /保障/u.test(fact.title)).map(fact => fact.id);
-        return { answer: { text: ids.map(id => `{{${id}}}`).join('\n'), evidenceIds: ids } };
+        return { answer: { factIds: ids } };
       }], text);
     await state.run();
     assert.equal(state.saved?.kind, 'explanation');
@@ -1550,8 +1846,7 @@ test('consultation explains membership categories without changing shopping need
       assert.equal(input.userText, '成品号和短期有什么区别？');
       const facts = input.facts.filter(fact => ['成品号', '短期'].includes(fact.title));
       assert.equal(facts.length, 2);
-      return { answer: { text: `可以先了解分类。\n${facts.map(fact => `{{${fact.id}}}`).join('\n')}`,
-        evidenceIds: facts.map(fact => fact.id) } };
+      return { answer: { factIds: facts.map(fact => fact.id) } };
     },
   ], '成品号和短期有什么区别？', needs, {
     getProducts: async () => { throw new Error('knowledge must not search quotes'); },
@@ -1575,7 +1870,7 @@ test('statistics use catalog totals without inheriting the previous shopping bud
     (input: { facts: Array<{ id: string; text: string }> }) => {
       const facts = input.facts.filter(fact => fact.text.includes('987'));
       assert.ok(facts.length);
-      return { answer: { text: facts.map(fact => `{{${fact.id}}}`).join('\n'), evidenceIds: facts.map(fact => fact.id) } };
+      return { answer: { factIds: facts.map(fact => fact.id) } };
     },
   ], '本站总共有多少报价？', needs, {
     getCatalog: async input => {
@@ -1610,7 +1905,7 @@ test('a page filter is context for consultation, not a permanent purchase constr
     { intent: 'answer', patch: {}, evidence: [], question: null, options: [] },
     (input: { facts: Array<{ id: string; title: string }> }) => {
       const fact = input.facts.find(fact => fact.title === '成品号')!;
-      return { answer: { text: `{{${fact.id}}}`, evidenceIds: [fact.id] } };
+      return { answer: { factIds: [fact.id] } };
     },
   ], '当前页面筛选：ChatGPT / Codex\n成品号是什么？');
   await state.run();
@@ -1623,7 +1918,7 @@ test('an unresolved purchase product cannot block an unrelated knowledge questio
     { intent: 'answer', patch: {}, evidence: [], question: null, options: [] },
     (input: { facts: Array<{ id: string; title: string }> }) => {
       const fact = input.facts.find(fact => fact.title === '成品号')!;
-      return { answer: { text: `{{${fact.id}}}`, evidenceIds: [fact.id] } };
+      return { answer: { factIds: [fact.id] } };
     },
   ], '成品号是什么？', needs);
   await state.run();
@@ -1656,7 +1951,7 @@ test('an explicitly temporary budget removal changes only the data query', async
         evidence: [{ field: 'budget', quote: '本次取消预算' }] }] },
     (input: { facts: Array<{ id: string; title: string }> }) => {
       const fact = input.facts.find(fact => fact.title === '目录总计')!;
-      return { answer: { text: `{{${fact.id}}}`, evidenceIds: [fact.id] } };
+      return { answer: { factIds: [fact.id] } };
     },
   ], '本次取消预算，统计数量', needs, {
     getCatalog: async input => {
@@ -1677,8 +1972,9 @@ test('recommendations resume confirmed needs after an intervening explanation', 
       sources: [{ title: '选购指南', path: '/guide' }] } }];
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { history: typeof history; candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => {
-      assert.equal(input.history[0]?.text, history[0]!.text);
+    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> },
+      messages: Parameters<StreamingCall>[0]['messages']) => {
+      assert.equal(messages[1]?.content, history[0]!.text);
       return { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] }, selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }] };
     },
   ], '继续按刚才条件推荐', needs, fixture.catalog, history);
@@ -1694,7 +1990,7 @@ test('mixed knowledge and recommendation share the second model call and preserv
     (input: { facts: Array<{ id: string; title: string }>; candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => {
       const fact = input.facts.find(fact => fact.title === '代充')!;
       return { selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
-        answer: { text: `{{${fact.id}}}\n符合条件的报价见下方。`, evidenceIds: [fact.id] } };
+        answer: { factIds: [fact.id] } };
     },
   ], '解释一下代充，再帮我选', { ...emptyShoppingNeeds(), platform: 'anthropic' }, fixture.catalog);
   await state.run();
@@ -1863,9 +2159,9 @@ test('a platform selected after clarification resumes recommendations with the e
   assert.ok(first.saved?.options.includes('Claude'));
   const fixture = shoppingFixture();
   const next = harness([
-    (input: { history: Array<{ text: string; reply: AssistantReply }> }) => {
-      assert.equal(input.history[0]?.text, '读论文');
-      assert.equal(input.history[0]?.reply.kind, 'question');
+    (input: { lastReply: { kind: string } }, messages: Parameters<StreamingCall>[0]['messages']) => {
+      assert.equal(messages[1]?.content, '读论文');
+      assert.equal(input.lastReply.kind, 'question');
       return { intent: 'recommend', patch: { platform: 'anthropic', product: 'Claude Pro' },
         evidence: [{ field: 'platform', quote: 'Claude' }, { field: 'product', quote: 'Claude Pro' }], question: null, options: [] };
     },

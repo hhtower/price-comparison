@@ -83,6 +83,7 @@ export type Understanding = {
   question: string | null;
   options: string[];
   requests?: AssistantDataRequest[];
+  detail?: boolean;
 };
 export type AssistantReply = {
   kind: typeof ASSISTANT_REPLY_KINDS[number];
@@ -91,7 +92,7 @@ export type AssistantReply = {
   needs: ShoppingNeeds;
   needsInvalidated?: boolean;
   messages?: string[];
-  details?: Array<{ title: string; text: string }>;
+  details?: Array<{ title: string; text: string; summary?: string; path?: string; critical?: boolean; group?: string }>;
   sources?: Array<{ title: string; path: string }>;
   cards: Array<{
     standardProductId: string;
@@ -155,6 +156,12 @@ function clarificationText(value: unknown, max: number, multiline = false): stri
   const normalized = result.normalize('NFKC');
   if (/[a-z][a-z0-9+.-]*:\/\/|\/\/|\bwww\.|\b(?:https?|javascript|data|mailto|tel):|\[[^\]]*\]\s*[([]|<[^>]*\bhref\s*=|\b(?:[a-z0-9-]+\.)+[a-z]{2,63}\b/iu.test(normalized)) invalid('unsafe clarification');
   return result;
+}
+
+function sourcePath(value: unknown): string {
+  const path = text(value, 'source path', 120);
+  if (!/^(?:\/|\/guide|\/products\/[1-9][0-9]{0,18})$/u.test(path)) invalid('source path');
+  return path;
 }
 
 function integer(value: unknown, field: string, max = Number.MAX_SAFE_INTEGER): number {
@@ -347,16 +354,22 @@ export function validateAssistantReply(value: unknown): AssistantReply {
   const sources = Object.hasOwn(source, 'sources') ? list(source.sources,
     ASSISTANT_LIMITS.dataRequestsMax * ASSISTANT_LIMITS.standardProductsMax + 2, value => {
     const item = record(value, ['title', 'path']);
-    const path = text(item.path, 'source path', 120);
-    if (!/^(?:\/|\/guide|\/products\/[1-9][0-9]{0,18})$/u.test(path)) invalid('source path');
-    return { title: text(item.title, 'source title', 120), path };
+    return { title: text(item.title, 'source title', 120), path: sourcePath(item.path) };
   }) : undefined;
   const messages = Object.hasOwn(source, 'messages') ? list(source.messages, ASSISTANT_LIMITS.messagesMax,
     value => text(value, 'message', ASSISTANT_LIMITS.messageMaxChars, true), 1) : undefined;
   if (messages && messages.join('\n\n') !== source.text) invalid('messages/text');
   const details = Object.hasOwn(source, 'details') ? list(source.details, 64, value => {
-    const item = record(value, ['title', 'text']);
-    return { title: text(item.title, 'detail title', 120), text: text(item.text, 'detail text', 4000, true) };
+    const item = record(value, ['title', 'text', 'summary', 'path', 'critical', 'group'], true);
+    if (!Object.hasOwn(item, 'title') || !Object.hasOwn(item, 'text')) invalid('fields');
+    if (Object.hasOwn(item, 'critical') && typeof item.critical !== 'boolean') invalid('detail critical');
+    const group = Object.hasOwn(item, 'group') ? text(item.group, 'detail group', 64) : undefined;
+    if (group !== undefined && !/^[a-z][a-z0-9_-]{0,63}$/u.test(group)) invalid('detail group');
+    return { title: text(item.title, 'detail title', 120), text: text(item.text, 'detail text', 4000, true),
+      ...(Object.hasOwn(item, 'summary') ? { summary: text(item.summary, 'detail summary', 4000, true) } : {}),
+      ...(Object.hasOwn(item, 'path') ? { path: sourcePath(item.path) } : {}),
+      ...(Object.hasOwn(item, 'critical') ? { critical: item.critical as boolean } : {}),
+      ...(group !== undefined ? { group } : {}) };
   }) : undefined;
   if (details && new TextEncoder().encode(JSON.stringify(details)).length > ASSISTANT_LIMITS.evidenceMaxBytes) invalid('details size');
   return { kind, text: kind === 'question'

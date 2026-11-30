@@ -154,8 +154,9 @@ test('real database HTTP/SSE flow uses shared worker and fragmented mock model, 
     const request = JSON.parse(String(init?.body));
     assert.equal(request.stream, true);
     assert.equal(request.model, 'flow-mock');
-    assert.equal(request.messages.length, 2);
-    assert.equal(JSON.parse(request.messages[1].content).userText, '便宜一点');
+    assert.equal(request.messages.length, 3);
+    assert.equal(Object.hasOwn(JSON.parse(request.messages[1].content), 'userText'), false);
+    assert.deepEqual(request.messages.at(-1), { role: 'user', content: '便宜一点' });
     return new Response(new ReadableStream<Uint8Array>({
       async start(controller) {
         const enqueue = (text: string) => {

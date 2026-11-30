@@ -19,13 +19,14 @@ function fixture(fetcher: typeof fetch, env = environment, recommend = false, on
   let requests = 0;
   let finishes = 0;
   let saved: AssistantReply | null = null;
+  const history: Array<{ text: string; reply: AssistantReply }> = [];
   const thoughts: string[] = [];
   let progressClosed = 0;
   const logs: string[] = [];
   const repository = {
     readTurnContext: async () => ({
       snapshot: { id: '1', sessionId: '11111111-1111-4111-8111-111111111111', inputText: '帮我选商品', expectedRevision: 0 },
-      needs: { ...emptyShoppingNeeds(), ...recommend ? { platform: 'fictional', product: 'Fictional subscription' } : {} }, history: [],
+      needs: { ...emptyShoppingNeeds(), ...recommend ? { platform: 'fictional', product: 'Fictional subscription' } : {} }, history,
       deadlineAt: new Date(Date.now() + 10_000), background,
     }),
     reserveModelRequest: async () => { requests++; },
@@ -51,7 +52,7 @@ function fixture(fetcher: typeof fetch, env = environment, recommend = false, on
   } } as unknown as AssistantReasoning;
   const service = new AssistantService(repository, catalog, createStreamingCall(env, fetcher), 'mock', undefined, reasoning,
     new StructuredLogger(line => logs.push(line)));
-  return { run: (signal = new AbortController().signal) => service.runTurn(job, signal), thoughts, logs,
+  return { run: (signal = new AbortController().signal) => service.runTurn(job, signal), thoughts, logs, history, catalog,
     get progressClosed() { return progressClosed; }, get saved() { return saved; }, get committed() { return committed; }, get requests() { return requests; }, get finishes() { return finishes; } };
 }
 
@@ -68,15 +69,20 @@ test('agent follow-up streams aggregate each tool decision and persist only the 
   const state = fixture(async (_url, init) => {
     const request = JSON.parse(String(init?.body));
     assert.equal(request.stream, true);
-    assert.deepEqual(JSON.parse(request.messages.at(-1).content).background, background);
+    const input = JSON.parse(request.messages.at(-2).content);
+    assert.deepEqual(input.background, background);
+    assert.deepEqual(request.response_format, input.observations?.length ? { type: 'json_object' } : undefined);
     const response = [consultation, discover,
-      JSON.stringify({ answer: { text: '目前无法核实商品，请稍后再查。', evidenceIds: [] } })][count++]!;
+      JSON.stringify({ answer: { factIds: input.facts?.filter((fact: { critical?: boolean }) => fact.critical)
+        .map((fact: { id: string }) => fact.id) } })][count++]!;
     return stream([response.slice(0, 17), response.slice(17)]);
   });
   await state.run();
   assert.equal(state.requests, 3);
   assert.equal(state.finishes, 3);
   assert.equal(state.committed, 1);
+  assert.match(state.saved!.text, /目录数据暂时不可用/u);
+  assert.deepEqual(state.logs, []);
 });
 
 for (const [label, parts, reason] of [
@@ -124,7 +130,7 @@ test('fragmented JSON is aggregated by shared transport and committed once only 
     assert.equal(request.stream, true);
     assert.equal(request.response_format, undefined);
     assert.equal(request.max_tokens, 8192);
-    assert.deepEqual(request.messages.map((message: { role: string }) => message.role), ['system', 'user']);
+    assert.deepEqual(request.messages.map((message: { role: string }) => message.role), ['system', 'user', 'user']);
     assert.ok(request.messages[0].content.endsWith(ASSISTANT_STYLE_PROMPT),
       'Visible style must remain explicit after the domain and protocol instructions');
     const examples = [...request.messages[0].content.matchAll(/<output>\s*([\s\S]*?)<\/output>/gu)];
@@ -132,7 +138,10 @@ test('fragmented JSON is aggregated by shared transport and committed once only 
     for (const example of examples) {
       assert.deepEqual(Object.keys(JSON.parse(example[1]!)).sort(), ['evidence', 'intent', 'options', 'patch', 'question']);
     }
-    assert.equal(JSON.parse(request.messages[1].content).userText, '帮我选商品');
+    const context = JSON.parse(request.messages.at(-2).content);
+    assert.equal(Object.hasOwn(context, 'userText'), false);
+    assert.equal(Object.hasOwn(context, 'history'), false);
+    assert.deepEqual(request.messages.at(-1), { role: 'user', content: '帮我选商品' });
     return stream([output.slice(0, 8), output.slice(8, 30), output.slice(30)]);
   });
   await state.run();
@@ -159,7 +168,7 @@ test('ordinary conversation can finish directly from supplied knowledge without 
   const state = fixture(async (_url, init) => {
     const request = JSON.parse(String(init?.body));
     assert.equal(request.response_format, undefined);
-    const input = JSON.parse(request.messages.at(-1).content);
+    const input = JSON.parse(request.messages.at(-2).content);
     assert.ok(input.knowledge.some((fact: { title: string }) => fact.title === '短期'));
     return stream([text.slice(0, 9), text.slice(9)]);
   });
@@ -181,12 +190,13 @@ test('cancellation while closing reasoning prevents direct-answer persistence', 
   assert.equal(state.committed, 0);
 });
 
-test('plain final fact placeholders are resolved only against supplied facts', async () => {
+test('fragmented final factIds are resolved only against supplied facts', async () => {
   const state = fixture(async (_url, init) => {
-    const input = JSON.parse(JSON.parse(String(init?.body)).messages.at(-1).content);
+    const input = JSON.parse(JSON.parse(String(init?.body)).messages.at(-2).content);
     if (!input.facts) return stream([consultation]);
     const short = input.facts.find((fact: { title: string }) => fact.title === '短期');
-    return stream([`{{${short.id}}}`]);
+    const response = JSON.stringify({ answer: { factIds: [short.id] } });
+    return stream([response.slice(0, 14), response.slice(14, 25), response.slice(25)]);
   });
   await state.run();
   assert.equal(state.requests, 2);
@@ -312,7 +322,7 @@ for (const [label, response, validationReason] of [
 ] as const) {
   test(`reranking diagnostics identify ${label} and save only a complete factual fallback`, async () => {
     const state = fixture(async (_url, init) => {
-      const input = JSON.parse(JSON.parse(String(init?.body)).messages.at(-1).content);
+      const input = JSON.parse(JSON.parse(String(init?.body)).messages.at(-2).content);
       return input.candidates ? stream([response]) : stream([recommendation]);
     }, environment, true);
     await state.run();
@@ -339,7 +349,7 @@ for (const fenced of [false, true]) {
     const state = fixture(async (_url, init) => {
       const request = JSON.parse(String(init?.body));
       assert.equal(request.stream, true);
-      const input = JSON.parse(request.messages.at(-1).content);
+      const input = JSON.parse(request.messages.at(-2).content);
       assert.deepEqual(request.response_format, input.candidates ? { type: 'json_object' } : undefined);
       if (!input.candidates) return stream(fenced ? ['```json\n', recommendation, '\n```'] : [recommendation]);
       assert.equal(input.candidates.length, 5);
@@ -373,7 +383,7 @@ for (const [label, parts, reason] of [
     const state = fixture(async (_url, init) => {
       const request = JSON.parse(String(init?.body));
       assert.equal(request.stream, true);
-      return JSON.parse(request.messages.at(-1).content).candidates ? stream([...parts], reason) : stream([recommendation]);
+      return JSON.parse(request.messages.at(-2).content).candidates ? stream([...parts], reason) : stream([recommendation]);
     }, environment, true);
     if (['invalid JSON', 'invalid schema', 'invented candidate'].includes(label)) {
       await state.run();
@@ -398,7 +408,7 @@ for (const cancel of [false, true]) {
     const state = fixture(async (_url, init) => {
       const request = JSON.parse(String(init?.body));
       assert.equal(request.stream, true);
-      if (!JSON.parse(request.messages.at(-1).content).candidates) return stream([recommendation]);
+      if (!JSON.parse(request.messages.at(-2).content).candidates) return stream([recommendation]);
       return new Promise<Response>((_resolve, reject) => {
         init?.signal?.addEventListener('abort', () => { aborted = true; reject(init.signal?.reason); }, { once: true });
         started();
@@ -417,15 +427,204 @@ for (const cancel of [false, true]) {
 const consultation = JSON.stringify({ intent: 'answer', patch: {}, evidence: [], question: null, options: [],
   requests: [{ tool: 'knowledge' }] });
 
+test('streamed calls keep native history before context JSON and the final current user text', async () => {
+  const state = fixture(async (_url, init) => {
+    const request = JSON.parse(String(init?.body));
+    assert.equal(request.stream, true);
+    assert.deepEqual(request.messages.map((message: { role: string }) => message.role),
+      ['system', 'user', 'assistant', 'user', 'assistant', 'user', 'user']);
+    assert.deepEqual(request.messages.slice(1, -2), [
+      { role: 'user', content: 'Earlier question' }, { role: 'assistant', content: 'Earlier answer' },
+      { role: 'user', content: 'Follow-up question' }, { role: 'assistant', content: 'Follow-up answer' },
+    ]);
+    const input = JSON.parse(request.messages.at(-2).content);
+    assert.equal(Object.hasOwn(input, 'userText'), false);
+    assert.equal(Object.hasOwn(input, 'history'), false);
+    assert.deepEqual(request.messages.at(-1), { role: 'user', content: '帮我选商品' });
+    assert.doesNotMatch(JSON.stringify(request.messages), /private-history-artifact/u);
+    return stream(input.facts ? ['A complete ', 'natural explanation.'] : [consultation]);
+  });
+  for (const [text, answer] of [['Earlier question', 'Earlier answer'], ['Follow-up question', 'Follow-up answer']]) {
+    state.history.push({ text: text!, reply: { kind: 'explanation', text: answer!, options: [],
+      needs: emptyShoppingNeeds(), cards: [], details: [{ title: 'Artifact', text: 'private-history-artifact' }] } });
+  }
+  await state.run();
+  assert.equal(state.requests, 2);
+  assert.equal(state.finishes, 2);
+  assert.equal(state.committed, 1);
+  assert.equal(state.saved!.text, 'A complete natural explanation.');
+});
+
+for (const detail of [false, true]) {
+  test(`streamed consultation exposes ${detail ? 'full requested detail' : 'only short facts'} and retains the complete artifact`, async () => {
+    const summary = '下单前请核对是否适用、实付总价、使用期限，以及出问题后的处理方式。';
+    const state = fixture(async (_url, init) => {
+      const request = JSON.parse(String(init?.body));
+      assert.equal(request.stream, true);
+      const input = JSON.parse(request.messages.at(-2).content);
+      const facts = input.facts ?? input.knowledge;
+      for (const fact of facts) assert.deepEqual(Object.keys(fact).sort(), ['id', 'text', 'title']);
+      const fact = facts.find((item: { title: string }) => item.title === '下单核对');
+      if (!input.facts || !detail) assert.equal(fact.text, summary);
+      else assert.match(fact.text, /兑换截止时间不等于使用期限/u);
+      const response = input.facts ? JSON.stringify({ answer: { factIds: [fact.id] } })
+        : JSON.stringify({ ...JSON.parse(consultation), detail });
+      return stream([response.slice(0, 16), response.slice(16, 27), response.slice(27)]);
+    });
+    await state.run();
+    assert.equal(state.requests, 2);
+    assert.equal(state.finishes, 2);
+    assert.equal(state.committed, 1);
+    assert.equal(state.saved!.text, summary);
+    assert.equal(state.saved!.details?.[0]?.summary, summary);
+    assert.equal(state.saved!.details?.[0]?.path, '/guide');
+    assert.match(state.saved!.details![0]!.text, /兑换截止时间不等于使用期限/u);
+  });
+}
+
+for (const cancel of [false, true]) {
+  test(`one initial critical request ${cancel ? 'still respects cancellation before persistence' : 'streams its plan once and saves the notice without another model call'}`, async () => {
+    const controller = new AbortController();
+    const state = fixture(async (_url, init) => {
+      const request = JSON.parse(String(init?.body));
+      assert.equal(request.stream, true);
+      assert.equal(state.requests, 1, 'a critical notice must not trigger an answer model call');
+      const response = JSON.stringify({ ...JSON.parse(consultation), requests: [{ tool: 'history', scope: 'current' }] });
+      return stream([response.slice(0, 21), response.slice(21)]);
+    }, environment, false, cancel ? () => controller.abort(new Error('cancelled during notice close')) : undefined);
+    if (cancel) {
+      await assert.rejects(state.run(controller.signal), /cancelled during notice close/u);
+      assert.equal(state.committed, 0);
+      assert.equal(state.saved, null);
+    } else {
+      await state.run();
+      assert.equal(state.committed, 1);
+      assert.match(state.saved!.text, /请指定可唯一确定的公开商品后查询历史/u);
+      assert.doesNotMatch(state.saved!.text, /查询时间/u);
+      assert.match(state.saved!.details![0]!.text, /查询时间/u);
+      assert.equal(state.saved!.details![0]!.summary, state.saved!.text);
+    }
+    assert.equal(state.requests, 1);
+    assert.equal(state.finishes, 1);
+    assert.equal(state.progressClosed, 1);
+  });
+}
+
+for (const detail of [false, true]) {
+  test(`${detail ? 'explicit detail' : 'multiple initial requests'} prevents critical-notice short circuiting`, async () => {
+    const explanation = 'Specify a product before asking for its history.';
+    const state = fixture(async (_url, init) => {
+      const request = JSON.parse(String(init?.body));
+      assert.equal(request.stream, true);
+      const input = JSON.parse(request.messages.at(-2).content);
+      if (!input.facts) return stream([JSON.stringify({ ...JSON.parse(consultation), detail,
+        requests: [...detail ? [] : [{ tool: 'knowledge' }], { tool: 'history', scope: 'current' }] })]);
+      assert.deepEqual(request.response_format, detail ? undefined : { type: 'json_object' });
+      const notice = input.facts.find((fact: { critical?: boolean }) => fact.critical);
+      const response = detail ? explanation : JSON.stringify({ answer: { factIds: [notice.id] } });
+      return stream([response.slice(0, 18), response.slice(18)]);
+    });
+    await state.run();
+    assert.equal(state.requests, 2);
+    assert.equal(state.finishes, 2);
+    assert.equal(state.committed, 1);
+    assert.match(state.saved!.text, /请指定可唯一确定的公开商品后查询历史/u);
+    if (detail) assert.ok(state.saved!.text.includes(explanation));
+    assert.deepEqual(state.logs, []);
+  });
+}
+
+test('empty history still selects requested date and day facts in a second JSON stream', async () => {
+  let scopeSummary = '';
+  const state = fixture(async (_url, init) => {
+    const request = JSON.parse(String(init?.body));
+    assert.equal(request.stream, true);
+    const input = JSON.parse(request.messages.at(-2).content);
+    if (!input.facts) return stream([JSON.stringify({ ...JSON.parse(consultation), requests: [
+      { tool: 'history', scope: 'catalog', filters: { product: '商品' }, evidence: [{ field: 'product', quote: '商品' }] },
+    ] })]);
+    assert.deepEqual(request.response_format, { type: 'json_object' });
+    assert.equal(input.observations.length, 1);
+    const scope = input.facts.find((fact: { title: string }) => fact.title === '历史筛选范围');
+    assert.ok(scope);
+    assert.match(scope.text, /^商品近30天；CNY；全部类别；查询于\d{4}-\d{2}-\d{2}T[\d:.]+Z。$/u);
+    scopeSummary = scope.text;
+    const selected = ['历史查询窗口', '历史记录天数', '价格历史']
+      .map(title => input.facts.find((fact: { title: string }) => fact.title === title));
+    assert.deepEqual(selected.map(fact => fact.critical === true), [false, false, true]);
+    const response = JSON.stringify({ answer: { factIds: selected.map(fact => fact.id) } });
+    return stream([response.slice(0, 19), response.slice(19, 30), response.slice(30)]);
+  });
+  state.catalog.getProducts = async () => ({ items: [{ id: '1', name: '商品', platform: 'openai', kind: 'subscription' }] });
+  state.catalog.getPriceHistory = async () => ({ currency: 'CNY', days: 30,
+    startDate: '2026-11-01', endDate: '2026-11-30', points: [] });
+  await state.run();
+  assert.equal(state.requests, 2);
+  assert.equal(state.finishes, 2);
+  assert.equal(state.committed, 1);
+  assert.match(state.saved!.text, /2026-11-01至2026-11-30/u);
+  assert.match(state.saved!.text, /有0天的价格记录/u);
+  assert.match(state.saved!.text, /暂无历史价格记录/u);
+  assert.equal(state.saved!.details?.length, 4);
+  const scope = state.saved!.details!.find(detail => detail.title === '历史筛选范围');
+  assert.ok(scope);
+  assert.equal(scope.summary, scopeSummary);
+  assert.equal(scope.path, '/products/1');
+  assert.match(scope.text, /查询时间 .*；范围：全目录（本次筛选）。商品 商品；币种 CNY（默认币种）；类别 全部类别；2026-11-01 至 2026-11-30/u);
+  assert.deepEqual(state.logs, []);
+});
+
+for (const format of ['factIds', 'plain text', 'JSON string', 'prose object', 'explicit detail'] as const) {
+  test(`statistics ${format} ${['factIds', 'explicit detail'].includes(format) ? 'saves a validated answer' : 'is rejected and saves only a factual fallback'}`, async () => {
+    const detail = format === 'explicit detail';
+    const prose = 'private-statistics-prose';
+    const state = fixture(async (_url, init) => {
+      const request = JSON.parse(String(init?.body));
+      assert.equal(request.stream, true);
+      const input = JSON.parse(request.messages.at(-2).content);
+      if (!input.facts) return stream([JSON.stringify({ ...JSON.parse(consultation), detail,
+        requests: [{ tool: 'statistics', scope: 'catalog' }] })]);
+      assert.deepEqual(request.response_format, detail ? undefined : { type: 'json_object' });
+      const fact = input.facts.find((item: { title: string }) => item.title === '目录总计');
+      const response = format === 'factIds' ? JSON.stringify({ answer: { factIds: [fact.id] } })
+        : format === 'JSON string' ? JSON.stringify(prose)
+          : format === 'prose object' ? JSON.stringify({ answer: { text: prose, evidenceIds: [fact.id] } }) : prose;
+      return stream([response.slice(0, 15), response.slice(15, 25), response.slice(25)]);
+    });
+    state.catalog.getCatalog = async () => ({ total: 7, offerTotal: 11, items: [], platformFacets: [] });
+    state.catalog.getCoverage = async () => ({ shopCount: 2, productCount: 11 });
+    await state.run();
+    assert.equal(state.requests, 2);
+    assert.equal(state.finishes, 2);
+    assert.equal(state.committed, 1);
+    if (format === 'factIds') {
+      assert.equal(state.saved!.text, '公开目录：标准商品 7 个，报价 11 条（CNY）。');
+      assert.deepEqual(state.logs, []);
+    } else if (detail) {
+      assert.equal(state.saved!.text, prose);
+      assert.deepEqual(state.logs, []);
+    } else {
+      assert.match(state.saved!.text, /回答整理未完成/u);
+      assert.match(state.saved!.text, /标准商品 7 个，报价 11 条/u);
+      assert.doesNotMatch(JSON.stringify(state.saved), /private-statistics-prose/u);
+      assert.equal(state.logs.length, 1);
+      assert.equal(JSON.parse(state.logs[0]!).recovered, true);
+      assert.equal(JSON.parse(state.logs[0]!).validationReason,
+        format === 'plain text' ? 'invalid_json' : 'consultation_schema');
+      assert.doesNotMatch(state.logs.join(''), /private-statistics-prose/u);
+    }
+  });
+}
+
 test('consultation uses two fragmented shared streams and commits sourced facts once', async () => {
   const state = fixture(async (_url, init) => {
     const request = JSON.parse(String(init?.body));
     assert.equal(request.stream, true);
-    const input = JSON.parse(request.messages.at(-1).content);
+    const input = JSON.parse(request.messages.at(-2).content);
     assert.deepEqual(input.background, background);
     if (!input.facts) return stream([consultation.slice(0, 17), consultation.slice(17)]);
     const fact = input.facts.find((item: { title: string }) => item.title === '短期');
-    const result = JSON.stringify({ answer: { text: `{{${fact.id}}}`, evidenceIds: [fact.id] } });
+    const result = JSON.stringify({ answer: { factIds: [fact.id] } });
     return stream([result.slice(0, 15), result.slice(15, 33), result.slice(33)]);
   });
   await state.run();
@@ -440,16 +639,24 @@ test('consultation uses two fragmented shared streams and commits sourced facts 
 for (const [label, response, reason] of [
   ['truncated', '{"answer":', 'length'],
   ['invalid JSON', '{"answer":', 'stop'],
-  ['unknown source', '{"answer":{"text":"{{d999}}","evidenceIds":["d999"]}}', 'stop'],
+  ['unknown source', '{"answer":{"factIds":["d999"]}}', 'stop'],
+  ['truncated factIds', '{"answer":{"factIds":["d1', 'length'],
+  ['complete factIds with truncated stream', '{"answer":{"factIds":["d1"]}}', 'length'],
+  ['mixed factIds and text', '{"answer":{"factIds":["d1"],"text":"private-model-text"}}', 'stop'],
+  ['mixed factIds and prose evidence', '{"answer":{"factIds":["d1"],"text":"private-model-text","evidenceIds":["d1"]}}', 'stop'],
+  ['legacy inline placeholder', '{"answer":{"text":"{{d1}}","evidenceIds":["d1"]}}', 'stop'],
 ] as const) {
   test(`consultation ${label} never saves a partial explanation`, async () => {
     const state = fixture(async (_url, init) => {
-      const input = JSON.parse(JSON.parse(String(init?.body)).messages.at(-1).content);
-      return input.facts ? stream([response], reason) : stream([consultation]);
+      const input = JSON.parse(JSON.parse(String(init?.body)).messages.at(-2).content);
+      return input.facts ? stream([response.slice(0, 16), response.slice(16)], reason) : stream([consultation]);
     });
     await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
     assert.equal(state.requests, 2);
+    assert.equal(state.finishes, 2);
     assert.equal(state.committed, 0);
+    assert.equal(state.saved, null);
+    assert.doesNotMatch(state.logs.join(''), /private-model-text/u);
   });
 }
 
@@ -457,7 +664,9 @@ for (const encoded of [false, true]) {
   test(`completed ordinary consultation accepts ${encoded ? 'a JSON string' : 'plain text'} without forcing a reply object`, async () => {
     const text = '成品号已包含订阅保障；短期包括不足25天的商品，报价一直要结合条件看。';
     const state = fixture(async (_url, init) => {
-      const input = JSON.parse(JSON.parse(String(init?.body)).messages.at(-1).content);
+      const request = JSON.parse(String(init?.body));
+      assert.equal(request.response_format, undefined);
+      const input = JSON.parse(request.messages.at(-2).content);
       const response = input.facts ? encoded ? JSON.stringify(text) : text : consultation;
       return stream([response.slice(0, 13), response.slice(13)]);
     });
@@ -473,7 +682,7 @@ for (const encoded of [false, true]) {
 for (const text of ['甲\n\n乙\n\n丙\n\n丁', '字'.repeat(201)]) {
   test(`complete consultation is reformatted atomically (${text.length} chars)`, async () => {
     const state = fixture(async (_url, init) => {
-      const input = JSON.parse(JSON.parse(String(init?.body)).messages.at(-1).content);
+      const input = JSON.parse(JSON.parse(String(init?.body)).messages.at(-2).content);
       const response = input.facts ? JSON.stringify({ answer: { text, evidenceIds: [] } }) : consultation;
       return stream([response.slice(0, 19), response.slice(19)]);
     });
@@ -494,7 +703,7 @@ for (const cancel of [false, true]) {
     const state = fixture(async (_url, init) => {
       const request = JSON.parse(String(init?.body));
       assert.equal(request.stream, true);
-      if (!JSON.parse(request.messages.at(-1).content).facts) return stream([consultation]);
+      if (!JSON.parse(request.messages.at(-2).content).facts) return stream([consultation]);
       return new Promise<Response>((_resolve, reject) => {
         init?.signal?.addEventListener('abort', () => { aborted = true; reject(init.signal?.reason); }, { once: true });
         started();

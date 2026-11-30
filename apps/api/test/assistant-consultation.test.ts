@@ -8,6 +8,46 @@ const facts = [
   { id: 'd2', title: '分类说明', text: '短期包括保障或交付信息不明确的商品。', path: '/guide' },
 ];
 
+test('direct facts use prepared short answers while retaining complete artifacts and sources', () => {
+  const result = renderConsultation({ factIds: ['d1'] }, [
+    { id: 'd1', title: '历史记录天数', summary: '有3天的价格记录。', text: '完整统计口径与查询窗口。', path: '/products/42' },
+  ]);
+  assert.equal(result.text, '有3天的价格记录。');
+  assert.deepEqual(result.details, [{ title: '历史记录天数', summary: '有3天的价格记录。',
+    text: '完整统计口径与查询窗口。', path: '/products/42' }]);
+  assert.deepEqual(result.sources, [{ title: '历史记录天数', path: '/products/42' }]);
+});
+
+test('direct facts and generated prose cannot be mixed into a repeated answer', () => {
+  for (const answer of [
+    { factIds: ['d1'], text: '又说一遍。' },
+    { factIds: ['d1'], evidenceIds: ['d1'] },
+    { text: '{{d1}}又说一遍。', evidenceIds: ['d1'] },
+    { factIds: [] }, { factIds: ['d1', 'd1'] }, { factIds: ['missing'] }, { factIds: new Array(2) },
+  ]) assert.throws(() => renderConsultation(answer, facts), /MODEL_INVALID_RESPONSE/u);
+});
+
+test('a direct no-data answer displays the required notice only once', () => {
+  const notice = { id: 'd1', title: '价格历史', text: '查询窗口内暂无数据，不能推定未变价。',
+    summary: '暂时没有价格记录。', critical: true };
+  const result = renderConsultation({ factIds: ['d1'] }, [notice], ['d1']);
+  assert.equal(result.text, notice.summary);
+  assert.deepEqual(result.messages, [notice.summary]);
+});
+
+test('every answer form retains the selected query group without adding unrelated source links', () => {
+  const grouped = [
+    { id: 'd1', title: '商品', text: '商品A完整资料', summary: '商品A', path: '/products/1', group: 'q1' },
+    { id: 'd2', title: '查询范围', text: '仅限80元内成品号', summary: '成品号，80元内', path: '/', group: 'q1' },
+    { id: 'd3', title: '其它商品', text: '商品B完整资料', summary: '商品B', path: '/products/2', group: 'q2' },
+  ];
+  for (const answer of [{ factIds: ['d1'] }, { text: '可以看商品A。', evidenceIds: ['d1'] }]) {
+    const result = renderConsultation(answer, grouped);
+    assert.deepEqual(result.details?.map(detail => detail.title), ['商品', '查询范围']);
+    assert.deepEqual(result.sources, [{ title: '商品', path: '/products/1' }]);
+    assert.ok(result.details!.every(detail => detail.group === 'q1'));
+  }
+});
 test('consultation knowledge explains both top-up features and the limits of general eligibility', () => {
   const knowledge = consultationKnowledge(new Date());
   const topUp = knowledge.find(fact => fact.title === '代充');
@@ -18,25 +58,25 @@ test('consultation knowledge explains both top-up features and the limits of gen
 
 test('category comparisons quote concise definitions while preserving full eligibility details', () => {
   const facts = consultationKnowledge(new Date()).map((fact, index) => ({ ...fact, id: `d${index + 1}` }));
-  const result = renderConsultation({ text: '{{d1}}{{d2}}', evidenceIds: ['d1', 'd2'] }, facts);
-  assert.equal(result.text, '成品号：用商家提供的账号。代充：用你自己的账号。');
+  const result = renderConsultation({ factIds: ['d1', 'd2'] }, facts);
+  assert.equal(result.text, '成品号：用商家提供的账号。\n\n代充：用你自己的账号。');
   assert.ok(result.details?.some(detail => /半价资格.*通用不保证/u.test(detail.text)));
   const shortTerm = facts.find(fact => fact.title === '短期')!;
-  assert.match(renderConsultation({ text: `{{${shortTerm.id}}}`, evidenceIds: [shortTerm.id] }, facts).text, /25/u);
+  assert.match(renderConsultation({ factIds: [shortTerm.id] }, facts).text, /25/u);
 });
 
 test('fact placeholders preserve numbers while complete scope stays in expandable details', () => {
-  const result = renderConsultation({ text: '先了解分类：{{d2}}', evidenceIds: ['d2'] }, facts, ['d1']);
-  assert.equal(result.text, `先了解分类：${facts[1]!.text}`);
+  const result = renderConsultation({ factIds: ['d2'] }, facts, ['d1']);
+  assert.equal(result.text, facts[1]!.text);
   assert.deepEqual(result.messages, [result.text]);
   assert.ok(result.details?.some(detail => detail.text === facts[0]!.text));
   assert.deepEqual(result.sources?.map(source => source.path), ['/guide', '/']);
-  const inline = renderConsultation({ text: '{{d1}}', evidenceIds: ['d1'] }, facts, ['d1']);
+  const inline = renderConsultation({ factIds: ['d1'] }, facts, ['d1']);
   assert.equal(inline.text, facts[0]!.text);
 });
 
 test('a response contains one to three short messages, not three mandatory messages', () => {
-  for (const messages of [['可以先了解分类。'], ['可以先了解分类。', '{{d2}}'], ['先看区别。', '{{d2}}', '需要时再继续选购。']]) {
+  for (const messages of [['可以先了解分类。'], ['可以先了解分类。', '分类依据可展开核对。'], ['先看区别。', '分类依据可展开核对。', '需要时再继续选购。']]) {
     const result = renderConsultation({ text: messages.join('\n\n'), evidenceIds: ['d2'] }, facts);
     assert.equal(result.messages?.length, messages.length);
     assert.ok(result.messages!.every(message => message.length <= 200));
@@ -77,7 +117,7 @@ test('answer diagnostics distinguish schema, reference and unsafe output without
     [{ text: 'private-model-text', evidenceIds: [], extra: true }, 'consultation_schema'],
     [{ text: '', evidenceIds: [] }, 'consultation_empty_text'],
     [{ text: 'private-model-text', evidenceIds: ['missing'] }, 'consultation_unknown_evidence'],
-    [{ text: '{{d1}}', evidenceIds: [] }, 'consultation_placeholder'],
+    [{ text: '{{d1}}', evidenceIds: [] }, 'consultation_unsafe_text'],
     [{ text: 'https://private-model-text.invalid', evidenceIds: [] }, 'consultation_unsafe_text'],
   ] as const) {
     assert.throws(() => renderConsultation(answer, facts), error => {
@@ -99,9 +139,9 @@ test('long model paragraphs and expanded facts are split without losing content'
     validateAssistantReply({ kind: 'explanation', ...result, options: [], cards: [], needs: emptyShoppingNeeds() });
   }
   const longFact = { id: 'd1', title: '完整结果', text: '已核实的条件。'.repeat(40) };
-  const result = renderConsultation({ text: '{{d1}}', evidenceIds: ['d1'] }, [longFact]);
+  const result = renderConsultation({ factIds: ['d1'] }, [longFact]);
   assert.equal(result.messages!.join(''), longFact.text);
-  const amount = renderConsultation({ text: '{{d1}}', evidenceIds: ['d1'] },
+  const amount = renderConsultation({ factIds: ['d1'] },
     [{ id: 'd1', title: '金额', text: '甲'.repeat(198) + '120.80元。' }]);
   assert.match(amount.text, /120\.80元/u, 'splitting must not insert a paragraph inside a quoted amount');
 });
@@ -115,12 +155,12 @@ test('overflow remains available in details with a visible notice and critical f
   assert.match(result.text, /价格历史暂不可用/u);
   assert.ok(result.details!.some(detail => detail.text === text));
   validateAssistantReply({ kind: 'explanation', ...result, options: [], cards: [], needs: emptyShoppingNeeds() });
-  const referenced = renderConsultation({ text: text + '{{d1}}', evidenceIds: ['d1'] }, [critical], ['d1']);
+  const referenced = renderConsultation({ factIds: ['d0', 'd1'] }, [{ id: 'd0', title: '详细解释', text }, critical], ['d1']);
   assert.match(referenced.text, /价格历史暂不可用/u, 'a critical placeholder moved to details must remain visible');
 });
 
 test('brief server summaries replace references and failed queries cannot be hidden in details', () => {
-  const result = renderConsultation({ text: '{{d1}}', evidenceIds: ['d1'] },
+  const result = renderConsultation({ factIds: ['d1'] },
     [{ ...facts[0]!, summary: '当前公开报价共987条（CNY）。', text: '完整口径。'.repeat(60) },
       { id: 'd2', title: '不可用', text: '历史查询失败。', summary: '价格历史暂时不可用，请稍后重试。', critical: true }],
     ['d1', 'd2']);
@@ -153,7 +193,7 @@ test('bounded product discovery preserves every product source across four queri
   const products = Array.from({ length: 20 }, (_, index) => ({
     id: `d${index + 1}`, title: '公开商品', text: `套餐 ${index + 1}`, path: `/products/${index + 1}`,
   }));
-  const rendered = renderConsultation({ text: '{{d1}}', evidenceIds: ['d1'] }, products, products.map(fact => fact.id));
+  const rendered = renderConsultation({ factIds: ['d1'] }, products, products.map(fact => fact.id));
   const reply = validateAssistantReply({ kind: 'explanation', ...rendered, options: [], cards: [], needs: emptyShoppingNeeds() });
   assert.equal(reply.sources?.length, 20);
   assert.equal(reply.details?.length, 20);

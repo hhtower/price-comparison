@@ -38,7 +38,8 @@ async function read(request: CatalogDataRequest, needs = emptyShoppingNeeds(), m
   for (const fact of facts) {
     assert.doesNotMatch(fact.text, /requiredTags|推荐池|数据库快照|目录接口|历史接口/u);
     assert.equal(typeof fact.summary, 'string');
-    assert.ok(fact.summary!.length > 0 && fact.summary!.length <= 180, `summary too long: ${fact.title}`);
+    const limit = fact.title === '查询范围' ? 4000 : 180;
+    assert.ok(fact.summary!.length > 0 && fact.summary!.length <= limit, `summary too long: ${fact.title}`);
     if (fact.title === '数据不可用') assert.equal(fact.critical, true);
   }
   return { facts, text: facts.map(fact => fact.text).join('\n'), calls: mock.calls };
@@ -57,9 +58,10 @@ test('statistics uses whole-query standard and quote totals, never page or cover
   assert.match(text, /分组数据可能存在更新时差/u);
   assert.equal(facts.find(fact => fact.title === '目录总计')?.summary, '公开目录：标准商品 120 个，报价 9876 条（CNY）。');
   assert.ok(facts.every(fact => !fact.critical));
-  for (const title of ['查询范围', '统计说明']) {
-    assert.doesNotMatch(facts.find(fact => fact.title === title)!.summary!, /\d/u);
-  }
+  const scope = facts.find(fact => fact.title === '查询范围')!.summary!;
+  assert.ok(scope.includes(now.toISOString()));
+  assert.doesNotMatch(scope, /120 个|9876 条|100001/u);
+  assert.doesNotMatch(facts.find(fact => fact.title === '统计说明')!.summary!, /\d/u);
   assert.deepEqual(calls.filter(call => call.method === 'getCatalog').map(call => call.args[0]),
     [{ currency: 'CNY', tags: [], limit: 1 }]);
 });
@@ -383,16 +385,40 @@ test('history count and query window remain independently quotable without expan
     ]) {
       const fact = facts.find(fact => fact.title === title);
       assert.ok(fact, `missing independently quotable fact: ${title}`);
-      const answer = renderConsultation({ text: `{{${fact.id}}}`, evidenceIds: [fact.id] }, facts);
+      const answer = renderConsultation({ factIds: [fact.id] }, facts);
       assert.equal(answer.text, expected);
       assert.deepEqual(answer.sources, [{ title, path: '/products/42' }]);
     }
-    const summary = renderConsultation({ text: '{{d1}}', evidenceIds: ['d1'] }, facts, facts.map(fact => fact.id));
+    const summary = renderConsultation({ factIds: ['d1'] }, facts, facts.map(fact => fact.id));
     assert.equal(summary.messages?.length, 1);
     assert.equal(summary.text, facts[0]!.summary);
   }
 });
 
+test('history exposes compact filter scope and observation time separately from the price answer', async () => {
+  const result = await read({ tool: 'history', scope: 'current', filters: { product: 'GPT Plus' } },
+    emptyShoppingNeeds(), mockCatalog({ getPriceHistory: async () => ({ ...history, points: [point('2026-11-20', '49.50')] }) }));
+  const scope = result.facts.find(fact => fact.title === '历史筛选范围');
+  assert.ok(scope);
+  assert.match(scope.summary!, /ChatGPT Plus.*CNY.*成品号、代充/u);
+  assert.match(scope.summary!, /查询于.*2026-/u);
+  assert.equal(scope.path, '/products/42');
+  assert.doesNotMatch(result.facts[0]!.summary!, /筛选|查询于|缺测/u);
+});
+
+test('statistics and product discovery summaries retain the actual filters and observation time', async () => {
+  for (const tool of ['statistics', 'products'] as const) {
+    const result = await read({ tool, scope: 'catalog', filters: { platform: 'openai',
+      membershipKinds: ['account'], budget: { amount: '80', currency: 'CNY', basis: 'purchase' },
+      requiredTags: [{ name: 'duration', value: 30 }] } }, emptyShoppingNeeds(), mockCatalog());
+    const scope = result.facts.find(fact => fact.title === '查询范围')!;
+    assert.match(scope.summary!, /openai/u);
+    assert.match(scope.summary!, /成品号/u);
+    assert.match(scope.summary!, /80(?:\.00)? CNY/u);
+    assert.match(scope.summary!, /1个月/u);
+    assert.match(scope.summary!, /查询于.*2026-/u);
+  }
+});
 test('history distinguishes removed products from missing observations and rejects mismatched currency', async () => {
   for (const [response, expected] of [[null, /不可用/u], [history, /暂无.*历史/u],
     [{ ...history, currency: 'USD', points: [point('2026-11-20', '3')] }, /币种.*不一致/u]] as const) {
