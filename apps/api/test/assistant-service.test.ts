@@ -389,7 +389,8 @@ test('concise natural answers apply with or without background and need no polis
     assert.match(prompt, /简洁、自然/u);
     assert.match(prompt, /不复述.*背景/u);
     assert.match(prompt, /不.*编造.*经历/u);
-    assert.match(prompt, /非critical.*口径.*不.*正文/u);
+    assert.match(prompt, /默认用summary回答/u);
+    assert.match(prompt, /不加缺测说明、采集口径或免责声明/u);
     assert.doesNotMatch(prompt, /六十至一百字|仅当background非空时采用/u);
   }
 });
@@ -418,6 +419,26 @@ test('price history renders the short fact while retaining methodology only in d
   assert.equal(state.calls, 2);
   assert.deepEqual(state.saved?.sources, [{ title: '价格历史', path: '/products/42' }]);
   assert.ok(state.saved?.details?.some(detail => detail.text.includes('缺测日期不补值')));
+});
+
+test('no-history instructions identify the required notice so natural prose does not duplicate it', async () => {
+  const state = harness([
+    { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
+      requests: [{ tool: 'history', scope: 'catalog', filters: { product: 'Claude Pro' },
+        evidence: [{ field: 'product', quote: 'Claude Pro' }] }] },
+    (input: { facts: Array<{ id: string; critical?: boolean }> }) => {
+      const notice = input.facts.find(fact => fact.critical)!;
+      return { answer: { text: `{{${notice.id}}}`, evidenceIds: [notice.id] } };
+    },
+  ], 'Claude Pro最近的价格走势', emptyShoppingNeeds(), {
+    getProducts: async () => ({ items: [{ id: '42', name: 'Claude Pro', platform: 'anthropic', kind: '订阅' }] }),
+    getPriceHistory: async () => ({ currency: 'CNY', days: 30, startDate: '2026-10-02', endDate: '2026-10-31', points: [] }),
+  });
+  await state.run();
+  assert.match(state.prompts[1]!, /本轮必须展示的通知：\{\{d\d+\}\}/u);
+  assert.match(state.prompts[1]!, /不另写同义句/u);
+  assert.equal(state.saved!.text, 'Claude Pro近30天暂无历史价格记录。');
+  assert.equal(state.calls, 2);
 });
 
 test('history follow-ups can resolve the conversation product without mutating purchase needs', async () => {
@@ -524,12 +545,14 @@ test('understanding prompt examples validate evidence and preserve or explicitly
   assert.match(state.prompts[0]!, /租号、共享、合租=membershipKinds:\["rental"\]/u);
   assert.match(state.prompts[0]!, /未分类=membershipKinds:\["unclassified"\]/u);
   const examples = [...state.prompts[0]!.matchAll(/<understanding_example>\s*<input>([\s\S]*?)<\/input>\s*<output>([\s\S]*?)<\/output>\s*<\/understanding_example>/gu)];
-  assert.equal(examples.length, 5);
-  const needs = examples.map(example => {
+  assert.equal(examples.length, 6);
+  const [continued, ...needs] = examples.map(example => {
     const input = JSON.parse(example[1]!);
     const understanding = parseUnderstanding(JSON.parse(example[2]!), input.userText);
     return applyNeedsPatch(input.needs, understanding.patch);
   });
+  assert.deepEqual(continued, { purpose: null, platform: 'openai', product: 'ChatGPT Plus', budget: null,
+    requiredTags: [], preferences: ['lower_price'] });
   assert.deepEqual(needs[0], {
     purpose: '写代码', platform: 'openai', product: 'ChatGPT Plus', budget: null,
     requiredTags: [{ name: 'duration', value: 30 }], membershipKinds: ['top_up', 'top_up_half_price'], preferences: ['lower_price'],
@@ -1155,6 +1178,34 @@ test('page platform constrains recommendations even when understanding omits it'
   assert.equal(state.saved?.cards.length, 0, 'must not substitute Claude for the page platform');
 });
 
+for (const hasOffers of [true, false]) {
+  test(`an exact product excludes cheaper tutorial aliases even when its offers are ${hasOffers ? 'available' : 'missing'}`, async () => {
+    const fixture = shoppingFixture();
+    const product = { id: '42', name: 'ChatGPT Plus', platform: 'openai', kind: '订阅' };
+    const tutorial = { ...product, id: '43', name: 'ChatGPT 教程', identityNames: ['ChatGPT Plus 土区订阅教程'] };
+    const reads: string[] = [];
+    const state = harness([
+      { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
+      (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({
+        selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+        answer: { text: '可以先看这条会员报价。', evidenceIds: [] },
+      }),
+    ], '给我推荐便宜的Plus', { ...emptyShoppingNeeds(), platform: 'openai', product: 'ChatGPT Plus',
+      preferences: ['lower_price'] }, {
+      ...fixture.catalog, getProducts: async () => ({ items: [tutorial, product] }),
+      getReferenceOffers: async query => {
+        reads.push(String(query.standardProductId));
+        return query.standardProductId === tutorial.id ? [{ ...fixture.offer, productId: '10', price: '0.01' }]
+          : hasOffers ? [fixture.offer] : [];
+      },
+    });
+    await state.run();
+    assert.deepEqual(reads, ['42']);
+    assert.equal(state.saved!.kind, hasOffers ? 'recommendation' : 'no_match');
+    assert.deepEqual(state.saved!.cards.map(card => card.standardProductId), hasOffers ? ['42'] : []);
+  });
+}
+
 test('follow-up product selection preserves budget and purpose while browsing the requested product', async () => {
   const fixture = shoppingFixture();
   const needs = { ...fixture.needs, budget: { amount: '80', currency: 'CNY', basis: 'purchase' as const } };
@@ -1313,7 +1364,7 @@ test('platform browsing skips standards without matching reference quotes before
   assert.equal(state.saved?.cards[0]?.standardProductId, '6');
 });
 
-for (const alias of [false, true]) test(`complete product identity precedes partial matches before the standard limit (alias: ${alias})`, async () => {
+for (const alias of [false, true]) test(`complete product identity excludes partial matches (alias: ${alias})`, async () => {
   const fixture = shoppingFixture();
   const read: string[] = [];
   const identity = { family: 'zorvex', product: 'zorvex', tier: 'pro' };
@@ -1340,8 +1391,7 @@ for (const alias of [false, true]) test(`complete product identity precedes part
   await state.run();
   assert.equal(state.saved?.kind, 'recommendation');
   assert.ok(state.saved?.cards.some(card => card.standardProductId === '6'));
-  assert.equal(read[0], '6');
-  assert.equal(read.length, 5);
+  assert.deepEqual(read, ['6']);
 });
 
 for (const [query, expectedId] of [

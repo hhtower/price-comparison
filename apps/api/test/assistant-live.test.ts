@@ -14,14 +14,15 @@ import type { ClaimedJob } from '../src/jobs/jobs.repository.js';
 const envFile = process.env.ASSISTANT_EVAL_ENV;
 const fixtureDate = new Date('2026-11-29T12:00:00.000Z');
 const cases = [
-  { id: 'history', text: 'gpt plus 价格走势', expected: [/51\.50/u, /49\.50/u], max: 120 },
-  { id: 'record-count', text: '有几天记录？', followup: true, expected: [/3天/u], max: 60 },
-  { id: 'query-window', text: '查询范围从哪天到哪天？', followup: true, expected: [/2026-10-31/u, /2026-11-29/u], max: 80 },
-  { id: 'low-price-reason', text: '怎么这么便宜呢', followup: true, expected: [], max: 120 },
+  { id: 'history', text: 'gpt plus 价格走势', expected: [/51\.50/u, /49\.50/u], max: 80 },
+  { id: 'record-count', text: '有几天记录？', followup: true, expected: [/3\s*天/u], max: 30 },
+  { id: 'query-window', text: '查询范围从哪天到哪天？', followup: true,
+    expected: [/2026(?:-10-31|年10月31日)/u, /2026-11-29|(?:2026年)?11月29日/u], max: 80 },
+  { id: 'low-price-reason', text: '怎么这么便宜呢', followup: true, expected: [], max: 80 },
   { id: 'shopping-choice', text: '我喜欢便宜的，你告诉我该买成品号呢？还是代充呢？', followup: true, expected: [], max: 160 },
   { id: 'lookup-followup', text: '你帮我查', followup: true, expected: [], max: 160 },
   { id: 'both-followup', text: '当然一起查', followup: true, expected: [], max: 160 },
-  { id: 'no-history', text: 'Claude Pro最近的价格走势', expected: [/暂无|没有/u], max: 80 },
+  { id: 'no-history', text: 'Claude Pro最近的价格走势', expected: [/暂无|没有/u], max: 60 },
   { id: 'statistics', text: '站内一共多少商品和报价？', expected: [/12/u, /34/u], max: 100 },
   { id: 'comparison', text: '成品号和代充有什么区别？', expected: [/成品号/u, /代充/u], max: 200 },
   { id: 'casual', text: '今天累死了', expected: [], max: 50 },
@@ -107,6 +108,8 @@ test('live assistant replies using the explicitly selected env file', { skip: !e
           await service.runTurn(job, new AbortController().signal);
           assert.equal(saved.length, 1, 'Only the validated complete answer may be persisted');
           const reply = saved[0]!;
+          // Quality failures must not erase a completed turn or skip the following real-model cases.
+          history.push({ text: scenario.text, reply });
           assert.ok(reply.text.length <= scenario.max, `Reply too long: ${reply.text.length}`);
           for (const expected of scenario.expected) assert.match(reply.text, expected);
           assert.doesNotMatch(reply.text, /按当前条件|希望.*帮助|如有.*问题|缺测日期不补值|不代表同一报价|作为.*AI/u);
@@ -129,7 +132,6 @@ test('live assistant replies using the explicitly selected env file', { skip: !e
             assert.doesNotMatch(reply.text, /找到以下报价|回答整理未完成|行吗|是否.*查/u);
             assert.ok(calls - previousCalls <= 2, 'Do not add a separate polishing request');
           }
-          history.push({ text: scenario.text, reply });
           passed = true;
         } finally {
           await report.writeFile(JSON.stringify({ id: scenario.id, question: scenario.text, passed,

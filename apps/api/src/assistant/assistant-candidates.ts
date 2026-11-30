@@ -141,7 +141,9 @@ export function selectCandidates(candidates: AssistantCandidate[], needs: Shoppi
   eligible.sort((a, b) => {
     for (const preference of needs.preferences) {
       if (preference === 'lower_price') {
-        const order = priceOrder(a, b);
+        // An explicit low-price preference concerns upfront spend, not a shorter term or a computed monthly rate.
+        const order = compareText(a.offer.currency, b.offer.currency)
+          || compareMoney(money(a.offer.price)!, money(b.offer.price)!);
         if (order) return order;
       }
     }

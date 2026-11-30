@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { emptyShoppingNeeds, type AssistantReply } from '@price-comparison/catalog/assistant-contract';
+import { ASSISTANT_STYLE_PROMPT } from '@price-comparison/catalog/assistant-style';
 import { createStreamingCall } from '../src/ai/llm-runtime.js';
 import { AssistantService } from '../src/assistant/assistant.service.js';
 import type { AssistantRepository } from '../src/assistant/assistant.repository.js';
@@ -124,8 +125,10 @@ test('fragmented JSON is aggregated by shared transport and committed once only 
     assert.equal(request.response_format, undefined);
     assert.equal(request.max_tokens, 8192);
     assert.deepEqual(request.messages.map((message: { role: string }) => message.role), ['system', 'user']);
+    assert.ok(request.messages[0].content.endsWith(ASSISTANT_STYLE_PROMPT),
+      'Visible style must remain explicit after the domain and protocol instructions');
     const examples = [...request.messages[0].content.matchAll(/<output>\s*([\s\S]*?)<\/output>/gu)];
-    assert.equal(examples.length, 5);
+    assert.equal(examples.length, 6);
     for (const example of examples) {
       assert.deepEqual(Object.keys(JSON.parse(example[1]!)).sort(), ['evidence', 'intent', 'options', 'patch', 'question']);
     }

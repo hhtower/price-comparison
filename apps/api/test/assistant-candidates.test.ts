@@ -143,6 +143,26 @@ test('warranty summaries never imply numeric ranking or setup complexity', () =>
   }
 });
 
+test('lower price ranks the upfront amount within each currency without preferring shorter or exact terms', () => {
+  const offers = [
+    fixture('1', { price: '136.99', tags: [{ name: 'duration', value: 1 }] }),
+    fixture('2', { price: '60.77', tags: [{ name: 'duration', value: 30 }] }),
+    fixture('3', { price: '86.36', tags: [{ name: 'duration', value: { kind: 'approx', days: 30 } }] }),
+    fixture('4', { price: '1289.00', tags: [{ name: 'duration', value: 365 }] }),
+    fixture('5', { price: '1.00', currency: 'USD', tags: [{ name: 'duration', value: 30 }] }),
+  ];
+  const before = structuredClone(offers);
+  const request = { ...needs, preferences: ['lower_price' as const] };
+  assert.deepEqual(selectCandidates(offers, request, now, 12).map(candidate => candidate.offer.productId),
+    ['2', '3', '1', '4', '5']);
+  assert.deepEqual(selectCandidates([...offers].reverse(), request, now, 12).map(candidate => candidate.offer.productId),
+    ['2', '3', '1', '4', '5']);
+  assert.equal(selectCandidates(offers, needs, now)[0]?.offer.productId, '1', 'Do not change the default comparison scope');
+  assert.deepEqual(selectCandidates(offers, { ...request, requiredTags: [{ name: 'duration', value: 30 }],
+    budget: { amount: '100', currency: 'CNY', basis: 'purchase' } }, now).map(candidate => candidate.offer.productId), ['2']);
+  assert.deepEqual(offers, before, 'Never normalize or rewrite quoted prices and terms');
+});
+
 test('sorts ties stably, deduplicates offers and returns at most three candidates', () => {
   const candidates = ['4', '2', '3', '1'].map(id => fixture(id));
   candidates.push(fixture('1'));
