@@ -1,6 +1,6 @@
 import {
   ASSISTANT_INTENTS, ASSISTANT_LIMITS, SHOPPING_NEEDS_FIELDS,
-  emptyShoppingNeeds, validateAssistantInput, validateAssistantReply, validateNeedsPatch, validateShoppingNeeds,
+  emptyShoppingNeeds, validateAssistantInput, validateAssistantReply, validateAssistantAnswerScope, validateNeedsPatch, validateShoppingNeeds,
   type AssistantDataRequest, type NeedsPatch, type ShoppingNeeds, type Understanding,
 } from '@price-comparison/catalog/assistant-contract';
 import { parseCatalogSearch } from '@price-comparison/catalog/purchase-attributes';
@@ -32,9 +32,18 @@ export function parseUnderstanding(value: unknown, userText: string,
   if (!serialized || new TextEncoder().encode(serialized).length > ASSISTANT_LIMITS.outputMaxBytes) invalid('output size');
   const hasRequests = value !== null && typeof value === 'object' && Object.hasOwn(value, 'requests');
   const hasDetail = value !== null && typeof value === 'object' && Object.hasOwn(value, 'detail');
+  const hasAnswerScope = value !== null && typeof value === 'object' && Object.hasOwn(value, 'answerScope');
   const source = record(value, ['intent', 'patch', 'evidence', 'question', 'options',
-    ...(hasRequests ? ['requests'] : []), ...(hasDetail ? ['detail'] : [])]);
+    ...(hasRequests ? ['requests'] : []), ...(hasDetail ? ['detail'] : []), ...(hasAnswerScope ? ['answerScope'] : [])]);
   if (hasDetail && typeof source.detail !== 'boolean') invalid('detail');
+  let answerScope: Understanding['answerScope'];
+  if (hasAnswerScope) {
+    try { answerScope = validateAssistantAnswerScope(source.answerScope); }
+    catch (error) {
+      // An invalid display hint must not invalidate the action plan.
+      if (!(error instanceof Error) || !error.message.startsWith('Invalid assistant ')) throw error;
+    }
+  }
   if (!ASSISTANT_INTENTS.includes(source.intent as Understanding['intent'])) invalid('intent');
   const patch = validateNeedsPatch(source.patch);
   if (['answer', 'explain'].includes(String(source.intent)) && Object.keys(patch).length) invalid('consultation patch');
@@ -78,7 +87,8 @@ export function parseUnderstanding(value: unknown, userText: string,
     validateAssistantReply({ kind: 'question', text: question, options, needs: emptyShoppingNeeds(), cards: [] });
   }
   return { intent: source.intent as Understanding['intent'], patch, evidence, question, options,
-    ...(requests ? { requests } : {}), ...(hasDetail ? { detail: source.detail as boolean } : {}) };
+    ...(requests ? { requests } : {}), ...(hasDetail ? { detail: source.detail as boolean } : {}),
+    ...(answerScope !== undefined ? { answerScope } : {}) };
 }
 
 export function parseDataRequests(value: unknown, userText: string): AssistantDataRequest[] {

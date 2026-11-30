@@ -53,7 +53,7 @@ export const ASSISTANT_LIMITS = Object.freeze({
 });
 
 export const ASSISTANT_PREFERENCES = ['lower_price', 'simple_setup'] as const;
-export const ASSISTANT_INTENTS = ['clarify', 'recommend', 'compare', 'explain', 'answer'] as const;
+export const ASSISTANT_INTENTS = ['clarify', 'recommend', 'compare', 'quote', 'explain', 'answer'] as const;
 export const ASSISTANT_REPLY_KINDS = ['question', 'recommendation', 'comparison', 'explanation', 'no_match'] as const;
 export const ASSISTANT_TURN_STATUSES = ['queued', 'running', 'succeeded', 'failed', 'cancelled'] as const;
 export const ASSISTANT_TURN_PHASES = ['queued', 'understanding', 'searching', 'explaining', 'succeeded', 'failed', 'cancelled'] as const;
@@ -73,6 +73,7 @@ export type ShoppingNeeds = {
   newcomer?: boolean;
 };
 export type NeedsPatch = Partial<ShoppingNeeds>;
+export type AssistantAnswerScope = { kind: 'price_overview' } | { kind: 'shop_identity'; name: string };
 export type AssistantDataRequest =
   | { tool: 'knowledge' }
   | { tool: 'products' | 'statistics' | 'history'; scope: 'catalog' | 'current'; filters?: NeedsPatch;
@@ -86,6 +87,7 @@ export type Understanding = {
   options: string[];
   requests?: AssistantDataRequest[];
   detail?: boolean;
+  answerScope?: AssistantAnswerScope | null;
 };
 export type AssistantReply = {
   kind: typeof ASSISTANT_REPLY_KINDS[number];
@@ -220,6 +222,17 @@ function timestamp(value: unknown): string {
 
 export function validateAssistantInput(value: unknown): string {
   return text(value, 'inputText', ASSISTANT_LIMITS.userTextMaxChars, true);
+}
+
+export function validateAssistantAnswerScope(value: unknown): AssistantAnswerScope | null {
+  if (value === null) return null;
+  const kind = value && typeof value === 'object' ? Reflect.get(value, 'kind') : undefined;
+  const source = record(value, kind === 'shop_identity' ? ['kind', 'name'] : ['kind']);
+  if (source.kind === 'price_overview') return { kind: source.kind };
+  if (source.kind === 'shop_identity') {
+    return { kind: source.kind, name: text(source.name, 'answer scope name', ASSISTANT_LIMITS.cardTitleMaxChars) };
+  }
+  return invalid('answer scope');
 }
 
 export function validateAssistantBackground(value: unknown): AssistantBackgroundMessage[] {

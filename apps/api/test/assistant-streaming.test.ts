@@ -779,8 +779,9 @@ for (const [changes, validationReason] of [
     assert.equal(records[0].validationReason, validationReason);
     assert.doesNotMatch(state.logs.join(''), /private-model-text|先看需求|帮我选商品/u);
     assert.equal(state.committed, 0);
-    assert.equal(state.requests, 1);
-    assert.equal(state.finishes, 1);
+    const attempts = validationReason === 'understanding_requiredTags' ? 2 : 1;
+    assert.equal(state.requests, attempts);
+    assert.equal(state.finishes, attempts);
   });
 }
 

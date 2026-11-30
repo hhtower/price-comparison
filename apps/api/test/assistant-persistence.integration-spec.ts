@@ -530,6 +530,38 @@ test('recovered length keeps separate failure usage and commits only the indepen
   await repository.deleteSession(session.sessionId, session.accessToken);
 });
 
+test('price enquiry commits its reply without persisting temporary query conditions', async () => {
+  const session = await repository.createSession();
+  const needs = { ...emptyShoppingNeeds(), product: 'Claude Pro', platform: 'anthropic',
+    requiredTags: [{ name: 'duration', value: 30 }] };
+  await db.updateTable('assistant_sessions').set({ needs: jsonb(needs) })
+    .where('id', '=', session.sessionId).execute();
+  const accepted = await repository.acceptTurn(session.sessionId, session.accessToken, {
+    ...input('年卡呢'), responseMode: 'chat',
+  });
+  const claim = await claimTurn(accepted.snapshot.id);
+  const plan = { intent: 'quote', patch: { requiredTags: [{ name: 'duration', value: 365 }] },
+    evidence: [{ field: 'requiredTags', quote: '年卡' }], question: null, options: [] };
+  let calls = 0;
+  const model = createStreamingCall({ AI_BASE_URL: 'http://model.invalid/v1', AI_API_KEY: 'local-mock' }, async () => {
+    assert.equal(++calls, 1);
+    assert.deepEqual((await repository.readSession(session.sessionId, session.accessToken)).needs, needs);
+    return new Response(`data: ${JSON.stringify({
+      choices: [{ index: 0, delta: { content: JSON.stringify(plan) }, finish_reason: 'stop' }],
+    })}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+  });
+  const catalog = { resolvePublicProductIdentities: async () => [], getProducts: async () => ({ items: [] }) };
+  await new AssistantService(repository, catalog as unknown as CatalogService, model, 'mock')
+    .runTurn(claim, new AbortController().signal);
+  const stored = await repository.readSession(session.sessionId, session.accessToken);
+  assert.equal(stored.revision, 1);
+  assert.equal(stored.turns[0]?.status, 'succeeded');
+  assert.equal(stored.turns[0]?.reply?.kind, 'no_match');
+  assert.deepEqual(stored.needs, needs);
+  assert.deepEqual(stored.turns[0]?.reply?.needs, needs);
+  await repository.deleteSession(session.sessionId, session.accessToken);
+});
+
 test('cancelled turns cannot commit late replies or be resurrected by runtime requeue', async () => {
   const session = await repository.createSession();
   const accepted = await repository.acceptTurn(session.sessionId, session.accessToken, input());

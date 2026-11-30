@@ -3,10 +3,183 @@ import { test } from 'node:test';
 import {
   ASSISTANT_LIMITS, emptyShoppingNeeds, isTurnTerminal, validateAssistantInput,
   validateAssistantReply, validateNeedsPatch, validateSessionSnapshot,
-  validateShoppingNeeds, validateTurnSnapshot,
+  validateShoppingNeeds, validateTurnSnapshot, validateAssistantAnswerScope,
   type AssistantReply, type TurnSnapshot,
 } from '@price-comparison/catalog/assistant-contract';
 import { applyNeedsPatch, parseUnderstanding, separateProductAttributes } from '../src/assistant/assistant.schemas.js';
+
+test('quote plans accept explicit product and period filters with current-message evidence', () => {
+  for (const [period, days] of [['年卡', 365], ['月卡', 30]] as const) {
+    const plan = { intent: 'quote', patch: { product: 'ChatGPT Plus', requiredTags: [{ name: 'duration', value: days }] },
+      evidence: [{ field: 'product', quote: 'ChatGPT Plus' }, { field: 'requiredTags', quote: period }],
+      question: null, options: [] };
+    assert.deepEqual(parseUnderstanding(plan, `ChatGPT Plus${period}什么价格`), plan);
+  }
+  const followup = { intent: 'quote', patch: { requiredTags: [{ name: 'duration', value: 30 }] },
+    evidence: [{ field: 'requiredTags', quote: '月卡' }], question: null, options: [] };
+  assert.deepEqual(parseUnderstanding(followup, '月卡呢'), followup);
+});
+
+test('quote plans require evidence and reuse only explicitly permitted historical product identity', () => {
+  const plan = { intent: 'quote', patch: { product: 'ChatGPT Plus' },
+    evidence: [{ field: 'product', quote: 'ChatGPT Plus' }], question: null, options: [] };
+  assert.throws(() => parseUnderstanding({ ...plan, evidence: [] }, 'ChatGPT Plus什么价'), /missing evidence/u);
+  assert.throws(() => parseUnderstanding(plan, '年卡呢'), /evidence quote/u);
+  assert.deepEqual(parseUnderstanding(plan, '年卡呢', { product: ['ChatGPT Plus'] }), plan);
+  assert.throws(() => parseUnderstanding({ ...plan, patch: { requiredTags: [{ name: 'duration', value: 365 }] },
+    evidence: [{ field: 'requiredTags', quote: '年卡' }] }, '月卡呢', { product: ['年卡'] }), /evidence quote/u);
+  assert.throws(() => parseUnderstanding({
+    ...plan, patch: { requiredTags: [{ name: 'duration', value: -1 }] },
+    evidence: [{ field: 'requiredTags', quote: '年卡' }],
+  }, '年卡什么价格'), /Invalid assistant/u);
+  assert.throws(() => parseUnderstanding({ ...plan, filters: { product: 'ChatGPT Plus' } }, 'ChatGPT Plus什么价'),
+    /fields/u);
+});
+
+test('quote keeps answerScope an optional non-authorizing display hint', () => {
+  const plan = { intent: 'quote', patch: { requiredTags: [{ name: 'duration', value: 30 }] },
+    evidence: [{ field: 'requiredTags', quote: '月卡' }], question: null, options: [] };
+  assert.deepEqual(parseUnderstanding(plan, '月卡呢'), plan);
+  for (const answerScope of [null, { kind: 'price_overview' }, { kind: 'shop_identity', name: '夏天的风' }]) {
+    assert.deepEqual(parseUnderstanding({ ...plan, answerScope }, '月卡呢'), { ...plan, answerScope });
+    assert.throws(() => parseUnderstanding({ ...plan, answerScope }, '年卡呢'), /evidence quote/u);
+  }
+  assert.deepEqual(parseUnderstanding({ ...plan, answerScope: { kind: 'unknown' } }, '月卡呢'), plan);
+});
+
+test('adding quote leaves purchase evidence and answer/explain patch restrictions unchanged', () => {
+  const plan = { intent: 'quote', patch: { requiredTags: [{ name: 'duration', value: 365 }] },
+    evidence: [{ field: 'requiredTags', quote: '年卡' }], question: null, options: [] };
+  assert.deepEqual(parseUnderstanding(plan, '年卡什么价'), plan);
+  const purchase = { ...plan, intent: 'recommend' };
+  assert.deepEqual(parseUnderstanding(purchase, '买年卡'), purchase);
+  assert.throws(() => parseUnderstanding(purchase, '买月卡'), /evidence quote/u);
+  for (const intent of ['answer', 'explain']) {
+    assert.throws(() => parseUnderstanding({ ...plan, intent }, '年卡是什么'), /consultation patch/u);
+  }
+});
+
+test('answerScope accepts omitted or null scope and preserves exact bounded shop identity text', () => {
+  const plan = { intent: 'answer', patch: {}, evidence: [], question: null, options: [] };
+  assert.deepEqual(parseUnderstanding(plan, '是什么'), plan);
+  assert.equal(Object.hasOwn(parseUnderstanding(plan, '是什么'), 'answerScope'), false);
+  for (const answerScope of [
+    null,
+    { kind: 'price_overview' },
+    ...['夏天的风', '  AI 小店  ', "O'Brien & Sons", '店'.repeat(ASSISTANT_LIMITS.cardTitleMaxChars)]
+      .map(name => ({ kind: 'shop_identity', name })),
+  ]) {
+    assert.deepEqual(parseUnderstanding({ ...plan, answerScope }, '解释一下'), { ...plan, answerScope });
+  }
+});
+
+test('strict answerScope validation rejects malformed hints while planning discards them', () => {
+  const plan = { intent: 'answer', patch: {}, evidence: [], question: null, options: [] };
+  for (const answerScope of [
+    undefined, false, 42, 'price_overview', [], {}, new Date(),
+    { kind: 'unknown' }, { kind: 'PRICE_OVERVIEW' }, { kind: 1 },
+    { kind: 'price_overview', name: '夏天的风' }, { kind: 'price_overview', detail: true },
+    { kind: 'shop_identity' }, { kind: 'shop_identity', name: '夏天的风', product: 'Plus' },
+    { kind: 'shop_identity', name: '夏天的风', requests: [] },
+    Object.create({ kind: 'price_overview' }) as object,
+    { kind: 'price_overview', [Symbol('extra')]: true },
+    Object.defineProperty({ kind: 'price_overview' }, 'extra', { value: true }),
+  ]) {
+    assert.throws(() => validateAssistantAnswerScope(answerScope), /Invalid assistant/u);
+    const parsed = parseUnderstanding({ ...plan, answerScope }, '解释一下');
+    assert.deepEqual(parsed, plan);
+    assert.equal(Object.hasOwn(parsed, 'answerScope'), false);
+  }
+});
+
+test('discarding an invalid answerScope does not mutate the original plan or hint', () => {
+  const answerScope = Object.freeze({ kind: 'price_overview', name: '不该出现的字段' });
+  const plan = Object.freeze({ intent: 'answer', patch: {}, evidence: [], question: null, options: [], answerScope });
+  const before = JSON.stringify(plan);
+  const parsed = parseUnderstanding(plan, '解释一下');
+  assert.equal(Object.hasOwn(parsed, 'answerScope'), false);
+  assert.equal(plan.answerScope, answerScope);
+  assert.equal(JSON.stringify(plan), before);
+});
+
+test('invalid answerScope cannot hide invalid actions, evidence, tools or unknown top-level fields', () => {
+  const plan = { intent: 'recommend', patch: {}, evidence: [], question: null, options: [],
+    answerScope: { kind: 'unknown' } };
+  assert.throws(() => parseUnderstanding({
+    ...plan, patch: { preferences: ['lower_price'] }, evidence: [{ field: 'preferences', quote: '不存在的引文' }],
+  }, '想买便宜的'), /evidence quote/u);
+  assert.throws(() => parseUnderstanding({ ...plan, intent: 'buy' }, '想买便宜的'), /intent/u);
+  assert.throws(() => parseUnderstanding({ ...plan, patch: { preferences: ['lower_price'] } }, '想买便宜的'),
+    /missing evidence/u);
+  assert.throws(() => parseUnderstanding({ ...plan, requests: [{ tool: 'shell' }] }, '想买便宜的'), /requests/u);
+  assert.throws(() => parseUnderstanding({ ...plan, extra: true }, '想买便宜的'), /fields/u);
+});
+
+test('null answerScope has no effect on intent or needs authorization', () => {
+  const plan = { intent: 'recommend', patch: { preferences: ['lower_price'] },
+    evidence: [{ field: 'preferences', quote: '便宜' }], question: null, options: [] };
+  const parsed = parseUnderstanding({ ...plan, answerScope: null }, '想买便宜的');
+  assert.equal(parsed.answerScope?.kind, undefined);
+  assert.equal(parsed.answerScope, null);
+  const { answerScope: _scope, ...withoutScope } = parsed;
+  assert.deepEqual(withoutScope, parseUnderstanding(plan, '想买便宜的'));
+  assert.deepEqual(applyNeedsPatch(emptyShoppingNeeds(), parsed.patch),
+    { ...emptyShoppingNeeds(), preferences: ['lower_price'] });
+  assert.throws(() => parseUnderstanding({ ...plan, answerScope: null }, '你好'), /evidence quote/u);
+  assert.throws(() => validateNeedsPatch({ answerScope: null }), /fields/u);
+});
+
+test('answerScope shop names use the single-line card-title text boundary without coercion', () => {
+  const plan = { intent: 'answer', patch: {}, evidence: [], question: null, options: [] };
+  const controls = Array.from({ length: 32 }, (_, index) => `店${String.fromCharCode(index)}名`);
+  for (const name of [
+    undefined, null, false, 42, {}, [], '', '   ', '店'.repeat(ASSISTANT_LIMITS.cardTitleMaxChars + 1),
+    ...controls, '店\u007f名',
+  ]) {
+    const answerScope = { kind: 'shop_identity', name };
+    assert.throws(() => validateAssistantAnswerScope(answerScope), /Invalid assistant/u);
+    assert.deepEqual(parseUnderstanding({ ...plan, answerScope }, '解释一下'), plan);
+  }
+});
+
+test('answerScope presentation hints do not impose extra intent, detail or read-tool combinations', () => {
+  for (const kind of ['price_overview', 'shop_identity'] as const) {
+    const answerScope = kind === 'price_overview' ? { kind } : { kind, name: '不在当前原文中的店名' };
+    for (const intent of ['answer', 'explain', 'recommend', 'compare', 'clarify', 'quote']) {
+      for (const detail of [false, true]) {
+        const plan = { intent, patch: {}, evidence: [], question: intent === 'clarify' ? '想了解哪一种？' : null,
+          options: [], detail, answerScope,
+          ...(intent === 'clarify' ? {} : { requests: [{ tool: 'knowledge' }] }) };
+        assert.deepEqual(parseUnderstanding(plan, '说一下'), plan);
+      }
+    }
+  }
+});
+
+test('answerScope does not authorize a needs patch or become persisted shopping needs', () => {
+  const answerScope = { kind: 'shop_identity', name: '夏天的风' };
+  const plan = { intent: 'recommend', patch: { preferences: ['lower_price'] },
+    evidence: [{ field: 'preferences', quote: '便宜' }], question: null, options: [], answerScope };
+  const parsed = parseUnderstanding(plan, '想买便宜的');
+  assert.deepEqual(parsed, plan);
+  assert.deepEqual(applyNeedsPatch(emptyShoppingNeeds(), parsed.patch),
+    { ...emptyShoppingNeeds(), preferences: ['lower_price'] });
+  assert.throws(() => parseUnderstanding(plan, '夏天的风是什么'), /evidence quote/u);
+  assert.throws(() => parseUnderstanding({ ...plan, evidence: [] }, '想买便宜的'), /missing evidence/u);
+  assert.throws(() => parseUnderstanding({ ...plan, intent: 'answer' }, '想买便宜的'), /consultation patch/u);
+  assert.throws(() => validateNeedsPatch({ answerScope }), /fields/u);
+  assert.throws(() => validateShoppingNeeds({ ...emptyShoppingNeeds(), answerScope }), /fields/u);
+});
+
+test('answerScope cannot authorize nested tool filters or extend the data-request protocol', () => {
+  const plan = { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
+    answerScope: { kind: 'price_overview' } };
+  for (const requests of [
+    [{ tool: 'products', scope: 'catalog', filters: { product: 'Plus' }, evidence: [] }],
+    [{ tool: 'products', scope: 'catalog', filters: { answerScope: { kind: 'price_overview' } } }],
+    [{ tool: 'knowledge', answerScope: { kind: 'price_overview' } }],
+  ]) assert.throws(() => parseUnderstanding({ ...plan, requests }, '说一下'), /Invalid assistant/u);
+});
 
 test('explicit identity context supplies product/platform quotes but cannot authorize other requirements or clearing', () => {
   const context = { product: ['gpt plus价格走势'], platform: ['gpt plus价格走势'] };

@@ -11,6 +11,8 @@ import type { StreamingCall } from '../src/ai/llm-runtime.js';
 import type { ClaimedJob } from '../src/jobs/jobs.repository.js';
 import type { CatalogOffer, CatalogTag } from '../src/catalog/catalog.repository.js';
 import { StructuredLogger } from '../src/observability/request-context.js';
+import { ASSISTANT_STYLE_PROMPT } from '@price-comparison/catalog/assistant-style';
+import { chatResponsePrompt, consultationPrompt } from '../src/assistant/assistant-consultation.js';
 
 const quoteNow = new Date('2026-10-31T12:00:00.000Z');
 
@@ -23,6 +25,7 @@ function harness(outputs: unknown[], text = '我主要用来学习', needs = emp
   let reviewCalls = 0;
   const prompts: string[] = [];
   const frames: Array<Parameters<StreamingCall>[0]['messages']> = [];
+  const responseFormats: Array<Parameters<StreamingCall>[0]['responseFormat']> = [];
   const logs: string[] = [];
   const repository = {
     readTurnContext: async () => ({
@@ -34,8 +37,9 @@ function harness(outputs: unknown[], text = '我主要用来学习', needs = emp
     finishModelRequest: async () => {},
     completeTurn: async (value: { reply: AssistantReply }) => { saved = value.reply; },
   } as unknown as AssistantRepository;
-  const call: StreamingCall = async ({ signal, maxOutputTokens, messages }) => {
+  const call: StreamingCall = async ({ signal, maxOutputTokens, messages, responseFormat }) => {
     frames.push(messages);
+    responseFormats.push(responseFormat);
     prompts.push(String(messages[0]?.content));
     signal.throwIfAborted();
     assert.equal(maxOutputTokens, 8192);
@@ -60,8 +64,216 @@ function harness(outputs: unknown[], text = '我主要用来学习', needs = emp
     run: (signal = new AbortController().signal) => new AssistantService(repository, catalog, call, 'mock', () => quoteNow,
       undefined, new StructuredLogger(line => logs.push(line))).runTurn(job, signal),
     repository, get saved() { return saved; }, get calls() { return calls; }, get reserved() { return reserved; },
-    get generationCalls() { return calls - reviewCalls; }, get reviewCalls() { return reviewCalls; }, prompts, logs, frames,
+    get generationCalls() { return calls - reviewCalls; }, get reviewCalls() { return reviewCalls; }, prompts, logs, frames, responseFormats,
   };
+}
+
+test('chat planning, answer generation and review use separate wire protocols and response styles', async () => {
+  const answer = '成品号用商家的账号，代充给自己的账号开会员。';
+  const state = harness([
+    { intent: 'answer', patch: {}, evidence: [], question: null, options: [] },
+    { answer: { text: answer } },
+  ], '成品号和代充有什么区别', emptyShoppingNeeds(), {}, [], undefined, undefined, 'chat');
+  await state.run();
+  assert.deepEqual(state.responseFormats, [{ type: 'json_object' }, undefined, { type: 'json_object' }]);
+  assert.match(state.prompts[0]!, /你只负责规划|本次只规划/u);
+  assert.doesNotMatch(state.prompts[0]!, /本轮也允许直接结束/u);
+  for (const fragment of [consultationPrompt, chatResponsePrompt, ASSISTANT_STYLE_PROMPT]) {
+    assert.ok(!state.prompts[0]!.includes(fragment), 'Planning must not acquire final-answer instructions');
+    assert.ok(state.prompts[1]!.includes(fragment), 'Generation must receive the natural-answer instructions');
+    assert.ok(!state.prompts[2]!.includes(fragment), 'Review must not acquire the generation output protocol');
+  }
+  assert.match(state.prompts[2]!, /独立审核员/u);
+  assert.doesNotMatch(state.prompts[2]!, /最后一条user消息才是本轮用户原文|background是服务端提供/u);
+  assert.equal(state.calls, 3);
+  assert.equal(state.reserved, 3);
+  assert.equal(state.generationCalls, 2);
+  assert.equal(state.reviewCalls, 1);
+  assert.equal(state.saved!.text, answer);
+});
+
+test('chat plan correction stays in JSON planning mode before generating and reviewing an answer', async () => {
+  const previous: AssistantReply = { kind: 'explanation', text: '继续聊。', needs: emptyShoppingNeeds(), cards: [], options: [] };
+  const invalid = { intent: 'recommend', patch: { preferences: ['lower_price'] },
+    evidence: [{ field: 'preferences', quote: '便宜' }], question: null, options: [] };
+  const state = harness([
+    invalid,
+    (input: { proposedPlan: unknown }) => {
+      assert.deepEqual(input.proposedPlan, invalid);
+      assert.equal(state.saved, null);
+      return { intent: 'answer', patch: {}, evidence: [], question: null, options: [] };
+    },
+    { answer: { text: '可以继续比较账号类型和使用条件。' } },
+  ], '接着说', emptyShoppingNeeds(), {}, [{ text: '便宜一点', reply: previous }], undefined, undefined, 'chat');
+  await state.run();
+  assert.deepEqual(state.responseFormats, [
+    { type: 'json_object' }, { type: 'json_object' }, undefined, { type: 'json_object' },
+  ]);
+  assert.match(state.prompts[1]!, /proposedPlan未通过引文校验/u);
+  for (const index of [0, 1]) {
+    for (const fragment of [consultationPrompt, chatResponsePrompt, ASSISTANT_STYLE_PROMPT]) {
+      assert.ok(!state.prompts[index]!.includes(fragment));
+    }
+    assert.doesNotMatch(state.prompts[index]!, /本轮也允许直接结束/u);
+  }
+  assert.equal(state.calls, 4);
+  assert.equal(state.reserved, 4);
+  assert.equal(state.generationCalls, 3);
+  assert.equal(state.reviewCalls, 1);
+  assert.deepEqual(state.saved!.needs, emptyShoppingNeeds());
+});
+
+test('web followups with a saved quote use pure JSON planning while keeping web answer style', async () => {
+  const previous: AssistantReply = { kind: 'recommendation', text: '之前查到了这条报价。',
+    needs: emptyShoppingNeeds(), options: [], cards: [{
+      standardProductId: '42', productId: '9', shopId: '3', title: 'Claude Pro', price: '30.00',
+      currency: 'CNY', detailPath: '/products/42', capturedAt: quoteNow.toISOString(), priceExpiresAt: null,
+      reasons: ['参考价格'], caveats: [], evidenceIds: ['price'],
+    }] };
+  const state = harness([
+    { intent: 'answer', patch: {}, evidence: [], question: null, options: [] },
+    (input: { previousQuotes: AssistantReply['cards'] }) => {
+      assert.equal(input.previousQuotes[0]!.price, '30.00');
+      return { answer: { text: '那条报价是30元。' } };
+    },
+  ], '刚才那条多少钱', emptyShoppingNeeds(), {
+    getProducts: async () => assert.fail('A quote explanation must not start a new lookup'),
+  }, [{ text: '查报价', reply: previous }]);
+  await state.run();
+  assert.deepEqual(state.responseFormats, [{ type: 'json_object' }, undefined, { type: 'json_object' }]);
+  assert.match(state.prompts[0]!, /本次只规划/u);
+  for (const fragment of [consultationPrompt, chatResponsePrompt, ASSISTANT_STYLE_PROMPT]) {
+    assert.ok(!state.prompts[0]!.includes(fragment));
+  }
+  assert.doesNotMatch(state.prompts[0]!, /本轮也允许直接结束/u);
+  assert.ok(state.prompts[1]!.includes(consultationPrompt));
+  assert.ok(state.prompts[1]!.includes(ASSISTANT_STYLE_PROMPT));
+  assert.ok(!state.prompts[1]!.includes(chatResponsePrompt));
+  assert.equal(state.calls, 3);
+  assert.equal(state.reserved, 3);
+  assert.equal(state.generationCalls, 2);
+  assert.equal(state.reviewCalls, 1);
+});
+
+test('web without quote history keeps direct answers and still uses a separate strict review', async () => {
+  const state = harness(['可以先休息一会儿。'], '今天有点累');
+  await state.run();
+  assert.deepEqual(state.responseFormats, [undefined, { type: 'json_object' }]);
+  assert.match(state.prompts[0]!, /本轮也允许直接结束/u);
+  assert.ok(state.prompts[0]!.includes(consultationPrompt));
+  assert.ok(state.prompts[0]!.includes(ASSISTANT_STYLE_PROMPT));
+  assert.ok(!state.prompts[0]!.includes(chatResponsePrompt));
+  assert.match(state.prompts[1]!, /独立审核员/u);
+  assert.ok(!state.prompts[1]!.includes(ASSISTANT_STYLE_PROMPT));
+  assert.doesNotMatch(state.prompts[1]!, /最后一条user消息才是本轮用户原文|background是服务端提供/u);
+  assert.equal(state.calls, 2);
+  assert.equal(state.reserved, 2);
+  assert.equal(state.generationCalls, 1);
+  assert.equal(state.reviewCalls, 1);
+  assert.equal(state.saved!.text, '可以先休息一会儿。');
+});
+
+for (const [mode, quoted] of [['chat', false], ['chat', true], ['assistant', true]] as const) {
+  test(`${mode} strict planning rejects a terminal answer before querying or saving (quote history: ${quoted})`, async () => {
+    const previous: AssistantReply = { kind: 'recommendation', text: '之前查到了报价。',
+      needs: emptyShoppingNeeds(), options: [], cards: [{
+        standardProductId: '42', productId: '9', shopId: '3', title: 'Claude Pro', price: '30.00',
+        currency: 'CNY', detailPath: '/products/42', capturedAt: quoteNow.toISOString(), priceExpiresAt: null,
+        reasons: ['参考价格'], caveats: [], evidenceIds: ['price'],
+      }] };
+    const state = harness([{ answer: { text: '还是之前那个价格。' } }], '重新查一下', emptyShoppingNeeds(), {
+      getProducts: async () => assert.fail('An invalid planner must not query'),
+    }, quoted ? [{ text: '查报价', reply: previous }] : [], undefined, undefined, mode);
+    await assert.rejects(state.run(), { validationReason: 'terminal_answer_schema' });
+    assert.deepEqual(state.responseFormats, [{ type: 'json_object' }]);
+    assert.equal(state.calls, 1);
+    assert.equal(state.reserved, 1);
+    assert.equal(state.reviewCalls, 0);
+    assert.equal(state.saved, null);
+  });
+}
+
+test('chat natural prose after follow-up tools retains the fourth logical slot for independent review', async () => {
+  let reads = 0;
+  const text = '站内有1个套餐，其中有ChatGPT Plus。';
+  const state = harness([
+    { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
+      requests: [{ tool: 'statistics', scope: 'catalog' }] },
+    (input: { toolsAllowed: boolean; observations: unknown[] }) => {
+      assert.equal(input.observations.length, 1);
+      assert.equal(input.toolsAllowed, true);
+      assert.equal(state.saved, null);
+      return { requests: [{ tool: 'products', scope: 'catalog' }] };
+    },
+    (input: { toolsAllowed: boolean; observations: unknown[]; facts: Array<{ id: string; title: string }> }) => {
+      assert.equal(input.observations.length, 2);
+      assert.equal(input.toolsAllowed, false);
+      assert.equal(state.saved, null);
+      return { answer: { text, evidenceIds: [input.facts.find(fact => fact.title === '公开商品')!.id] } };
+    },
+  ], '站内有多少商品？有哪些套餐？', emptyShoppingNeeds(), {
+    getCatalog: async () => {
+      reads++;
+      return { total: 1, offerTotal: 2, platformFacets: ['openai'], items: [
+        { id: '42', standardProductId: '42', name: 'ChatGPT Plus', platform: 'openai', kind: '会员',
+          productCount: 2, shopCount: 1, offers: [], minPrice: null, tags: [] },
+      ] };
+    },
+    getCoverage: async () => ({ shopCount: 1, productCount: 2 }),
+  }, [], undefined, [
+    (input: { review: { draft: string; allowCorrection: boolean; maxChars: number } }) => {
+      assert.equal(input.review.draft, text);
+      assert.equal(input.review.allowCorrection, false);
+      assert.equal(input.review.maxChars, 60);
+      assert.equal(state.saved, null);
+      assert.equal(reads, 2);
+      return { supported: true, feedback: '', correction: null };
+    },
+  ], 'chat');
+  await state.run();
+  assert.deepEqual(state.responseFormats, [{ type: 'json_object' }, undefined, undefined, { type: 'json_object' }]);
+  assert.doesNotMatch(state.prompts[2]!, /本轮是数据短答，只返回/u);
+  assert.equal(state.calls, 4);
+  assert.equal(state.reserved, 4);
+  assert.equal(state.generationCalls, 3);
+  assert.equal(state.reviewCalls, 1);
+  assert.equal(reads, 2);
+  assert.equal(state.saved!.text, text);
+  assert.deepEqual(state.saved!.needs, emptyShoppingNeeds());
+});
+
+for (const detailed of [false, true]) {
+  test(`chat ${detailed ? 'explicit detail' : 'ordinary explanation'} enforces its total authored prose budget`, async () => {
+    const messages = [
+      '先核对使用账号、交付条件与售后范围，确认每项条件适合自己的实际用途。',
+      '再看付款金额、订阅期限和退款规则，遇到不明确的条款先向商家确认后再决定。',
+    ];
+    assert.ok(messages.every(message => message.length <= 60));
+    assert.ok(messages.join('\n\n').length > 60);
+    const state = harness([
+      { intent: 'explain', patch: {}, evidence: [], question: null, options: [], ...(detailed ? { detail: true } : {}) },
+      { answer: { messages } },
+    ], detailed ? '详细解释如何比较报价的完整条件' : '比较报价要看什么', emptyShoppingNeeds(), {}, [], undefined, [
+      (input: { review: { maxChars: number; draft: string } }) => {
+        assert.equal(input.review.maxChars, detailed ? 500 : 60);
+        assert.equal(input.review.draft, messages.join('\n\n'));
+        return { supported: true, feedback: '', correction: null };
+      },
+    ], 'chat');
+    if (detailed) {
+      await state.run();
+      assert.deepEqual(state.saved!.messages, messages);
+    } else {
+      await assert.rejects(state.run(), { validationReason: 'consultation_review_length' });
+      assert.equal(state.saved, null);
+    }
+    assert.match(state.prompts[0]!, /只有用户明确要求详细说明/u);
+    assert.match(state.prompts[0]!, /普通解释、比较和追问也保持false/u);
+    assert.doesNotMatch(state.prompts[0]!, /需要解释、比较、分析结果/u);
+    assert.equal(state.calls, 3);
+    assert.equal(state.reserved, 3);
+    assert.equal(state.reviewCalls, 1);
+  });
 }
 
 test('conversation turns use native roles and a short historical fact can answer directly', async () => {
@@ -914,6 +1126,103 @@ test('planned quote consultation gives generation the same bounded historical qu
   assert.equal(next.calls, 3);
 });
 
+test('chat merchant followups plan without response instructions and then answer from the saved quote', async () => {
+  const fixture = shoppingFixture();
+  fixture.offer.shop = '夏天的风';
+  const initial = harness([
+    { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
+    { answer: { text: '一个月的账号30元。' }, selections: [{ productId: fixture.offer.productId, evidenceIds: ['c1e1'] }] },
+  ], '查报价', fixture.needs, fixture.catalog);
+  await initial.run();
+  const next = harness([
+    { intent: 'answer', patch: {}, evidence: [], question: null, options: [] },
+    (input: { previousQuotes: AssistantReply['cards'] }) => {
+      assert.equal(input.previousQuotes[0]!.offer!.shop, '夏天的风');
+      return { answer: { text: '那是卖账号的店名。' } };
+    },
+  ], '夏天的风是什么', fixture.needs, {
+    getProducts: async () => assert.fail('A merchant-name explanation does not need a fresh product query'),
+  }, [{ text: '查报价', reply: initial.saved! }], undefined, undefined, 'chat');
+  await next.run();
+  assert.equal(next.saved!.text, '那是卖账号的店名。');
+  assert.equal(next.calls, 3);
+  assert.doesNotMatch(next.prompts[0]!, /可直接回答|概念和闲聊用自然正文|用户可见表达|当前输出用于社交聊天/u);
+  assert.match(next.prompts[1]!, /用户可见表达/u);
+  assert.doesNotMatch(next.prompts[2]!, /用户可见表达/u, 'Review must follow its own protocol, not final-response instructions');
+});
+
+test('ordinary chat price answers have a small content budget and retain only an independently approved short correction', async () => {
+  const fixture = shoppingFixture();
+  const brief = '买一个月的现成账号，这里查到的是30元。';
+  const long = '这款成品号报价是30元，使用期限为30天。'.repeat(4);
+  const state = harness([
+    { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
+    { answer: { text: long } },
+  ], '最近什么价格', fixture.needs, fixture.catalog, [], undefined, [
+    (input: { review: { maxChars: number; draft: string } }) => {
+      assert.equal(input.review.maxChars, 60);
+      assert.equal(input.review.draft, long);
+      return { supported: false, feedback: '重复且冗长，只需要价位。', correction: { text: brief } };
+    },
+    { supported: true, feedback: '', correction: null },
+  ], 'chat');
+  await state.run();
+  assert.equal(state.saved!.text, brief);
+  assert.equal(state.calls, 4);
+});
+
+test('a verified shop identity can answer directly without adding product terms or another model call', async () => {
+  const fixture = shoppingFixture();
+  fixture.offer.shop = '夏天的风';
+  const initial = harness([
+    { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
+    { answer: { text: '这条报价30元。' }, selections: [{ productId: fixture.offer.productId, evidenceIds: ['c1e1'] }] },
+  ], '查报价', fixture.needs, fixture.catalog);
+  await initial.run();
+  const next = harness([{
+    intent: 'answer', patch: {}, evidence: [], question: null, options: [],
+    answerScope: { kind: 'shop_identity', name: '夏天的风' },
+  }], '夏天的风是什么', initial.saved!.needs, {
+    getProducts: async () => assert.fail('Known identity needs no lookup'),
+  }, [{ text: '查报价', reply: initial.saved! }], undefined, undefined, 'chat');
+  await next.run();
+  assert.match(next.saved!.text, /店名|店铺的名字/u);
+  assert.ok(next.saved!.text.length <= 20);
+  assert.doesNotMatch(next.saved!.text, /\d|质保|期限|成品号/u);
+  assert.equal(next.calls, 1);
+  assert.equal(next.reviewCalls, 0, 'This is a verified program fact, not unchecked model prose');
+  assert.deepEqual(next.saved!.needs, initial.saved!.needs);
+});
+
+test('price overview supplies one relevant example and never changes the user period or exposes old merchant prose', async () => {
+  const fixture = shoppingFixture();
+  fixture.needs.product = 'Claude Pro';
+  const old: AssistantReply = { kind: 'explanation', text: '旧店报价999元，质保很多天。',
+    needs: fixture.needs, options: [], cards: [] };
+  const state = harness([
+    { intent: 'quote', patch: {}, evidence: [], question: null, options: [], answerScope: [{ kind: 'price_overview' }] },
+    (input: { candidates: Array<{ source: { shop?: string; name: string } }>; sampleOnly: boolean; previousQuotes: unknown[] },
+      frames: Parameters<StreamingCall>[0]['messages']) => {
+      assert.equal(input.candidates.length, 1);
+      assert.equal(input.candidates[0]!.source.shop, undefined);
+      assert.equal(input.candidates[0]!.source.name, fixture.offer.name);
+      assert.equal(input.sampleOnly, true);
+      assert.deepEqual(input.previousQuotes, []);
+      assert.equal(frames.length, 3);
+      assert.doesNotMatch(String(frames[0]!.content), /正文用商家名区分报价|从中选最多3个互补报价/u);
+      return { answer: { text: '给自己的账号开一个月会员，查到的报价是30元。' } };
+    },
+  ], '最近什么价', fixture.needs, { ...fixture.catalog, getReferenceOffers: async () => [
+    { ...fixture.offer, productId: '10', name: 'Pro 年卡', price: '300.00', tags: [{ name: 'duration', value: 365 }] },
+    fixture.offer,
+  ] }, [{ text: '之前的价', reply: old }], undefined, undefined, 'chat');
+  await state.run();
+  assert.equal(state.saved!.cards.length, 1);
+  assert.equal(state.saved!.cards[0]!.price, '30.00');
+  assert.deepEqual(state.saved!.needs.requiredTags, []);
+  assert.equal(state.calls, 3);
+});
+
 test('a completed selection without its natural answer is an explicit fallback rather than a successful template', async () => {
   const fixture = shoppingFixture();
   const state = harness([
@@ -925,6 +1234,133 @@ test('a completed selection without its natural answer is an explicit fallback r
   assert.equal(state.saved!.cards[0]!.productId, fixture.offer.productId);
   assert.equal(state.generationCalls, 2);
   assert.equal(JSON.parse(state.logs[0]!).recovered, true);
+});
+
+test('price enquiries use temporary period filters and preserve permanent needs across annual and monthly followups', async () => {
+  const fixture = shoppingFixture();
+  const needs = { ...fixture.needs, product: 'Claude Pro', platform: 'anthropic',
+    requiredTags: [{ name: 'region', value: 'us' }, { name: 'duration', value: 30 }] };
+  fixture.offer.tags.push({ name: 'region', value: 'us' });
+  const annual = { ...fixture.offer, productId: '10', name: 'Pro 年卡', price: '300.00',
+    tags: [{ name: 'region', value: 'us' }, { name: 'duration', value: 365 }] };
+  const wrongRegion = { ...annual, productId: '11', price: '1.00',
+    tags: [{ name: 'region', value: 'tr' }, { name: 'duration', value: 365 }] };
+  const history: Array<{ text: string; reply: AssistantReply }> = [];
+  for (const [text, days, offer] of [
+    ['年卡呢', 365, annual], ['月卡呢', 30, fixture.offer], ['改成年卡呢', 365, annual],
+  ] as const) {
+    const state = harness([
+      { intent: 'quote', patch: { requiredTags: [{ name: 'duration', value: days }] },
+        evidence: [{ field: 'requiredTags', quote: text }], question: null, options: [],
+        answerScope: { kind: 'price_overview' } },
+      (input: { candidates: Array<{ productId: string }> }) => {
+        assert.deepEqual(input.candidates.map(item => item.productId), [offer.productId]);
+        return { answer: { text: `${days === 365 ? '一年' : '一个月'}的报价是${offer.price}元。` } };
+      },
+    ], text, needs, { ...fixture.catalog, getReferenceOffers: async () => [wrongRegion, annual, fixture.offer] },
+    history, undefined, undefined, 'chat');
+    await state.run();
+    assert.equal(state.saved!.kind, 'explanation', 'A price enquiry must not become a requirements confirmation');
+    assert.equal(state.saved!.cards[0]!.productId, offer.productId);
+    assert.deepEqual(state.saved!.needs, needs);
+    assert.equal(state.calls, 3);
+    history.push({ text, reply: state.saved! });
+  }
+});
+
+test('a price enquiry remembers the product topic without persisting temporary purchase conditions', async () => {
+  const fixture = shoppingFixture();
+  const needs = emptyShoppingNeeds();
+  const previous: AssistantReply = { kind: 'explanation', text: '一个月约30元。', needs, cards: [], options: [] };
+  const state = harness([
+    { intent: 'quote', patch: { product: 'Claude Pro' },
+      evidence: [{ field: 'product', quote: 'Claude Pro' }], question: null, options: [],
+      answerScope: { kind: 'price_overview' } },
+    { answer: { text: '查到一个月的报价是30元。' } },
+  ], '再查一下', needs, fixture.catalog, [{ text: 'Claude Pro什么价格', reply: previous }],
+  undefined, undefined, 'chat');
+  await state.run();
+  const topic = { ...needs, product: 'Claude Pro' };
+  assert.deepEqual(state.saved!.needs, topic);
+  assert.equal(state.saved!.cards.length, 1);
+  assert.equal(state.calls, 3);
+  const followup = harness([
+    { intent: 'quote', patch: {}, evidence: [], question: null, options: [] },
+    { answer: { text: '查到一个月的报价是30元。' } },
+  ], '再查一下', state.saved!.needs, fixture.catalog,
+  [{ text: '再查一下', reply: state.saved! }], undefined, undefined, 'chat');
+  await followup.run();
+  assert.equal(followup.saved!.kind, 'explanation');
+  assert.equal(followup.saved!.cards.length, 1);
+  assert.deepEqual(followup.saved!.needs, topic);
+  assert.equal(followup.calls, 3);
+});
+
+test('invalid period types get one bounded plan correction and still require independent answer review', async () => {
+  const fixture = shoppingFixture();
+  const needs = { ...fixture.needs, product: 'Claude Pro' };
+  const annual = { ...fixture.offer, name: 'Pro 年卡', price: '300.00', tags: [{ name: 'duration', value: 365 }] };
+  const badPlan = { intent: 'quote', patch: { requiredTags: [{ name: 'duration', value: '365' }] },
+    evidence: [{ field: 'requiredTags', quote: '年卡' }], question: null, options: [] };
+  const plan = { ...badPlan, patch: { requiredTags: [{ name: 'duration', value: 365 }] } };
+  const state = harness([badPlan, plan, { answer: { text: '查到一年的报价是300元。' } }],
+    '年卡呢', needs, { ...fixture.catalog, getReferenceOffers: async () => [annual] }, [],
+    undefined, undefined, 'chat');
+  await state.run();
+  assert.equal(state.saved!.cards[0]!.price, '300.00');
+  assert.deepEqual(state.saved!.needs, needs);
+  assert.equal(state.calls, 4);
+  assert.equal(state.reviewCalls, 1);
+  assert.deepEqual(state.responseFormats, [
+    { type: 'json_object' }, { type: 'json_object' }, undefined, { type: 'json_object' },
+  ]);
+  assert.match(state.prompts[1]!, /标签类型校验/u);
+  for (const corrected of [badPlan, { ...plan, evidence: [{ field: 'requiredTags', quote: '编造原文' }] }]) {
+    const invalid = harness([badPlan, corrected], '年卡呢', needs, {}, [], undefined, undefined, 'chat');
+    await assert.rejects(invalid.run(), /MODEL_INVALID_RESPONSE/u);
+    assert.equal(invalid.calls, 2, 'A failed correction cannot request a second correction');
+    assert.equal(invalid.saved, null);
+  }
+});
+
+test('price enquiries cannot clear the known product topic with null patches', async () => {
+  const fixture = shoppingFixture();
+  const needs = { ...fixture.needs, platform: 'anthropic', product: 'Claude Pro' };
+  for (const patch of [{ product: null }, { platform: null }, { product: null, platform: null }]) {
+    const state = harness([
+      { intent: 'quote', patch, evidence: Object.keys(patch).map(field => ({ field, quote: '再查一下' })),
+        question: null, options: [] },
+      { answer: { text: '查到一个月的报价是30元。' } },
+    ], '再查一下', needs, fixture.catalog, [], undefined, undefined, 'chat');
+    await state.run();
+    assert.equal(state.saved!.kind, 'explanation');
+    assert.equal(state.saved!.cards.length, 1);
+    assert.deepEqual(state.saved!.needs, needs);
+    assert.equal(state.calls, 3);
+  }
+});
+
+test('unknown or product-like shop names do not qualify for the direct identity answer', async () => {
+  const fixture = shoppingFixture();
+  const initial = harness([
+    { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
+    { answer: { text: '这条报价30元。' }, selections: [{ productId: fixture.offer.productId, evidenceIds: ['c1e1'] }] },
+  ], '查报价', fixture.needs, fixture.catalog);
+  await initial.run();
+  for (const name of ['未知店铺', initial.saved!.cards[0]!.title]) {
+    const previous = structuredClone(initial.saved!);
+    if (name !== '未知店铺') previous.cards[0]!.offer!.shop = name;
+    const state = harness([
+      { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
+        answerScope: { kind: 'shop_identity', name } },
+      { answer: { text: '仅凭这个名字还不能确定。' } },
+    ], `${name}是什么`, previous.needs, {}, [{ text: '查报价', reply: previous }],
+    undefined, undefined, 'chat');
+    await state.run();
+    assert.equal(state.calls, 3);
+    assert.equal(state.reviewCalls, 1);
+    assert.equal(state.saved!.text, '仅凭这个名字还不能确定。');
+  }
 });
 
 test('recommendation prose cannot cite a nonexistent candidate fact', async () => {
@@ -1075,10 +1511,10 @@ test('ambient participation keeps the caller instruction separate from human bac
   assert.deepEqual(state.saved?.needs, emptyShoppingNeeds());
   assert.deepEqual(state.saved?.sources ?? [], []);
   assert.equal(state.generationCalls, 2);
-  for (const prompt of state.prompts) {
+  for (const prompt of state.prompts.slice(0, state.generationCalls)) {
     assert.match(prompt, /不在回复中打印这些标识/u);
-    assert.match(prompt, /只有本轮userText可以授权购买条件变更/u);
-    assert.match(prompt, /不强行带出购物/u);
+    assert.match(prompt, /不能用其他成员的预算/u);
+    assert.match(prompt, /不强行转成选购/u);
     assert.doesNotMatch(prompt, /仅当background非空时采用|background为空或缺省时保留原有/u);
   }
 });

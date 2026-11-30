@@ -1,4 +1,4 @@
-import { ASSISTANT_LIMITS, type AssistantResponseMode, type ShoppingNeeds } from '@price-comparison/catalog/assistant-contract';
+import { ASSISTANT_LIMITS, type AssistantResponseMode, type ShoppingNeeds, type Understanding } from '@price-comparison/catalog/assistant-contract';
 import { OFFER_EVIDENCE_POLICY } from '../ai/offer-evidence-policy.js';
 import { renderConsultation } from './assistant-consultation.js';
 import type { AssistantFact } from './assistant-data.js';
@@ -13,6 +13,7 @@ type ReviewInput = {
   maxChars?: number;
   responseMode?: AssistantResponseMode;
   options?: string[];
+  answerScope?: Understanding['answerScope'];
   userText: string;
   remainingRequests: () => number;
   call: (system: string, input: Record<string, unknown> & { userText: string }) => Promise<unknown>;
@@ -29,7 +30,10 @@ ${OFFER_EVIDENCE_POLICY}
 supported=true只在整段正文的事实均有依据、范围正确且正文不超过maxChars字符时返回；不要因为引用编号合法、措辞流畅或草稿自称核实就批准。不要求无关的科普、全量条款、营销提醒或新的事实。正常闲聊、同理回应及不作保证的建议不需要商品证据，不为它们索要资料或添加免责声明。
 如有错误或正文超过maxChars，feedback简短指出问题。allowCorrection=true时，correction给出完整修正版，仅修改必要之处，保留正确事实和用户需要的取舍；仍用一两句自然中文，严格不超过maxChars，不重新罗列所有报价。evidenceIds最多12个不重复的已有facts编号，只选必要依据，不能创建编号、引用其他商品或扩展结论。allowCorrection=false时correction必须为null。
 draftOptions如有也必须逐项核对，问题与选项不能包含无依据的价格、库存或承诺；修正时只返回完整问题，原选项会被移除。
-responseMode=chat时，用户只会收到普通聊天消息，看不到卡片、按钮或详情面板。检查draftMessages是否像人在接话：每条一个完整意思，直接回答当前问题，必要的价格和适用条件写在消息里；不要字段清单、报告标题、卡片说明或把一篇长文机械切块。通常一两条短消息即可，不为凑数量拆句。每条不超过maxMessageChars，最多maxMessages条；formatValid=false必须修正。聊天修正版可用{"messages":["自然的短消息","确有必要的下一条"],"evidenceIds":[]}，与text二选一。
+responseMode=chat时，除了事实正确，还必须简短、自然、只回答当前所问；不能因为未超过上限就批准信息过载。用户只问价位时，不顺带年卡、店铺名单和逐店精确报价；解释名称时只说它是什么，不重讲报价条款。不使用“采集参考价”“结算数量”等后台词，不追加未被问及的库存和泛泛提醒；必要的事实范围可用“我这边查到的报价”等日常说法。
+聊天用“现成账号”“兑换码”等日常说法，不直接甩给用户“成品号”“CDK”等行话；这只是措辞调整，不能省略适用地区、设备或账号限制。
+answerScope.kind=price_overview时，提供的是一条当前查到的报价，不是最低价或全站价格区间，也不能凭它断言与上次价格相同。只需说明账号类型、期限和价钱，不补商家名或售后；“查到有”已说明范围，删除“这只是例子”“并非全站最低价”等多余尾句。同一期限不重复表述，不转述标题里的“稳”“稳定”等宣传词。这项范围提示不是事实证据，仍需按原始用户问题与报价核对。
+用户看不到卡片、按钮或详情面板。每条一个完整意思，必要的价格和适用条件写在消息里；不要字段清单、报告标题或把长文机械切块。能一句答清就结束，不为凑数量拆句。每条不超过maxMessageChars，最多maxMessages条；formatValid=false必须修正。聊天修正版可用{"messages":["自然的短消息","确有必要的下一条"],"evidenceIds":[]}，与text二选一。
 只输出JSON对象：{"supported":true,"feedback":"","correction":null}，或{"supported":false,"feedback":"具体错误","correction":{"text":"完整修正版","evidenceIds":["所用事实id"]}}。不能修正时correction为null。feedback最多1000字。批准时feedback必须为空且correction必须为null。不得输出其他字段、Markdown或解释。
 `;
 
@@ -43,7 +47,7 @@ export async function reviewAssistantAnswer(input: ReviewInput) {
   let answer = input.answer;
   let rendered = renderConsultation(answer, input.facts, input.requiredIds);
   const responseMode = input.responseMode ?? 'assistant';
-  if (Object.hasOwn(input.answer as object, 'factIds')) {
+  if (responseMode !== 'chat' && Object.hasOwn(input.answer as object, 'factIds')) {
     return { ...renderConsultation(answer, input.facts, input.requiredIds, responseMode),
       evidenceIds: (answer as { factIds: string[] }).factIds };
   }
@@ -53,8 +57,11 @@ export async function reviewAssistantAnswer(input: ReviewInput) {
   for (let round = 0; round < 2; round++) {
     if (input.remainingRequests() < 1) invalid('budget');
     const allowCorrection = round === 0 && input.remainingRequests() >= 2;
-    const authored = answer as { text?: string; messages?: string[] };
-    const fullText = authored.messages ? authored.messages.map(message => message.trim()).join('\n\n')
+    const authored = answer as { text?: string; messages?: string[]; factIds?: string[] };
+    const fullText = authored.factIds ? authored.factIds.map(id => {
+      const fact = input.facts.find(fact => fact.id === id)!;
+      return fact.summary ?? fact.text;
+    }).join('\n\n') : authored.messages ? authored.messages.map(message => message.trim()).join('\n\n')
       : typeof authored.text === 'string' ? authored.text.trim() : rendered.text;
     let delivery = rendered;
     let formatValid = true;
@@ -77,6 +84,7 @@ export async function reviewAssistantAnswer(input: ReviewInput) {
       ...(rendered.text !== fullText ? { displayedText: rendered.text } : {}),
       ...(previousQuotes.length ? { previousQuotes } : {}),
       ...(input.needs ? { needs: input.needs } : {}),
+      ...(input.answerScope ? { answerScope: input.answerScope } : {}),
     };
     const payload = { userText: input.userText, review };
     const size = () => Buffer.byteLength(JSON.stringify(payload));

@@ -83,6 +83,38 @@ test('program-selected facts do not require a prose reviewer', async () => {
   assert.equal(state.inputs.length, 0);
 });
 
+test('chat data facts still need a natural-language review before delivery', async () => {
+  let calls = 0;
+  const result = await reviewAssistantAnswer({
+    answer: { factIds: ['c1e1'] }, facts, quotes: [], userText: '多少钱', responseMode: 'chat',
+    maxChars: 60, remainingRequests: () => 2 - calls,
+    call: async (_system, input) => {
+      calls++;
+      const review = input.review as { draft: string; maxChars: number };
+      assert.equal(review.maxChars, 60);
+      if (calls === 1) {
+        assert.equal(review.draft, facts[0]!.text);
+        return { supported: false, feedback: '不要把内部字段当成聊天，直接说价钱。',
+          correction: { text: '查到的报价是42元。', evidenceIds: ['c1e1'] } };
+      }
+      assert.equal(review.draft, '查到的报价是42元。');
+      return supported;
+    },
+  });
+  assert.equal(calls, 2);
+  assert.equal(result.text, '查到的报价是42元。');
+});
+
+test('chat cannot evade its ordinary content budget with multiple messages or a long fact summary', async () => {
+  for (const answer of [{ messages: ['甲'.repeat(40), '乙'.repeat(40)] }, { factIds: ['long'] }]) {
+    await assert.rejects(reviewAssistantAnswer({
+      answer, facts: [{ id: 'long', title: '数据', text: '完整数据。', summary: '数据说明。'.repeat(20) }],
+      quotes: [], userText: '多少钱', responseMode: 'chat', maxChars: 60, remainingRequests: () => 1,
+      call: async () => supported,
+    }), { validationReason: 'consultation_review_length' });
+  }
+});
+
 test('invalid drafts and unsafe corrections are rejected before any later review', async () => {
   const invalid = fixture([], 2, { text: '现在有货。', evidenceIds: ['unknown'] });
   await assert.rejects(invalid.run(), { validationReason: 'consultation_unknown_evidence' });
