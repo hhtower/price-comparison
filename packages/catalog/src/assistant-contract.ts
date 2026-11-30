@@ -60,6 +60,7 @@ export const SHOPPING_NEEDS_FIELDS = ['purpose', 'platform', 'product', 'budget'
 
 export type Budget = { amount: string; currency: string; basis: 'purchase' | 'month' };
 export type AssistantBackgroundMessage = { speaker: string; text: string };
+export type AssistantResponseMode = 'assistant' | 'chat';
 export type ShoppingNeeds = {
   purpose: string | null;
   platform: string | null;

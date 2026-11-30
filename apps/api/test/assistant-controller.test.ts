@@ -12,6 +12,8 @@ import { AssistantModule } from '../src/assistant/assistant.module.js';
 import { AssistantRepository } from '../src/assistant/assistant.repository.js';
 import { RATE_LIMIT_STORE } from '../src/common/rate-limit.guard.js';
 import { DomainNotFoundError } from '../src/common/errors.js';
+import type { Kysely } from 'kysely';
+import type { DatabaseSchema } from '../src/database/types.js';
 
 const id = '11111111-1111-4111-8111-111111111111';
 const token = 'a'.repeat(43);
@@ -24,7 +26,7 @@ afterEach(() => { process.env = { ...originalEnvironment }; });
 function enabled() {
   Object.assign(process.env, { ASSISTANT_ENABLED: 'true', ASSISTANT_MODEL: 'mock', AI_BASE_URL: 'http://localhost', AI_API_KEY: 'mock' });
 }
-function fixture() {
+function fixture(expectedInput: unknown = input) {
   const headers = new Map<string, string>();
   const reply = { header(name: string, value: string) { headers.set(name.toLowerCase(), value); return this; },
     code(value: number) { this.statusCode = value; return this; }, statusCode: 200 };
@@ -43,7 +45,7 @@ function fixture() {
     },
     async acceptTurn(sessionId: string, accessToken: string, value: unknown) {
       await this.readSession(sessionId, accessToken);
-      assert.deepEqual(value, input);
+      assert.deepEqual(value, expectedInput);
       return { snapshot, created: accepted++ === 0 };
     },
     async cancelTurn(sessionId: string, turnId: string, accessToken: string) {
@@ -57,6 +59,30 @@ function fixture() {
   return { controller, reply: reply as never, headers, repo, creates: () => creates };
 }
 const hasStatus = (status: number) => (error: unknown) => error instanceof HttpException && error.getStatus() === status;
+
+for (const responseMode of ['assistant', 'chat'] as const) {
+  test(`turn API forwards ${responseMode} response mode without changing user text or exposing it in snapshots`, async () => {
+    enabled();
+    const value = { ...input, responseMode };
+    const { controller, reply } = fixture(value);
+    const result = await controller.send(id, authorization, value, {}, reply);
+    assert.equal(result.created, true);
+    assert.equal(result.snapshot.inputText, input.text);
+    assert.equal(Object.hasOwn(result.snapshot, 'responseMode'), false);
+  });
+}
+
+test('response mode rejects invalid values at API and repository boundaries before acceptance', async () => {
+  enabled();
+  const { controller, reply } = fixture();
+  const repository = new AssistantRepository({} as Kysely<DatabaseSchema>);
+  for (const responseMode of [undefined, null, '', 'CHAT', 'system', 'assistant\n', 0, false, [], {}]) {
+    const value = { ...input, responseMode };
+    await assert.rejects(controller.send(id, authorization, value, {}, reply), hasStatus(400));
+    await assert.rejects(repository.acceptTurn(id, token, value as Parameters<AssistantRepository['acceptTurn']>[2]),
+      error => Reflect.get(error as object, 'code') === 'ASSISTANT_INVALID_INPUT');
+  }
+});
 
 test('status is public, defaults disabled, exposes no configuration and is not cached', () => {
   delete process.env.ASSISTANT_ENABLED;

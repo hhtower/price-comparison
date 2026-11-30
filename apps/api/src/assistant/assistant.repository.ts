@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely, type Selectable } from 'kysely';
-import { ASSISTANT_LIMITS, emptyShoppingNeeds, validateAssistantBackground, validateAssistantReply, validateShoppingNeeds, type AssistantBackgroundMessage, type AssistantReply, type TurnSnapshot, type SessionSnapshot } from '@price-comparison/catalog/assistant-contract';
+import { ASSISTANT_LIMITS, emptyShoppingNeeds, validateAssistantBackground, validateAssistantReply, validateShoppingNeeds, type AssistantBackgroundMessage, type AssistantReply, type AssistantResponseMode, type TurnSnapshot, type SessionSnapshot } from '@price-comparison/catalog/assistant-contract';
 import { isCanonicalProductTag } from '@price-comparison/catalog/product-tag-policy';
 import { DATABASE } from '../database/database.providers.js';
 import { jsonb, type DatabaseSchema, type AssistantTurnTable, type JsonValue } from '../database/types.js';
@@ -86,15 +86,19 @@ export class AssistantRepository {
     return turnSnapshot(row);
   }
 
-  async acceptTurn(id: string, token: string, input: { clientMessageId: string; expectedRevision: number; text: string },
+  async acceptTurn(id: string, token: string, input: {
+    clientMessageId: string; expectedRevision: number; text: string; responseMode?: AssistantResponseMode;
+  },
     background: AssistantBackgroundMessage[] = []) {
-    if (!input || Object.keys(input).some(key => !['clientMessageId', 'expectedRevision', 'text'].includes(key))
+    if (!input || Object.keys(input).some(key => !['clientMessageId', 'expectedRevision', 'text', 'responseMode'].includes(key))
+      || (Object.hasOwn(input, 'responseMode') && input.responseMode !== 'assistant' && input.responseMode !== 'chat')
       || typeof input.text !== 'string' || !input.text.trim() || input.text.length > 2000
       || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(input.text)
       || typeof input.clientMessageId !== 'string' || !uuid.test(input.clientMessageId)
       || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0) {
       throw new DomainValidationError('ASSISTANT_INVALID_INPUT', '请发送不超过2000字的完整问题');
     }
+    const responseMode = input.responseMode ?? 'assistant';
     try { background = validateAssistantBackground(background); }
     catch { throw new DomainValidationError('ASSISTANT_INVALID_INPUT', '群聊背景格式无效或超出限制'); }
     this.session(id, token);
@@ -107,6 +111,7 @@ export class AssistantRepository {
         .where('client_message_id', '=', input.clientMessageId).executeTakeFirst();
       if (previous) {
         if (previous.input_text !== input.text || previous.expected_revision !== input.expectedRevision
+          || previous.response_mode !== responseMode
           || !isDeepStrictEqual(previous.background ?? [], background)) throw conflict();
         return { snapshot: turnSnapshot(previous), created: false };
       }
@@ -116,7 +121,8 @@ export class AssistantRepository {
       if (active) throw conflict();
       const turn = await tx.insertInto('assistant_turns').values({
         session_id: id, client_message_id: input.clientMessageId, expected_revision: input.expectedRevision,
-        input_text: input.text, background: encoded(background), deadline_at: new Date(Date.now() + ASSISTANT_LIMITS.turnDeadlineMs),
+        input_text: input.text, background: encoded(background), response_mode: responseMode,
+        deadline_at: new Date(Date.now() + ASSISTANT_LIMITS.turnDeadlineMs),
         model: null, error_code: null, claimed_by: null, claim_token: null, lease_until: null,
         started_at: null, finished_at: null,
       }).returningAll().executeTakeFirstOrThrow();
@@ -177,7 +183,7 @@ export class AssistantRepository {
       .where('status', '=', 'succeeded').orderBy('id', 'desc').limit(6).execute();
     return {
       snapshot: turnSnapshot(row), deadlineAt: row.deadline_at, ...persistedNeeds(session.needs),
-      background: validateAssistantBackground(row.background ?? []),
+      background: validateAssistantBackground(row.background ?? []), responseMode: row.response_mode,
       history: history.reverse().map(item => ({ text: item.input_text, reply: persistedReply(item.reply) })),
     };
   }

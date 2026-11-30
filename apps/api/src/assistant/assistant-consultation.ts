@@ -1,4 +1,4 @@
-import { ASSISTANT_LIMITS, type AssistantReply } from '@price-comparison/catalog/assistant-contract';
+import { ASSISTANT_LIMITS, type AssistantReply, type AssistantResponseMode } from '@price-comparison/catalog/assistant-contract';
 import { PURCHASE_GUIDE_CONTENT, PURCHASE_GUIDE_FIELDS } from '@price-comparison/catalog/purchase-guide-content';
 import { ASSISTANT_CAPABILITIES } from './assistant-capabilities.js';
 import type { AssistantFact } from './assistant-data.js';
@@ -31,6 +31,14 @@ facts.text默认只提供面向本轮的简短内容，完整依据由程序另�
 用户问为什么便宜，但只有历史最低价：“单看最低价还说不准，得看具体是哪条商品、什么条件。”
 用户随口说很累：“那先歇一会儿，别硬撑。”
 概念解释、建议和闲聊可直接输出自然正文。需要引用依据时返回{"answer":{"text":"自己的回答","evidenceIds":["依据id"]}}；与factIds二选一，不能混合字段。需要selections时，在同一个JSON中返回selections与answer。每个引用列表最多12个不重复的已提供事实id。只读补查遵循工具协议。正文不输出链接、HTML、图片、表格、事实编号或内部术语，不把指南例子当实时报价。
+`;
+
+export const chatResponsePrompt = `
+当前输出用于社交聊天，不是网页AI助手。用户看不到卡片、详情面板或选择按钮；内部selections仅供保存报价依据，不会展示成卡片。
+直接接着用户的话说，通常一条短消息即可；确有两个不同意思时才分两条。需要详细说明时也只说当前最重要的几点，不写报告或一次讲完所有可能问题。不要把长文按字数机械切块。
+用{"answer":{"messages":["自然、完整的短消息"],"evidenceIds":[]}}表达。messages为1至3条，每条最多${ASSISTANT_LIMITS.messageMaxChars}字符，尽量一两句；不要标题、字段清单、编号表格或“请看卡片/展开详情”。引用evidenceIds可省略，引用时只用已有id，最多12个。已有单一事实能回答时也可用factIds。
+用户选购时在消息里说清实际选择与必要的价格、类别或条件，不依赖卡片补充；不要逐条复述所有商家资料。普通承接只说新结论或变化，不重新解释前文已说过的概念。
+用户要链接时引用对应已有facts的id；程序负责附上有效来源，正文不编造网址。消息不输出协议、内部编号或审核过程。工具和需求变更仍遵循原协议。
 `;
 
 export function consultationKnowledge(now: Date): Array<Omit<AssistantFact, 'id'>> {
@@ -83,16 +91,22 @@ function splitMessages(text: string, limit: number = ASSISTANT_LIMITS.messageMax
   });
 }
 
-export function renderConsultation(value: unknown, facts: AssistantFact[], requiredIds: string[] = []):
+export function renderConsultation(value: unknown, facts: AssistantFact[], requiredIds: string[] = [],
+  responseMode: AssistantResponseMode = 'assistant'):
 Pick<AssistantReply, 'text' | 'messages' | 'sources' | 'details'> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) invalid('schema');
   const answer = value as Record<string, unknown>;
   const direct = Object.hasOwn(answer, 'factIds');
+  const authoredMessages = Object.hasOwn(answer, 'messages');
   if (direct ? Object.keys(answer).length !== 1 || !Array.isArray(answer.factIds)
-    : Object.keys(answer).length !== 2 || !Object.hasOwn(answer, 'text') || !Object.hasOwn(answer, 'evidenceIds')
-      || typeof answer.text !== 'string' || !Array.isArray(answer.evidenceIds)) invalid('schema');
-  const ids = Array.from((direct ? answer.factIds : answer.evidenceIds) as unknown[]);
-  const prose = direct ? '' : answer.text as string;
+    : Object.keys(answer).some(key => key !== (authoredMessages ? 'messages' : 'text') && key !== 'evidenceIds')
+      || (authoredMessages ? !Array.isArray(answer.messages) : !Object.hasOwn(answer, 'text') || typeof answer.text !== 'string')
+      || Object.hasOwn(answer, 'evidenceIds') && !Array.isArray(answer.evidenceIds)) invalid('schema');
+  const parts = authoredMessages ? Array.from(answer.messages as unknown[]) : undefined;
+  if (parts && (!parts.length || parts.length > ASSISTANT_LIMITS.messagesMax
+    || parts.some(part => typeof part !== 'string' || !part.trim()))) invalid('schema');
+  const ids = Array.from((direct ? answer.factIds : answer.evidenceIds ?? []) as unknown[]);
+  const prose = direct ? '' : parts ? (parts as string[]).join('\n\n') : answer.text as string;
   if (!direct && !prose.trim()) invalid('empty_text');
   if (prose.length > ASSISTANT_LIMITS.replyMaxChars) invalid('text_size');
   if (ids.length > 12 || direct && !ids.length) invalid('evidence_count');
@@ -104,8 +118,12 @@ Pick<AssistantReply, 'text' | 'messages' | 'sources' | 'details'> {
   const brief = (fact: AssistantFact) => fact.summary ?? fact.text;
   const completeText = direct ? (ids as string[]).map(id => brief(byId.get(id)!)).join('\n\n') : prose.trim();
   if (unsafe.test(completeText)) invalid('unsafe_text');
-  let messages = splitMessages(completeText);
+  let messages = responseMode === 'chat'
+    ? (parts ? parts as string[] : completeText.split(/\n\s*\n/u)).map(message => message.trim())
+    : splitMessages(completeText);
   if (!messages.length) invalid('empty_text');
+  if (responseMode === 'chat' && (messages.length > ASSISTANT_LIMITS.messagesMax
+    || messages.some(message => message.length > ASSISTANT_LIMITS.messageMaxChars))) invalid('chat_size');
   if (messages.length > ASSISTANT_LIMITS.messagesMax) {
     const compact: string[] = [];
     for (const message of messages) {
@@ -126,12 +144,18 @@ Pick<AssistantReply, 'text' | 'messages' | 'sources' | 'details'> {
   const groups = new Set([...used].flatMap(id => byId.get(id)!.group ? [byId.get(id)!.group!] : []));
   for (const fact of facts) if (fact.group && groups.has(fact.group)) used.add(fact.id);
   const missingCritical = critical.filter(fact => !direct || !ids.includes(fact.id));
-  const overflow = messages.length + (missingCritical.length ? 1 : 0) > ASSISTANT_LIMITS.messagesMax;
+  const overflow = messages.length + (responseMode === 'chat' ? missingCritical.length : Number(missingCritical.length > 0))
+    > ASSISTANT_LIMITS.messagesMax;
+  if (responseMode === 'chat' && overflow) invalid('chat_size');
   const notices = overflow ? critical : missingCritical;
   const criticalNotice = notices.length === 1 && brief(notices[0]!).length <= ASSISTANT_LIMITS.messageMaxChars - 12
     ? brief(notices[0]!) : notices.length
       ? '部分查询未能完成或需要确认条件，不能据此判断数量或价格。具体原因可展开查看。' : '';
-  if (criticalNotice) messages.push(criticalNotice);
+  if (responseMode === 'chat') {
+    const noticeMessages = notices.map(brief);
+    if (noticeMessages.some(message => message.length > ASSISTANT_LIMITS.messageMaxChars)) invalid('chat_size');
+    messages.push(...noticeMessages);
+  } else if (criticalNotice) messages.push(criticalNotice);
   if (overflow) messages = [...messages.slice(0, ASSISTANT_LIMITS.messagesMax - 1),
     `${criticalNotice}${criticalNotice ? '\n' : ''}完整回答见详情。`];
   const text = messages.join('\n\n');

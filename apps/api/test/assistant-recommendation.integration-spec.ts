@@ -130,6 +130,8 @@ test('real catalog recommendation persists canonical UTC cards from PostgreSQL o
       .where('id', '=', BigInt(accepted.snapshot.id)).executeTakeFirstOrThrow();
     assert.ok(queued.deadline_at.getTime() > Date.now(), 'turn deadline remains on real database time');
     let requests = 0;
+    let generationRequests = 0;
+    let reviewRequests = 0;
     const contentChunks: number[] = [];
     const service = new AssistantService(repository, catalog, createStreamingCall({
       AI_BASE_URL: 'http://model.invalid/v1', AI_API_KEY: 'local-mock-only', AI_TIMEOUT_MS: '5000',
@@ -140,10 +142,19 @@ test('real catalog recommendation persists canonical UTC cards from PostgreSQL o
       assert.equal(request.model, 'recommendation-mock');
       const prompt = JSON.parse(request.messages.at(-2).content);
       const call = ++requests;
-      assert.ok(call <= 2, 'one recommendation must not start a third model request');
+      assert.ok(call <= 3, 'an approved recommendation uses two generation requests and one review');
       assert.equal(await redis!.hlen(concurrencyKey), 0, 'assistant model calls do not acquire shared concurrency');
       let output: string;
-      if (call === 1) {
+      if (prompt.review) {
+        reviewRequests++;
+        assert.deepEqual(request.response_format, { type: 'json_object' });
+        assert.equal(prompt.review.draft, '这条报价可以先看，具体条件见商品详情。');
+        assert.equal(prompt.review.maxChars, 160);
+        assert.equal(prompt.review.quotes.length, 1);
+        assert.equal(prompt.review.quotes[0].productId, String(source.id));
+        assert.equal(request.messages.at(-1).content, 'anthropic coding');
+        output = JSON.stringify({ supported: true, feedback: '', correction: null });
+      } else if (++generationRequests === 1) {
         assert.equal(request.messages.at(-1).content, 'anthropic coding');
         output = JSON.stringify({
           intent: 'recommend', patch: { platform: 'anthropic', purpose: 'coding' },
@@ -151,6 +162,7 @@ test('real catalog recommendation persists canonical UTC cards from PostgreSQL o
           question: null, options: [],
         });
       } else {
+        assert.equal(generationRequests, 2);
         assert.equal(prompt.candidates.length, 1);
         const candidate = prompt.candidates[0];
         assert.equal(candidate.productId, String(source.id));
@@ -196,8 +208,10 @@ test('real catalog recommendation persists canonical UTC cards from PostgreSQL o
     assert.deepEqual(validateSessionSnapshot(restored), restored);
     assert.equal(restored.revision, 1);
     assert.equal(restored.needs.purpose, 'coding');
-    assert.equal(requests, 2);
-    assert.deepEqual(contentChunks, [3, 3]);
+    assert.equal(requests, 3);
+    assert.equal(generationRequests, 2);
+    assert.equal(reviewRequests, 1);
+    assert.deepEqual(contentChunks, [3, 3, 3]);
     const reply = restored.turns[0]!.reply!;
     assert.equal(reply.kind, 'recommendation');
     assert.equal(reply.cards.length, 1);
@@ -223,9 +237,9 @@ test('real catalog recommendation persists canonical UTC cards from PostgreSQL o
     const stored = await database.selectFrom('assistant_turns').selectAll()
       .where('id', '=', BigInt(accepted.snapshot.id)).executeTakeFirstOrThrow();
     assert.deepEqual(stored.reply, reply);
-    assert.equal(stored.requests_started, 2);
+    assert.equal(stored.requests_started, 3);
     assert.equal(stored.request_in_flight, false);
     assert.ok(Array.isArray(stored.usage));
-    assert.equal(stored.usage.length, 2);
+    assert.equal(stored.usage.length, 3);
     assert.equal(await redis.hlen(concurrencyKey), 0);
   });

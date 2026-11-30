@@ -7,6 +7,7 @@ import { jsonb, type DatabaseSchema, type JsonValue } from '../src/database/type
 import { up } from '../src/database/migrations/027_assistant_20261031.js';
 import { up as upgradeSteps, down as downgradeSteps } from '../src/database/migrations/065_assistant_steps_20261128.js';
 import { up as upgradeBackground, down as downgradeBackground } from '../src/database/migrations/066_assistant_background_20261128.js';
+import { up as upgradeResponseMode, down as downgradeResponseMode } from '../src/database/migrations/069_assistant_response_mode_20261130.js';
 import { AssistantRepository } from '../src/assistant/assistant.repository.js';
 import { JobsRepository } from '../src/jobs/jobs.repository.js';
 import { AssistantService } from '../src/assistant/assistant.service.js';
@@ -29,6 +30,7 @@ before(async () => {
   await up(db);
   await upgradeSteps(db);
   await upgradeBackground(db);
+  await upgradeResponseMode(db);
   repository = new AssistantRepository(db);
   jobs = new JobsRepository(db);
 });
@@ -44,6 +46,81 @@ const reply = (): AssistantReply => ({
   kind: 'question', text: '主要用来做什么？', options: ['学习', '写代码'],
   needs: emptyShoppingNeeds(), cards: [],
 });
+
+test('response mode migration backfills old turns and enforces default, non-null and allowed values', async () => {
+  const session = await repository.createSession();
+  await db.transaction().execute(async tx => {
+    await downgradeResponseMode(tx);
+    const legacy = await sql<{ id: bigint }>`insert into assistant_turns
+      (session_id, client_message_id, expected_revision, input_text, status, deadline_at)
+      values (${session.sessionId}::uuid, ${randomUUID()}::uuid, 0, 'legacy original', 'cancelled', now())
+      returning id`.execute(tx);
+    await upgradeResponseMode(tx);
+    const row = await tx.selectFrom('assistant_turns').selectAll().where('id', '=', legacy.rows[0]!.id).executeTakeFirstOrThrow();
+    assert.equal(row.response_mode, 'assistant');
+    assert.equal(row.input_text, 'legacy original');
+    assert.deepEqual(row.background, []);
+    const inserted = await sql<{ response_mode: string }>`insert into assistant_turns
+      (session_id, client_message_id, expected_revision, input_text, status, deadline_at)
+      values (${session.sessionId}::uuid, ${randomUUID()}::uuid, 0, 'new default', 'cancelled', now())
+      returning response_mode`.execute(tx);
+    assert.equal(inserted.rows[0]!.response_mode, 'assistant');
+    await sql`update assistant_turns set response_mode = 'chat' where id = ${row.id}`.execute(tx);
+    assert.equal((await tx.selectFrom('assistant_turns').select('response_mode')
+      .where('id', '=', row.id).executeTakeFirstOrThrow()).response_mode, 'chat');
+    for (const value of ['', 'CHAT', 'system', null]) {
+      await sql`savepoint invalid_response_mode`.execute(tx);
+      await assert.rejects(sql`update assistant_turns set response_mode = ${value} where id = ${row.id}`.execute(tx),
+        value === null ? /null value/u : /assistant_turns_response_mode_check/u);
+      await sql`rollback to savepoint invalid_response_mode`.execute(tx);
+      await sql`release savepoint invalid_response_mode`.execute(tx);
+    }
+  });
+  await repository.deleteSession(session.sessionId, session.accessToken);
+});
+
+for (const responseMode of [undefined, 'assistant', 'chat'] as const) {
+  test(`response mode ${responseMode ?? 'default'} persists unchanged through duplicate acceptance and worker context`, async () => {
+    const session = await repository.createSession();
+    const message = { ...input('Original user message\nwith unchanged context'),
+      ...(responseMode === undefined ? {} : { responseMode }) };
+    const background = [{ speaker: 'member', text: 'Original background' }];
+    const accepted = await repository.acceptTurn(session.sessionId, session.accessToken, message, background);
+    const mode = responseMode ?? 'assistant';
+    const stored = await db.selectFrom('assistant_turns').selectAll()
+      .where('id', '=', BigInt(accepted.snapshot.id)).executeTakeFirstOrThrow();
+    assert.equal(stored.response_mode, mode);
+    assert.equal(stored.input_text, message.text);
+    assert.deepEqual(stored.background, background);
+    const repeated = await repository.acceptTurn(session.sessionId, session.accessToken,
+      { ...message, responseMode: mode }, background);
+    assert.equal(repeated.created, false);
+    assert.deepEqual(repeated.snapshot, accepted.snapshot);
+    if (mode === 'assistant') {
+      const { responseMode: _mode, ...withoutMode } = { ...message, responseMode: mode };
+      assert.equal((await repository.acceptTurn(session.sessionId, session.accessToken, withoutMode, background)).created, false);
+    }
+    await assert.rejects(repository.acceptTurn(session.sessionId, session.accessToken,
+      { ...message, responseMode: mode === 'assistant' ? 'chat' : 'assistant' }, background),
+    error => Reflect.get(error as object, 'code') === 'ASSISTANT_REVISION_CONFLICT');
+    if (mode === 'chat') {
+      const { responseMode: _mode, ...withoutMode } = message;
+      await assert.rejects(repository.acceptTurn(session.sessionId, session.accessToken, withoutMode, background),
+        error => Reflect.get(error as object, 'code') === 'ASSISTANT_REVISION_CONFLICT');
+    }
+    const claim = await claimTurn(accepted.snapshot.id);
+    const context = await repository.readTurnContext(accepted.snapshot.id, claim.claimed_by, String(claim.row.claim_token));
+    assert.equal(context.responseMode, mode);
+    assert.equal(context.snapshot.inputText, message.text);
+    assert.deepEqual(context.background, background);
+    assert.deepEqual(context.needs, emptyShoppingNeeds());
+    assert.equal(Object.hasOwn(context.snapshot, 'responseMode'), false);
+    assert.equal((await db.selectFrom('assistant_turns').select('id').where('session_id', '=', session.sessionId).execute()).length, 1);
+    assert.deepEqual(validateSessionSnapshot(await repository.readSession(session.sessionId, session.accessToken)).needs,
+      emptyShoppingNeeds());
+    await repository.deleteSession(session.sessionId, session.accessToken);
+  });
+}
 
 test('background migration backfills legacy turns and defaults subsequent inserts to an empty array', async () => {
   const session = await repository.createSession();
@@ -298,9 +375,27 @@ test('validated clarification saves a question and accepts the next selection at
   const claim = await claimTurn(accepted.snapshot.id);
   const understanding = { intent: 'clarify', patch: {}, evidence: [],
     question: '你想了解哪个平台或套餐？', options: ['Claude'] };
-  const model = createStreamingCall({ AI_BASE_URL: 'http://model.invalid/v1', AI_API_KEY: 'local-mock' }, async () =>
-    new Response(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: JSON.stringify(understanding) }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
-      { headers: { 'content-type': 'text/event-stream' } }));
+  let modelRequests = 0;
+  const model = createStreamingCall({ AI_BASE_URL: 'http://model.invalid/v1', AI_API_KEY: 'local-mock' }, async (_url, init) => {
+    const request = JSON.parse(String(init?.body));
+    const prompt = JSON.parse(request.messages.at(-2).content);
+    assert.equal(request.stream, true);
+    assert.equal(++modelRequests, prompt.review ? 2 : 1);
+    if (prompt.review) {
+      assert.deepEqual(request.response_format, { type: 'json_object' });
+      assert.equal(prompt.review.draft, understanding.question);
+      assert.deepEqual(prompt.review.draftOptions, understanding.options);
+      const pending = await repository.readSession(session.sessionId, session.accessToken);
+      assert.equal(pending.revision, 0);
+      assert.equal(pending.turns[0]?.reply, null);
+      assert.deepEqual(pending.needs, emptyShoppingNeeds());
+    }
+    const content = JSON.stringify(prompt.review ? { supported: true, feedback: '', correction: null } : understanding);
+    return new Response(`data: ${JSON.stringify({
+      choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 },
+    })}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+  });
   const service = new AssistantService(repository, {} as CatalogService, model, 'mock');
   await service.runTurn(claim, new AbortController().signal);
   const stored = validateSessionSnapshot(await repository.readSession(session.sessionId, session.accessToken));
@@ -309,10 +404,15 @@ test('validated clarification saves a question and accepts the next selection at
   assert.equal(stored.turns[0]?.reply?.kind, 'question');
   assert.ok(stored.turns[0]?.reply?.options.includes('Claude'));
   assert.deepEqual(stored.needs, emptyShoppingNeeds());
-  const row = await db.selectFrom('assistant_turns').select(['request_in_flight', 'requests_started'])
+  const row = await db.selectFrom('assistant_turns').select(['request_in_flight', 'requests_started', 'usage'])
     .where('id', '=', claim.id).executeTakeFirstOrThrow();
   assert.equal(row.request_in_flight, false);
-  assert.equal(Number(row.requests_started), 1);
+  assert.equal(Number(row.requests_started), 2);
+  assert.equal(modelRequests, 2);
+  assert.deepEqual(row.usage, [
+    { promptTokens: 10, completionTokens: 20, totalTokens: 30 },
+    { promptTokens: 10, completionTokens: 20, totalTokens: 30 },
+  ]);
   await jobs.complete('assistant_turn', claim.id, claim.claimed_by);
   const next = await repository.acceptTurn(session.sessionId, session.accessToken, { ...input('Claude'), expectedRevision: 1 });
   const nextClaim = await claimTurn(next.snapshot.id);

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { open, readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { parseEnv } from 'node:util';
 import { test } from 'node:test';
-import { ASSISTANT_LIMITS, emptyShoppingNeeds, type AssistantReply } from '@price-comparison/catalog/assistant-contract';
+import { ASSISTANT_LIMITS, emptyShoppingNeeds, validateAssistantReply, type AssistantReply } from '@price-comparison/catalog/assistant-contract';
 import { readAssistantConfig } from '../src/assistant/assistant.config.js';
 import { AssistantService } from '../src/assistant/assistant.service.js';
 import type { AssistantRepository } from '../src/assistant/assistant.repository.js';
@@ -33,12 +34,32 @@ const cases = [
 test('live assistant replies using the explicitly selected env file', { skip: !envFile }, async t => {
   const outputPath = process.env.ASSISTANT_EVAL_OUTPUT;
   assert.ok(outputPath, 'ASSISTANT_EVAL_OUTPUT must name a new report file');
+  const responseMode = process.env.ASSISTANT_EVAL_MODE ?? 'assistant';
+  assert.ok(responseMode === 'assistant' || responseMode === 'chat', 'Choose assistant or chat response mode');
+  const selectedIds = process.env.ASSISTANT_EVAL_ONLY?.split(',') ?? cases.map(scenario => scenario.id);
+  assert.ok(selectedIds.length && selectedIds.every(id => cases.some(scenario => scenario.id === id)));
+  assert.equal(new Set(selectedIds).size, selectedIds.length);
+  const selectedCases = cases.filter(scenario => selectedIds.includes(scenario.id));
   const config = readAssistantConfig(parseEnv(await readFile(envFile!, 'utf8')));
   assert.ok(config.enabled && config.model, 'The selected env file must enable the assistant');
   const diagnostics: unknown[] = [];
   const call = createStreamingCall(config.environment, undefined, { log: (event, data) => diagnostics.push({ event, data }) });
   const report = await open(outputPath, 'wx');
   const history: Array<{ text: string; reply: AssistantReply }> = [];
+  const replayFile = process.env.ASSISTANT_EVAL_REPLAY;
+  if (replayFile) {
+    const previous = (await readFile(replayFile, 'utf8')).trim().split(/\r?\n/u).map(line => JSON.parse(line));
+    assert.equal(previous[0].syntheticData, true);
+    assert.equal(previous[0].fixtureDate, fixtureDate.toISOString());
+    assert.equal(previous[0].responseMode, responseMode);
+    for (const scenario of cases.slice(0, cases.indexOf(selectedCases[0]!))) {
+      if (!scenario.followup) history.length = 0;
+      const row = previous.find(row => row.id === scenario.id);
+      assert.equal(row?.passed, true, 'Replay only previously successful prerequisite turns');
+      history.push({ text: row.question, reply: validateAssistantReply(row.reply) });
+    }
+  }
+  const seededTurns = history.length;
   const product = { id: '42', name: 'ChatGPT Plus', identityNames: ['GPT Plus'], platform: 'openai',
     platformGroup: 'openai', kind: '会员', isAiMembership: true };
   const offers = [
@@ -72,9 +93,14 @@ test('live assistant replies using the explicitly selected env file', { skip: !e
   let calls = 0;
   try {
     await report.writeFile(JSON.stringify({ model: config.model, fixtureDate: fixtureDate.toISOString(),
-      evaluatedAt: new Date().toISOString(), syntheticData: true, cases: cases.length,
+      evaluatedAt: new Date().toISOString(), syntheticData: true, cases: selectedCases.length,
+      responseMode, selectedIds, seededTurns,
+      sourceHashes: Object.fromEntries(await Promise.all([
+        '../src/assistant/assistant.service.ts', '../src/assistant/assistant-answer-review.ts',
+        '../src/assistant/assistant-consultation.ts', '../src/ai/llm-runtime.ts',
+      ].map(async path => [path, createHash('sha256').update(await readFile(new URL(path, import.meta.url))).digest('hex')]))),
       thinking: config.environment.AI_THINKING, reasoningEffort: config.environment.AI_REASONING_EFFORT }) + '\n');
-    for (const scenario of cases) {
+    for (const scenario of selectedCases) {
       if (!scenario.followup) history.length = 0;
       if (scenario.followup && history.length === 0) {
         await t.test(scenario.id, { skip: 'Initial history answer failed' }, () => {});
@@ -84,10 +110,12 @@ test('live assistant replies using the explicitly selected env file', { skip: !e
       await t.test(scenario.id, async () => {
         const previousCalls = calls;
         const saved: AssistantReply[] = [];
-        const responses: Array<Pick<StreamingResult, 'content' | 'usage' | 'chunkCount' | 'responseMs'> & { roles: string[] }> = [];
+        const responses: Array<Pick<StreamingResult, 'content' | 'usage' | 'chunkCount' | 'responseMs'> & {
+          roles: string[]; stage: 'generation' | 'review' | 'planning-correction';
+        }> = [];
         const repository = {
           readTurnContext: async () => ({ snapshot: { id: '1', inputText: scenario.text, expectedRevision: 0 },
-            needs: history.at(-1)?.reply.needs ?? emptyShoppingNeeds(), history, background: [],
+            needs: history.at(-1)?.reply.needs ?? emptyShoppingNeeds(), history, background: [], responseMode,
             deadlineAt: new Date(Date.now() + ASSISTANT_LIMITS.turnDeadlineMs) }),
           setPhase: async () => {},
           reserveModelRequest: async () => {},
@@ -97,11 +125,13 @@ test('live assistant replies using the explicitly selected env file', { skip: !e
         const job: ClaimedJob = { kind: 'assistant_turn', id: 1n, attempts: 1n, claimed_by: 'live-evaluation',
           lease_until: new Date(Date.now() + ASSISTANT_LIMITS.turnDeadlineMs), row: { claim_token: 'fixture' } };
         const service = new AssistantService(repository, catalog, async input => {
-          assert.ok(++calls <= cases.length * ASSISTANT_LIMITS.requestsMax, 'Live request budget exceeded');
+          assert.ok(++calls <= selectedCases.length * ASSISTANT_LIMITS.requestsMax, 'Live request budget exceeded');
           const response = await call(input);
+          const context = JSON.parse(String(input.messages.at(-2)?.content));
           responses.push({ content: response.content, usage: response.usage,
             chunkCount: response.chunkCount, responseMs: response.responseMs,
-            roles: input.messages.map(message => message.role) });
+            roles: input.messages.map(message => message.role),
+            stage: context.review ? 'review' : context.proposedPlan ? 'planning-correction' : 'generation' });
           return response;
         }, config.model!, () => fixtureDate);
         let passed = false;
@@ -112,6 +142,12 @@ test('live assistant replies using the explicitly selected env file', { skip: !e
           // Quality failures must not erase a completed turn or skip the following real-model cases.
           history.push({ text: scenario.text, reply });
           assert.ok(reply.text.length <= scenario.max, `Reply too long: ${reply.text.length}`);
+          if (responseMode === 'chat') {
+            assert.ok(reply.messages?.length && reply.messages.length <= ASSISTANT_LIMITS.messagesMax);
+            assert.ok(reply.messages.every(message => message.length <= ASSISTANT_LIMITS.messageMaxChars));
+            assert.equal(reply.text, reply.messages.join('\n\n'));
+            assert.doesNotMatch(reply.text, /卡片|展开详情|完整回答见详情|回答整理未完成|先列出符合条件/u);
+          }
           for (const expected of scenario.expected) assert.match(reply.text, expected);
           assert.doesNotMatch(reply.text, /按当前条件|希望.*帮助|如有.*问题|缺测日期不补值|不代表同一报价|作为.*AI/u);
           assert.doesNotMatch(reply.text, /。{2,}/u, 'Fact placeholders must not be appended as citation marks');
@@ -133,7 +169,13 @@ test('live assistant replies using the explicitly selected env file', { skip: !e
             assert.doesNotMatch(reply.text, /找到以下报价|回答整理未完成|行吗|是否.*查/u);
             assert.doesNotMatch(reply.text, /马上用|立即可用|即刻可用/u,
               'The fixture only proves captured stock, not immediate delivery');
-            assert.ok(calls - previousCalls <= 2, 'Do not add a separate polishing request');
+            assert.ok(responses.filter(response => response.stage === 'generation').length <= 2,
+              'Do not add a separate generation or polishing request');
+            assert.ok(calls - previousCalls <= ASSISTANT_LIMITS.requestsMax);
+            assert.ok(responses.filter(response => response.stage === 'planning-correction').length <= 1);
+            const lastReview = responses.filter(response => response.stage === 'review').at(-1);
+            assert.ok(lastReview && JSON.parse(lastReview.content).supported === true,
+              'The delivered recommendation must have passed the independent review');
           }
           passed = true;
         } finally {

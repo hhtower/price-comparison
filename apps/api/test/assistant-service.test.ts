@@ -15,17 +15,19 @@ import { StructuredLogger } from '../src/observability/request-context.js';
 const quoteNow = new Date('2026-10-31T12:00:00.000Z');
 
 function harness(outputs: unknown[], text = '我主要用来学习', needs = emptyShoppingNeeds(), catalogOverrides: Partial<CatalogService> = {},
-  history: Array<{ text: string; reply: AssistantReply }> = [], background?: Array<{ speaker: string; text: string }>) {
+  history: Array<{ text: string; reply: AssistantReply }> = [], background?: Array<{ speaker: string; text: string }>,
+  reviewOutputs?: unknown[], responseMode: 'assistant' | 'chat' = 'assistant') {
   let saved: AssistantReply | null = null;
   let calls = 0;
   let reserved = 0;
+  let reviewCalls = 0;
   const prompts: string[] = [];
   const frames: Array<Parameters<StreamingCall>[0]['messages']> = [];
   const logs: string[] = [];
   const repository = {
     readTurnContext: async () => ({
       snapshot: { id: '1', inputText: text, expectedRevision: 0 },
-      deadlineAt: new Date(Date.now() + ASSISTANT_LIMITS.turnDeadlineMs), needs, history, background,
+      deadlineAt: new Date(Date.now() + ASSISTANT_LIMITS.turnDeadlineMs), needs, history, background, responseMode,
     }),
     setPhase: async () => {},
     reserveModelRequest: async () => { reserved += 1; },
@@ -38,10 +40,15 @@ function harness(outputs: unknown[], text = '我主要用来学习', needs = emp
     signal.throwIfAborted();
     assert.equal(maxOutputTokens, 8192);
     calls += 1;
-    const output = outputs.shift();
+    assert.ok(calls <= ASSISTANT_LIMITS.requestsMax);
+    const input = { ...JSON.parse(String(messages.at(-2)?.content)), userText: messages.at(-1)?.content };
+    if (input.review) reviewCalls++;
+    const output = input.review
+      ? reviewOutputs ? reviewOutputs.shift() : { supported: true, feedback: '', correction: null }
+      : outputs.shift();
     return {
       content: JSON.stringify(typeof output === 'function'
-        ? output({ ...JSON.parse(String(messages.at(-2)?.content)), userText: messages.at(-1)?.content }, messages)
+        ? output(input, messages)
         : output), finishReason: 'stop', usage: null,
       toolCalls: [], responseMs: 1, firstContentMs: 1, responseModel: 'mock', responseModels: ['mock'],
       responseId: 'r1', chunkCount: 1, contentChunks: 1,
@@ -52,7 +59,8 @@ function harness(outputs: unknown[], text = '我主要用来学习', needs = emp
   return {
     run: (signal = new AbortController().signal) => new AssistantService(repository, catalog, call, 'mock', () => quoteNow,
       undefined, new StructuredLogger(line => logs.push(line))).runTurn(job, signal),
-    get saved() { return saved; }, get calls() { return calls; }, get reserved() { return reserved; }, prompts, logs, frames,
+    get saved() { return saved; }, get calls() { return calls; }, get reserved() { return reserved; },
+    get generationCalls() { return calls - reviewCalls; }, get reviewCalls() { return reviewCalls; }, prompts, logs, frames,
   };
 }
 
@@ -78,7 +86,7 @@ test('conversation turns use native roles and a short historical fact can answer
   assert.equal(state.frames[0]!.at(-1)!.content, '有几天记录？');
   assert.equal(state.saved!.text, '有3天的价格记录。');
   assert.equal(state.saved!.details![0]!.text, previous.details![0]!.text);
-  assert.equal(state.calls, 1);
+  assert.equal(state.generationCalls, 1);
 });
 
 test('query methods stay in artifacts by default and are exposed for an explicit detailed response', async () => {
@@ -107,10 +115,11 @@ test('a completed recommendation stops carrying previous query artifacts into th
       priceExpiresAt: null, reasons: [], caveats: [], evidenceIds: [] }] };
   const state = harness([(input: { knowledge: Array<{ title: string }> }) => {
     assert.ok(!input.knowledge.some(fact => fact.title === '历史记录天数'));
-    return { answer: { text: '两类报价都可以继续比较。', evidenceIds: [] } };
-  }], '一起看', emptyShoppingNeeds(), {}, [{ text: '查历史', reply: before }, { text: '帮我选', reply: latest }]);
+    return { intent: 'answer', patch: {}, evidence: [], question: null, options: [] };
+  }, { answer: { text: '两类报价都可以继续比较。', evidenceIds: [] } }],
+  '一起看', emptyShoppingNeeds(), {}, [{ text: '查历史', reply: before }, { text: '帮我选', reply: latest }]);
   await state.run();
-  assert.equal(state.calls, 1);
+  assert.equal(state.generationCalls, 2);
 });
 
 test('large historical artifacts cannot lock the next turn out of its context budget', async () => {
@@ -149,7 +158,7 @@ test('a detailed follow-up keeps its full historical evidence instead of unrelat
     },
   ], '详细解释刚才的资料', emptyShoppingNeeds(), {}, [{ text: '查资料', reply: previous }]);
   await state.run();
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
   assert.equal(state.saved!.details!.length, 8);
 });
 
@@ -163,7 +172,7 @@ test('historical failures are not offered as current reusable facts', async () =
     return { answer: { text: '可以重新查询。', evidenceIds: [] } };
   }], '再看看', emptyShoppingNeeds(), {}, [{ text: '查询', reply: previous }]);
   await state.run();
-  assert.equal(state.calls, 1);
+  assert.equal(state.generationCalls, 1);
 });
 
 test('a brief conversational reply does not erase the recent query, while a new lookup failure or shopping reply closes it', async () => {
@@ -221,7 +230,7 @@ test('a new query makes room for its complete evidence after large multi-query a
     },
   ], '再查openai', emptyShoppingNeeds(), catalog, [{ text: '四个平台', reply: first.saved! }]);
   await next.run();
-  assert.equal(next.calls, 2);
+  assert.equal(next.generationCalls, 2);
   assert.ok(next.saved!.details!.every(detail => detail.group === 'q1'));
   assert.ok(Buffer.byteLength(JSON.stringify(next.saved!.details)) <= ASSISTANT_LIMITS.evidenceMaxBytes);
 });
@@ -263,7 +272,7 @@ test('filtered counts remain verifiable after the original filter message leaves
       return { answer: { text: '这些只统计了成品号，不包括租号。', evidenceIds: [scope.id] } };
     }], '这11条包含租号吗？', emptyShoppingNeeds(), {}, [{ text: '再说一下数量', reply: next.saved! }]);
     await followup.run();
-    assert.equal(followup.calls, 1);
+    assert.equal(followup.generationCalls, 1);
     assert.deepEqual(followup.saved!.needs, emptyShoppingNeeds());
   }
 });
@@ -289,7 +298,7 @@ test('completed invalid consultation returns only the queried facts without anot
     getCoverage: async () => ({ shopCount: 1, productCount: 11 }),
   });
   await state.run();
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
   assert.match(state.saved!.text, /回答整理未完成/u);
   assert.match(state.saved!.text, /7/u);
   assert.doesNotMatch(JSON.stringify(state.saved), /9999|private-model-text/u);
@@ -307,7 +316,7 @@ test('invalid casual answers cannot use unrelated guide facts as a successful fa
   ], '你好');
   await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
   assert.equal(state.saved, null);
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
   assert.equal(JSON.parse(state.logs[0]!).validationReason, 'consultation_unknown_evidence');
 });
 
@@ -317,7 +326,7 @@ test('a numeric guide explanation stays natural without fallback or another mode
     { answer: { text: '成品号已包含订阅保障；短期包括不足25天的商品。', evidenceIds: ['d1', 'd4'] } },
   ], '成品号和短期有什么区别？');
   await state.run();
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
   assert.match(state.saved!.text, /成品号/u);
   assert.match(state.saved!.text, /订阅保障/u);
   assert.match(state.saved!.text, /短期/u);
@@ -342,7 +351,7 @@ test('follow-up explanations retain the validated historical query scope without
   ], '怎么这么便宜呢', emptyShoppingNeeds(), {}, [{ text: 'gpt plus 价格走势', reply: previous }]);
   await state.run();
   assert.deepEqual(state.saved!.needs, emptyShoppingNeeds());
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
 });
 
 test('direct prose cannot change stored needs or persist page defaults', async () => {
@@ -355,7 +364,7 @@ test('direct prose cannot change stored needs or persist page defaults', async (
   await state.run();
   assert.deepEqual(state.saved!.needs, needs);
   assert.equal(state.saved!.needs.platform, null);
-  assert.equal(state.calls, 1);
+  assert.equal(state.generationCalls, 1);
 });
 
 test('answer objects cannot carry shopping-state mutations outside the structured protocol', async () => {
@@ -364,7 +373,7 @@ test('answer objects cannot carry shopping-state mutations outside the structure
     const state = harness([output], '你好');
     await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
     assert.equal(state.saved, null);
-    assert.equal(state.calls, 1);
+    assert.equal(state.generationCalls, 1);
   }
 });
 
@@ -374,7 +383,7 @@ test('a terminal answer may include validated non-operational intent metadata, b
   const state = harness([{ ...metadata, answer }], '成品号和代充有什么区别？');
   await state.run();
   assert.equal(state.saved!.text, answer.text);
-  assert.equal(state.calls, 1);
+  assert.equal(state.generationCalls, 1);
   for (const extra of [
     { intent: 'recommend' },
     { requests: [{ tool: 'knowledge' }] },
@@ -404,7 +413,7 @@ test('knowledge and retained query scope share the context budget without import
     return { answer: { text: '已按最近查询的范围说明。', evidenceIds: [] } };
   }], '继续说明', emptyShoppingNeeds(), {}, history);
   await state.run();
-  assert.equal(state.calls, 1);
+  assert.equal(state.generationCalls, 1);
 });
 
 test('failed data lookup reports its actual failure without asking the model to invent a result', async () => {
@@ -418,7 +427,7 @@ test('failed data lookup reports its actual failure without asking the model to 
   await state.run();
   assert.match(state.saved!.text, /暂时不可用/u);
   assert.doesNotMatch(state.saved!.text, /missing|条报价/u);
-  assert.equal(state.calls, 1);
+  assert.equal(state.generationCalls, 1);
 });
 
 test('invalid recommendation selection falls back to admitted quotes without keeping model content', async () => {
@@ -428,7 +437,7 @@ test('invalid recommendation selection falls back to admitted quotes without kee
     { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] }, selections: [{ productId: 'private-model-text', evidenceIds: ['fake'] }] },
   ], '继续推荐', fixture.needs, fixture.catalog);
   await state.run();
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
   assert.match(state.saved!.text, /回答整理未完成/u);
   assert.equal(state.saved!.cards[0]!.productId, fixture.offer.productId);
   assert.equal(state.saved!.cards[0]!.price, fixture.offer.price);
@@ -451,7 +460,7 @@ test('ordinary recommendations preserve a natural answer grounded in the selecte
   assert.equal(state.saved!.text, text);
   assert.deepEqual(state.saved!.messages, [text]);
   assert.equal(state.saved!.cards[0]!.price, '30.00');
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
   assert.deepEqual(state.logs, []);
 });
 
@@ -474,6 +483,353 @@ test('quote evidence carries decision facts while cards own the common verificat
   assert.match(state.saved!.cards[0]!.caveats.join(''), /报价|价格/u);
   assert.match(state.saved!.cards[0]!.caveats.join(''), /商家/u);
 });
+test('recommendation prose is corrected and independently approved before persistence', async () => {
+  const fixture = shoppingFixture();
+  const state = harness([
+    { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
+    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({
+      selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+      answer: { text: '这条现在有货，马上就能用。', evidenceIds: [] },
+    }),
+  ], '请推荐', fixture.needs, fixture.catalog, [], undefined, [
+    (input: { review: { draft: string; allowCorrection: boolean; quotes: unknown[] } }) => {
+      assert.equal(input.review.draft, '这条现在有货，马上就能用。');
+      assert.equal(input.review.allowCorrection, true);
+      assert.equal(input.review.quotes.length, 1);
+      assert.equal(state.saved, null);
+      return { supported: false, feedback: '采集库存不支持当前有货或即时交付。',
+        correction: { text: '这条采集时有货，现在能否买还要问商家。', evidenceIds: [] } };
+    },
+    (input: { review: { draft: string; allowCorrection: boolean } }) => {
+      assert.equal(input.review.draft, '这条采集时有货，现在能否买还要问商家。');
+      assert.equal(input.review.allowCorrection, false);
+      assert.equal(state.saved, null);
+      return { supported: true, feedback: '', correction: null };
+    },
+  ]);
+  await state.run();
+  assert.equal(state.calls, 4);
+  assert.equal(state.reserved, 4);
+  assert.equal(state.saved!.text, '这条采集时有货，现在能否买还要问商家。');
+  assert.equal(state.saved!.cards[0]!.productId, fixture.offer.productId);
+  assert.equal(state.logs.length, 0);
+});
+
+test('a second rejected review returns only the explicit safe fallback and validated cards', async () => {
+  const fixture = shoppingFixture();
+  const state = harness([
+    { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
+    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({
+      selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+      answer: { text: '原始未通过正文', evidenceIds: [] },
+    }),
+  ], '请推荐', fixture.needs, fixture.catalog, [], undefined, [
+    { supported: false, feedback: '需更正。', correction: { text: '修正仍未通过正文', evidenceIds: [] } },
+    { supported: false, feedback: '修正仍有错误。', correction: null },
+  ]);
+  await state.run();
+  assert.equal(state.calls, 4);
+  assert.match(state.saved!.text, /回答整理未完成/u);
+  assert.doesNotMatch(JSON.stringify(state.saved), /原始未通过正文|修正仍未通过正文/u);
+  assert.equal(JSON.parse(state.logs[0]!).validationReason, 'consultation_review_rejected');
+});
+
+test('a planned follow-up reviews historical quote records without treating the old assistant prose as evidence', async () => {
+  const fixture = shoppingFixture();
+  const initial = harness([
+    { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
+    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({
+      selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+      answer: { text: '旧回复不能证明现在有货。', evidenceIds: [] },
+    }),
+  ], '查报价', fixture.needs, fixture.catalog);
+  await initial.run();
+  const bypass = harness([
+    { answer: { text: '直接复用旧报价。', evidenceIds: [] } },
+  ], '再查一下', fixture.needs, fixture.catalog, [{ text: '查报价', reply: initial.saved! }]);
+  await assert.rejects(bypass.run(), { validationReason: 'terminal_answer_schema' });
+  assert.equal(bypass.saved, null);
+  assert.equal(bypass.calls, 1);
+  const next = harness([
+    { intent: 'answer', patch: {}, evidence: [], question: null, options: [] },
+    { answer: { text: '现在有货。', evidenceIds: [] } },
+  ], '现在还有吗', fixture.needs, fixture.catalog, [{ text: '查报价', reply: initial.saved! }], undefined, [
+    (input: { review: { previousQuotes: AssistantReply['cards']; quotes: unknown[] }; history?: unknown }) => {
+      assert.equal(input.history, undefined);
+      assert.equal(input.review.quotes.length, 0, 'No current catalog lookup was performed');
+      assert.equal(input.review.previousQuotes[0]!.productId, fixture.offer.productId);
+      assert.ok(input.review.previousQuotes[0]!.capturedAt);
+      assert.doesNotMatch(JSON.stringify(input.review), /旧回复不能证明/u);
+      return { supported: false, feedback: '历史快照不能证明当前库存。',
+        correction: { text: '只有之前的采集记录，现在是否有货还没核实。', evidenceIds: [] } };
+    },
+    { supported: true, feedback: '', correction: null },
+  ]);
+  await next.run();
+  assert.equal(next.calls, 4);
+  assert.equal(next.reviewCalls, 2);
+  assert.equal(next.saved!.text, '只有之前的采集记录，现在是否有货还没核实。');
+});
+
+test('a tool-assisted recommendation reserves its last request for review and cannot repair without verification', async () => {
+  const fixture = shoppingFixture();
+  const state = harness([
+    { intent: 'recommend', patch: {}, evidence: [], question: null, options: [], requests: [{ tool: 'knowledge' }] },
+    { requests: [{ tool: 'statistics', scope: 'catalog' }] },
+    (input: { toolsAllowed: boolean; candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => {
+      assert.equal(input.toolsAllowed, false);
+      return { selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+        answer: { text: '未经复核的保证', evidenceIds: [] } };
+    },
+  ], '推荐并查统计', fixture.needs, {
+    ...fixture.catalog,
+    getCatalog: async () => ({ total: 1, offerTotal: 1, items: [], platformFacets: [] }),
+    getCoverage: async () => ({ shopCount: 1, productCount: 1 }),
+  }, [], undefined, [
+    (input: { review: { allowCorrection: boolean } }) => {
+      assert.equal(input.review.allowCorrection, false);
+      return { supported: false, feedback: '保证无依据。', correction: null };
+    },
+  ]);
+  await state.run();
+  assert.equal(state.calls, ASSISTANT_LIMITS.requestsMax);
+  assert.equal(state.reviewCalls, 1);
+  assert.doesNotMatch(JSON.stringify(state.saved), /未经复核的保证/u);
+  assert.match(state.saved!.text, /回答整理未完成/u);
+  assert.equal(state.saved!.cards[0]!.productId, fixture.offer.productId);
+});
+
+test('a first-turn product claim cannot bypass review because shopping needs are empty', async () => {
+  const state = harness([
+    { answer: { text: 'ChatGPT Plus现在有货，8元，付款后马上可用。', evidenceIds: [] } },
+  ], 'ChatGPT Plus现在可以买了吗？', emptyShoppingNeeds(), {}, [], undefined, [
+    { supported: false, feedback: '没有对应报价或实时库存依据。',
+      correction: { text: '还没有查到对应报价，当前库存和交付时间都未核实。', evidenceIds: [] } },
+    { supported: true, feedback: '', correction: null },
+  ]);
+  await state.run();
+  assert.equal(state.calls, 3);
+  assert.equal(state.reviewCalls, 2);
+  assert.equal(state.saved!.text, '还没有查到对应报价，当前库存和交付时间都未核实。');
+});
+
+test('a chat plan using a previous user quote must correct its current-turn evidence before executing', async () => {
+  const fixture = shoppingFixture();
+  const history: Array<{ text: string; reply: AssistantReply }> = [{
+    text: 'Claude Pro价格走势', reply: { kind: 'explanation', text: '价格记录查到了。',
+      needs: emptyShoppingNeeds(), cards: [], options: [] },
+  }];
+  const bad = { intent: 'recommend', patch: { product: 'Claude Pro', preferences: ['lower_price'] },
+    evidence: [{ field: 'product', quote: 'Claude Pro' }, { field: 'preferences', quote: '便宜' }],
+    question: null, options: [] };
+  let reads = 0;
+  const state = harness([
+    bad,
+    (input: { proposedPlan: unknown }) => {
+      assert.deepEqual(input.proposedPlan, bad);
+      assert.equal(reads, 0, 'No query may execute an unvalidated plan');
+      assert.equal(state.saved, null);
+      return { ...bad, evidence: [{ field: 'product', quote: '该买' }, { field: 'preferences', quote: '便宜' }] };
+    },
+    (input: { candidates: Array<{ productId: string }> }) => ({
+      selections: [{ productId: input.candidates[0]!.productId }],
+      answer: { messages: ['可以先看这条采集报价。'] },
+    }),
+  ], '喜欢便宜的，该买哪条', emptyShoppingNeeds(), {
+    ...fixture.catalog, getReferenceOffers: async query => { reads++; return fixture.catalog.getReferenceOffers!(query); },
+  }, history, undefined, undefined, 'chat');
+  await state.run();
+  assert.equal(state.calls, 4);
+  assert.equal(state.reviewCalls, 1);
+  assert.ok(reads > 0);
+  assert.deepEqual(state.saved!.needs.preferences, ['lower_price']);
+  assert.equal(state.saved!.needs.product, 'Claude Pro');
+});
+
+test('a corrected chat plan cannot repeat the historical quote or invent a fifth request', async () => {
+  const history: Array<{ text: string; reply: AssistantReply }> = [{
+    text: 'Claude Pro', reply: { kind: 'explanation', text: '在聊这个商品。',
+      needs: emptyShoppingNeeds(), cards: [], options: [] },
+  }];
+  const bad = { intent: 'recommend', patch: { product: 'Claude Pro' },
+    evidence: [{ field: 'product', quote: 'Claude Pro' }], question: null, options: [] };
+  const state = harness([bad, bad], '帮我查', emptyShoppingNeeds(), {
+    getProducts: async () => assert.fail('Invalid plan must not query'),
+  }, history, undefined, undefined, 'chat');
+  await assert.rejects(state.run(), { validationReason: 'understanding_evidence_quote' });
+  assert.equal(state.calls, 2);
+  assert.equal(state.saved, null);
+});
+
+test('clarification questions and their choices cannot bypass factual review', async () => {
+  for (const responseMode of ['assistant', 'chat'] as const) {
+    const state = harness([
+      { intent: 'clarify', patch: {}, evidence: [], question: '现在有货，8元，付款后马上可用，要买吗？', options: ['8元现货'] },
+    ], '看看报价', emptyShoppingNeeds(), {}, [], undefined, [
+      (input: { review: { draft: string; draftOptions: string[] } }) => {
+        assert.match(input.review.draft, /现在有货/u);
+        assert.deepEqual(input.review.draftOptions, ['8元现货']);
+        return { supported: false, feedback: '问题和选项中的价格库存无依据。',
+          correction: { text: '你想查哪个商品？' } };
+      },
+      { supported: true, feedback: '', correction: null },
+    ], responseMode);
+    await state.run();
+    assert.equal(state.calls, 3);
+    assert.equal(state.saved!.text, '你想查哪个商品？');
+    assert.deepEqual(state.saved!.options, []);
+    assert.doesNotMatch(JSON.stringify(state.saved), /8元|马上可用/u);
+  }
+});
+
+test('chat mode generates and reviews complete natural messages without referring to website cards', async () => {
+  const fixture = shoppingFixture();
+  const messages = ['便宜优先，可以先看这条30元的报价。', '这是采集时的价格，具体交付条件还要核对。'];
+  const state = harness([
+    { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
+    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> },
+      frames: Parameters<StreamingCall>[0]['messages']) => {
+      assert.match(String(frames[0]!.content), /社交聊天/u);
+      assert.doesNotMatch(String(frames[0]!.content), /完整报价仍由卡片展示/u);
+      assert.doesNotMatch(String(frames[0]!.content), /尽量选满3个/u);
+      return { selections: [{ productId: input.candidates[0]!.productId }],
+        answer: { messages } };
+    },
+  ], '便宜的有哪些', fixture.needs, fixture.catalog, [], undefined, [
+    (input: { review: { responseMode: string; draftMessages: string[] } }) => {
+      assert.equal(input.review.responseMode, 'chat');
+      assert.deepEqual(input.review.draftMessages, messages);
+      return { supported: true, feedback: '', correction: null };
+    },
+  ], 'chat');
+  await state.run();
+  assert.deepEqual(state.saved!.messages, messages);
+  assert.equal(state.saved!.cards.length, 1, 'Internal quote records remain available for later facts');
+  assert.equal(state.calls, 3);
+});
+
+test('chat quote selection omits card reasons but still enforces candidate identity and supplied references', () => {
+  const fixture = shoppingFixture();
+  const candidate = { standardProduct: { id: '42', name: 'Claude Pro', platform: 'anthropic', kind: '订阅' },
+    offer: fixture.offer, capabilityEvidence: [] };
+  const value = { selections: [{ productId: fixture.offer.productId }] };
+  assert.equal(parseExplanation(value, [candidate], false, false)[0]!.productId, fixture.offer.productId);
+  assert.throws(() => parseExplanation(value, [candidate]), { validationReason: 'selection_schema' });
+  for (const entry of [
+    { productId: '999' }, { productId: fixture.offer.productId, evidenceIds: ['unknown'] },
+    { productId: fixture.offer.productId, evidenceIds: null },
+    { productId: fixture.offer.productId, evidenceIds: [] },
+    { productId: fixture.offer.productId, patch: {} },
+  ]) assert.throws(() => parseExplanation({ selections: [entry] }, [candidate], false, false), /MODEL_INVALID_RESPONSE/u);
+  assert.throws(() => parseExplanation({ selections: [value.selections[0], value.selections[0]] }, [candidate], false, false),
+    { validationReason: 'duplicate_product' });
+});
+
+test('chat may compare a queried alternative without needing a separate selected website card', async () => {
+  const fixture = shoppingFixture();
+  const state = harness([
+    { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
+    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({
+      selections: [{ productId: input.candidates[0]!.productId }],
+      answer: { messages: ['这次查到的两条，30元的比35元的便宜。'],
+        evidenceIds: [input.candidates[0]!.evidence[0]!.id, input.candidates[1]!.evidence[0]!.id] },
+    }),
+  ], '比较一下报价', fixture.needs, { ...fixture.catalog, getReferenceOffers: async () => [
+    fixture.offer, { ...fixture.offer, productId: '10', price: '35.00' },
+  ] }, [], undefined, [
+    (input: { review: { quotes: unknown[] } }) => {
+      assert.equal(input.review.quotes.length, 2);
+      return { supported: true, feedback: '', correction: null };
+    },
+  ], 'chat');
+  await state.run();
+  assert.equal(state.saved!.text, '这次查到的两条，30元的比35元的便宜。');
+  assert.equal(state.reviewCalls, 1);
+  assert.equal(state.saved!.cards.length, 2, 'Retain quoted alternatives internally for later questions');
+});
+
+test('chat retains alternatives cited by the approved correction for the next turn', async () => {
+  const fixture = shoppingFixture();
+  let evidenceIds: string[] = [];
+  const state = harness([
+    { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
+    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => {
+      evidenceIds = input.candidates.map(candidate => candidate.evidence[0]!.id);
+      return { selections: [{ productId: input.candidates[0]!.productId }],
+        answer: { text: '这条30元，现在有货。', evidenceIds: [evidenceIds[0]] } };
+    },
+  ], '比较一下报价', fixture.needs, { ...fixture.catalog, getReferenceOffers: async () => [
+    fixture.offer, { ...fixture.offer, productId: '10', price: '35.00' },
+  ] }, [], undefined, [
+    () => ({ supported: false, feedback: '没有实时库存依据，改为本次价格比较。',
+      correction: { text: '这次查到的两条，30元的比35元的便宜。', evidenceIds } }),
+    { supported: true, feedback: '', correction: null },
+  ], 'chat');
+  await state.run();
+  assert.equal(state.saved!.cards.length, 2);
+  assert.equal(state.calls, 4);
+  const next = harness([
+    { intent: 'answer', patch: {}, evidence: [], question: null, options: [] },
+    (input: { previousQuotes: AssistantReply['cards'] }) => {
+      assert.deepEqual(input.previousQuotes.map(quote => quote.price), ['30.00', '35.00']);
+      return { answer: { text: '贵的那条是35元。' } };
+    },
+  ], '贵的那条多少钱', fixture.needs, fixture.catalog,
+  [{ text: '比较一下报价', reply: state.saved! }], undefined, undefined, 'chat');
+  await next.run();
+  assert.equal(next.saved!.text, '贵的那条是35元。');
+});
+
+test('chat detail requests do not turn a long report into mechanically split messages', async () => {
+  const messages = ['先看账号是否符合代充条件。', '再问清交付时间、实付价格，以及出问题怎么处理。'];
+  const state = harness([
+    { intent: 'answer', patch: {}, evidence: [], question: null, options: [], detail: true, requests: [{ tool: 'knowledge' }] },
+    { answer: { text: '核对各项条件。'.repeat(35) } },
+  ], '详细说说', emptyShoppingNeeds(), {}, [], undefined, [
+    (input: { review: { responseMode: string; formatValid: boolean } }) => {
+      assert.equal(input.review.responseMode, 'chat');
+      assert.equal(input.review.formatValid, false);
+      return { supported: false, feedback: '长文不适合聊天。', correction: { messages } };
+    },
+    { supported: true, feedback: '', correction: null },
+  ], 'chat');
+  await state.run();
+  assert.deepEqual(state.saved!.messages, messages);
+  assert.equal(state.calls, 4);
+  assert.ok(!state.saved!.details?.some(detail => detail.title === '完整回答'));
+});
+
+test('planned quote consultation gives generation the same bounded historical quote facts as review', async () => {
+  const fixture = shoppingFixture();
+  fixture.offer.tags.push({ name: 'subscription_warranty', value: '质保 17 天' });
+  const initial = harness([
+    { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
+    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({
+      selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+      answer: { text: '这条报价已经查到了。' },
+    }),
+  ], '查报价', fixture.needs, fixture.catalog);
+  await initial.run();
+  let visible: AssistantReply['cards'] | undefined;
+  const next = harness([
+    { intent: 'answer', patch: {}, evidence: [], question: null, options: [] },
+    (input: { previousQuotes: AssistantReply['cards'] }) => {
+      assert.match(JSON.stringify(input.previousQuotes), /质保 17 天/u);
+      visible = input.previousQuotes;
+      return { answer: { text: '那条写的是17天订阅质保。' } };
+    },
+  ], '刚才那条订阅保障几天', fixture.needs, fixture.catalog,
+  [{ text: '查报价', reply: initial.saved! }], undefined, [
+    (input: { review: { previousQuotes: AssistantReply['cards'] } }) => {
+      assert.deepEqual(input.review.previousQuotes, visible);
+      return { supported: true, feedback: '', correction: null };
+    },
+  ]);
+  await next.run();
+  assert.equal(next.saved!.text, '那条写的是17天订阅质保。');
+  assert.equal(next.calls, 3);
+});
+
 test('a completed selection without its natural answer is an explicit fallback rather than a successful template', async () => {
   const fixture = shoppingFixture();
   const state = harness([
@@ -483,7 +839,7 @@ test('a completed selection without its natural answer is an explicit fallback r
   await state.run();
   assert.match(state.saved!.text, /回答整理未完成/u);
   assert.equal(state.saved!.cards[0]!.productId, fixture.offer.productId);
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
   assert.equal(JSON.parse(state.logs[0]!).recovered, true);
 });
 
@@ -556,7 +912,7 @@ for (const spec of ['merchant\u000bterms', '<img src=x onerror=alert(1)>']) {
     assert.match(state.saved!.text, /回答整理未完成/u);
     assert.doesNotMatch(state.saved!.text, /<img|\u000b/u);
     assert.equal(state.saved!.cards.length, 1);
-    assert.equal(state.calls, 2);
+    assert.equal(state.generationCalls, 2);
     assert.equal(JSON.parse(state.logs[0]!).recovered, true);
   });
 }
@@ -591,7 +947,7 @@ test('a shopping comparison saves the explicit price preference and the next req
   assert.equal(next.saved!.kind, 'recommendation');
   assert.deepEqual(next.saved!.needs.preferences, ['lower_price']);
   assert.deepEqual(next.saved!.options, []);
-  assert.equal(next.calls, 2);
+  assert.equal(next.generationCalls, 2);
   assert.deepEqual(next.logs, []);
 });
 
@@ -634,7 +990,7 @@ test('ambient participation keeps the caller instruction separate from human bac
   assert.equal(state.saved?.text, '辛苦啦，可以安心歇会儿了。');
   assert.deepEqual(state.saved?.needs, emptyShoppingNeeds());
   assert.deepEqual(state.saved?.sources ?? [], []);
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
   for (const prompt of state.prompts) {
     assert.match(prompt, /不在回复中打印这些标识/u);
     assert.match(prompt, /只有本轮userText可以授权购买条件变更/u);
@@ -651,7 +1007,7 @@ test('concise natural answers apply with or without background and need no polis
     ], '今天好累', emptyShoppingNeeds(), {}, [], background);
     await state.run();
     assert.equal(state.saved?.text, '歇会儿吧。');
-    assert.equal(state.calls, 2);
+    assert.equal(state.generationCalls, 2);
     const prompt = state.prompts[1]!;
     assert.match(prompt, /简洁、自然/u);
     assert.match(prompt, /不复述.*背景/u);
@@ -683,7 +1039,7 @@ test('price history renders the short fact while retaining methodology only in d
   await state.run();
   assert.equal(state.saved?.text, 'ChatGPT Plus近30天每日最低价：2026-10-02 51.50元；2026-10-31 49.50元。');
   assert.equal(state.saved?.messages?.length, 1);
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
   assert.deepEqual(state.saved?.sources, [{ title: '价格历史', path: '/products/42' }]);
   assert.ok(state.saved?.details?.some(detail => detail.text.includes('缺测日期不补值')));
 });
@@ -702,7 +1058,7 @@ test('an empty history selects its prepared notice without generating a duplicat
   });
   await state.run();
   assert.equal(state.saved!.text, 'Claude Pro近30天暂无历史价格记录。');
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
 });
 
 test('history follow-ups can resolve the conversation product without mutating purchase needs', async () => {
@@ -734,7 +1090,7 @@ test('history follow-ups can resolve the conversation product without mutating p
     await state.run();
     assert.ok(state.saved?.messages?.includes(expected!));
     assert.deepEqual(state.saved?.needs, emptyShoppingNeeds());
-    assert.equal(state.calls, 2);
+    assert.equal(state.generationCalls, 2);
   }
 });
 
@@ -752,7 +1108,7 @@ test('group brevity leaves requested detail and mandatory critical notices intac
     await state.run();
     assert.equal(state.saved?.messages?.[0], detail);
     assert.match(state.saved?.messages?.[1] ?? '', /暂时不可用.*未生成估算/u);
-    assert.equal(state.calls, 2);
+    assert.equal(state.generationCalls, 2);
     assert.deepEqual(state.saved?.needs, emptyShoppingNeeds());
   }
 });
@@ -838,8 +1194,9 @@ test('one complete understanding request can end in one question without queryin
     intent: 'clarify', patch: {}, evidence: [], question: '主要想解决什么问题？', options: ['学习', '工作'],
   }]);
   await state.run();
-  assert.equal(state.calls, 1);
-  assert.equal(state.reserved, 1);
+  assert.equal(state.generationCalls, 1);
+  assert.equal(state.reserved, 2);
+  assert.equal(state.reviewCalls, 1);
   assert.equal(state.saved?.kind, 'question');
   assert.equal(state.saved?.cards.length, 0);
 });
@@ -870,7 +1227,7 @@ test('consultation observes data then requests a different tool before committin
     getCoverage: async () => ({ shopCount: 1, productCount: 2 }),
   });
   await state.run();
-  assert.equal(state.calls, 3);
+  assert.equal(state.generationCalls, 3);
   assert.equal(state.reserved, 3);
   assert.equal(reads, 2);
   assert.match(state.saved?.text ?? '', /ChatGPT Plus/u);
@@ -893,7 +1250,7 @@ test('repeated tool requests reuse observations and force a bounded final answer
   });
   await state.run();
   assert.equal(reads, 1);
-  assert.equal(state.calls, 3);
+  assert.equal(state.generationCalls, 3);
   assert.ok(state.saved);
 });
 
@@ -961,7 +1318,7 @@ test('cancellation during follow-up data reads does not start another model requ
     },
   });
   await assert.rejects(state.run(controller.signal), /cancelled/u);
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
   assert.equal(state.saved, null);
 });
 
@@ -984,7 +1341,7 @@ test('data budget applies across planning and follow-up batches and reports unex
   });
   await state.run();
   assert.equal(reads, 3);
-  assert.equal(state.calls, 3);
+  assert.equal(state.generationCalls, 3);
   assert.ok(state.saved?.details?.some(detail => detail.title === '部分查询未执行'));
   assert.match(state.saved?.text ?? '', /未能完成|未执行/u);
 });
@@ -997,7 +1354,7 @@ test('obsolete filters produce an explicit question without model calls, catalog
       getProducts: async () => { throw new Error('invalid filters must not query'); },
     });
     await state.run();
-    assert.equal(state.calls, 0);
+    assert.equal(state.generationCalls, 0);
     assert.equal(state.reserved, 0);
     assert.equal(state.saved?.kind, 'question');
     assert.equal(state.saved?.needsInvalidated, true);
@@ -1063,7 +1420,7 @@ test('combined recommendation can inspect additional data while retaining the ad
     getCoverage: async () => ({ shopCount: 1, productCount: 1 }),
   });
   await state.run();
-  assert.equal(state.calls, 3);
+  assert.equal(state.generationCalls, 3);
   assert.equal(reads, 1);
   assert.equal(state.saved?.cards[0]?.productId, fixture.offer.productId);
   assert.match(state.saved?.text ?? '', /公开目录/u);
@@ -1082,7 +1439,8 @@ test('exhausted combined consultation retains only prevalidated recommendation c
     getCoverage: async () => ({ shopCount: 0, productCount: 0 }),
   });
   await state.run();
-  assert.equal(state.calls, ASSISTANT_LIMITS.requestsMax);
+  assert.equal(state.calls, ASSISTANT_LIMITS.requestsMax - 1);
+  assert.equal(state.reviewCalls, 0, 'The limit notice is program-selected, not unchecked prose');
   assert.equal(state.saved?.cards[0]?.productId, fixture.offer.productId);
   assert.match(state.saved?.text ?? '', /未能核实/u);
 });
@@ -1111,7 +1469,7 @@ test('explicit rental understanding reaches catalog filters and the saved quote 
     },
   });
   await state.run();
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
   assert.deepEqual(state.saved?.needs.membershipKinds, ['rental']);
   assert.equal(state.saved?.cards[0]?.offer?.membershipKind, 'rental');
   assert.match(state.saved?.cards[0]?.reasons.join(' ') ?? '', /租号/u);
@@ -1126,7 +1484,7 @@ test('recommendation uses two calls and assembles the standard-product link and 
     }),
   ], '请推荐', fixture.needs, fixture.catalog);
   await state.run();
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
   assert.equal(state.saved?.cards[0]?.price, '30.00');
   assert.equal(state.saved?.cards[0]?.detailPath, '/products/42');
   assert.ok(state.saved?.cards[0]?.reasons.length);
@@ -1167,7 +1525,7 @@ test('recommendation reads the complete reference pool once including alternativ
   await state.run();
   assert.deepEqual(state.saved?.cards.map(c => c.productId), ['1', '51', '52']);
   assert.equal(reads, 1);
-  assert.equal(state.calls, 2, 'diversity does not require extra model calls');
+  assert.equal(state.generationCalls, 2, 'diversity does not require extra generation calls');
 });
 
 test('semantic reranking can choose a complementary offer beyond three differently worded restrictions', async () => {
@@ -1192,7 +1550,7 @@ test('semantic reranking can choose a complementary offer beyond three different
   await state.run();
   assert.deepEqual(state.saved?.cards.map(card => card.productId), ['1', '4', '2']);
   assert.ok(state.saved?.cards.find(card => card.productId === '4')?.reasons.some(text => text.includes('无需优惠资格')));
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
 });
 
 test('reranking preserves the preferred quote and fills omissions from deterministic alternatives', async () => {
@@ -1238,7 +1596,7 @@ test('AI default remains a hard SQL request with budgets and preferences and nev
     assert.equal(state.saved?.cards.length, qualifyingCount);
     assert.deepEqual(state.saved?.needs, needs);
     assert.equal(state.saved?.kind, qualifyingCount ? 'recommendation' : 'no_match');
-    assert.equal(state.calls, qualifyingCount ? 2 : 1);
+    assert.equal(state.generationCalls, qualifyingCount ? 2 : 1);
   }
 });
 
@@ -1260,7 +1618,7 @@ test('explicit natural-language membership and all-category choices reach the qu
     assert.equal(query?.newcomer, 'newcomer' in patch ? patch.newcomer : true);
     assert.deepEqual(state.saved?.needs, { ...fixture.needs, ...patch });
     assert.equal(state.saved?.kind, 'no_match');
-    assert.equal(state.calls, 1);
+    assert.equal(state.generationCalls, 1);
   }
 });
 
@@ -1314,7 +1672,7 @@ test('a large evidence pool shrinks without truncating the preferred complementa
     assert.equal(candidate.source.spec, offers.find(offer => offer.productId === candidate.productId)?.spec);
   }
   assert.deepEqual(state.saved?.cards.map(card => card.productId), supplied.slice(0, 3).map(candidate => candidate.productId));
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
 });
 
 test('mixed recommendation trims complete candidates again when follow-up observations grow', async () => {
@@ -1359,7 +1717,7 @@ test('mixed recommendation trims complete candidates again when follow-up observ
   assert.ok(untrimmedSize > ASSISTANT_LIMITS.evidenceMaxBytes, `${initialCount} -> ${finalCount}; ${untrimmedSize} / ${finalSize} bytes`);
   assert.ok(finalSize <= ASSISTANT_LIMITS.evidenceMaxBytes);
   assert.ok(completeSpecs);
-  assert.equal(state.calls, 3);
+  assert.equal(state.generationCalls, 3);
   assert.equal(state.saved?.cards.length, 3);
 });
 
@@ -1381,7 +1739,7 @@ test('recommendations preserve the queried price snapshot without reloading chan
   await state.run();
   assert.deepEqual(state.saved?.cards.map(card => card.productId), ['1', '2', '3']);
   assert.deepEqual(state.saved?.cards.map(card => card.price), ['30.00', '31.00', '32.00']);
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
 });
 
 test('follow-up recommendations receive the previous cards separately from the fresh quote snapshot', async () => {
@@ -1398,9 +1756,8 @@ test('follow-up recommendations receive the previous cards separately from the f
   let compared = false;
   const next = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: Parameters<typeof answer>[0] & { lastReply: Pick<AssistantReply, 'kind' | 'cards'> }) => {
-      assert.equal(input.lastReply.kind, 'recommendation');
-      assert.equal(input.lastReply.cards[0]!.price, '30.00');
+    (input: Parameters<typeof answer>[0] & { previousQuotes: AssistantReply['cards'] }) => {
+      assert.equal(input.previousQuotes[0]!.price, '30.00');
       assert.match(JSON.stringify(input.candidates), /35\.00/);
       compared = true;
       return answer(input);
@@ -1426,7 +1783,7 @@ test('candidate lookup stops on cancellation before requesting an explanation', 
     } });
   await assert.rejects(state.run(controller.signal), /stop lookup/);
   assert.equal(reads, 1);
-  assert.equal(state.calls, 1);
+  assert.equal(state.generationCalls, 1);
   assert.equal(state.saved, null);
 });
 
@@ -1461,7 +1818,7 @@ test('comparison without previous candidates does not substitute newly chosen pr
   await state.run();
   assert.equal(state.saved?.text, '先告诉我想买哪个商品，找到报价后再帮你比较。');
   assert.equal(state.saved?.cards.length, 0);
-  assert.equal(state.calls, 1);
+  assert.equal(state.generationCalls, 1);
 });
 
 test('page platform constrains recommendations even when understanding omits it', async () => {
@@ -1597,7 +1954,7 @@ test('duration embedded in a product name cannot override a conflicting requirem
   await state.run();
   assert.equal(state.saved?.kind, 'question');
   assert.deepEqual(state.saved?.needs, needs);
-  assert.equal(state.calls, 1);
+  assert.equal(state.generationCalls, 1);
 });
 
 test('unavailable Plus never falls back to a Go quote from PLUSAI', async () => {
@@ -1615,7 +1972,7 @@ test('unavailable Plus never falls back to a Go quote from PLUSAI', async () => 
   assert.equal(state.saved?.cards.length, 0);
   assert.equal(state.saved?.needs.product, 'ChatGPT Plus');
   assert.equal(state.saved?.text, '暂时没找到符合要求的报价，可以调整预算或购买条件再找。');
-  assert.equal(state.calls, 1);
+  assert.equal(state.generationCalls, 1);
 });
 
 test('platform-only browsing uses authoritative catalog groups instead of guessing from the vendor name', async () => {
@@ -1833,7 +2190,7 @@ test('warranty explanations use the final forms and never refer to retired suppo
     assert.match(state.saved!.text, /约定期限内持续使用/u);
     assert.doesNotMatch(state.saved!.text, /warranty_terms|保障条款/u);
     if (!text.startsWith('订阅保障')) assert.match(state.saved!.text, /仅保首次登录/u);
-    assert.equal(state.calls, 2);
+    assert.equal(state.generationCalls, 2);
   }
 });
 
@@ -1883,7 +2240,7 @@ test('statistics use catalog totals without inheriting the previous shopping bud
   await state.run();
   assert.deepEqual(state.saved?.needs, needs);
   assert.match(state.saved!.text, /987/u);
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
 });
 
 test('consultation validates answer references before committing any output', async () => {
@@ -1896,7 +2253,7 @@ test('consultation validates answer references before committing any output', as
     ], '介绍一下本站');
     await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
     assert.equal(state.saved, null);
-    assert.equal(state.calls, 2);
+    assert.equal(state.generationCalls, 2);
   }
 });
 
@@ -1924,7 +2281,7 @@ test('an unresolved purchase product cannot block an unrelated knowledge questio
   await state.run();
   assert.equal(state.saved?.kind, 'explanation');
   assert.deepEqual(state.saved?.needs, needs);
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
 });
 
 test('temporary statistics cannot silently clear confirmed restrictions', async () => {
@@ -1997,7 +2354,7 @@ test('mixed knowledge and recommendation share the second model call and preserv
   assert.equal(state.saved?.kind, 'recommendation');
   assert.ok(state.saved!.cards.length);
   assert.match(state.saved!.text, /自己的账号/u);
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
 });
 
 test('recommendation retains the capability evidence captured by the initial query', async () => {
@@ -2015,7 +2372,7 @@ test('recommendation retains the capability evidence captured by the initial que
   await state.run();
   assert.equal(state.saved?.kind, 'recommendation');
   assert.equal(state.saved?.cards.length, 1);
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
 });
 
 test('recommendation retains the requested product snapshot if the catalog changes during explanation', async () => {
@@ -2033,7 +2390,7 @@ test('recommendation retains the requested product snapshot if the catalog chang
   await state.run();
   assert.equal(state.saved?.kind, 'recommendation');
   assert.equal(state.saved?.cards[0]?.title, 'ChatGPT Plus');
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
 });
 
 test('expired reference quotes are returned without an additional catalog read', async () => {
@@ -2047,7 +2404,7 @@ test('expired reference quotes are returned without an additional catalog read',
     },
   ], '请推荐', fixture.needs, fixture.catalog);
   await state.run();
-  assert.equal(state.calls, 2);
+  assert.equal(state.generationCalls, 2);
   assert.equal(state.saved?.kind, 'recommendation');
   assert.equal(state.saved?.cards.length, 1);
 });
@@ -2124,7 +2481,7 @@ test('purpose-only requests without supporting product evidence continue with a 
       question: null, options: [],
     }], purpose);
     await state.run();
-    assert.equal(state.calls, 1);
+    assert.equal(state.generationCalls, 1);
     assert.equal(state.saved?.kind, 'question');
     assert.equal(state.saved?.needs.purpose, purpose);
     assert.equal(state.saved?.cards.length, 0);
@@ -2137,7 +2494,7 @@ test('invalid understanding fails without pretending the user needs to answer an
   const state = harness([{ intent: 'recommend', patch: { budget: { amount: '1.00', currency: 'CNY', basis: 'purchase' } } }]);
   await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
   assert.equal(state.saved, null, 'unvalidated changes must never persist');
-  assert.equal(state.calls, 1, 'only an explicit user retry can send another request');
+  assert.equal(state.generationCalls, 1, 'only an explicit user retry can send another request');
 });
 
 test('invalid understanding never replaces existing purchase conditions with a fallback', async () => {
@@ -2206,7 +2563,7 @@ test('model cannot silently clear an existing hard requirement while changing th
   await state.run();
   assert.deepEqual(state.saved?.needs.requiredTags, needs.requiredTags);
   assert.equal(state.saved?.kind, 'question');
-  assert.equal(state.calls, 1);
+  assert.equal(state.generationCalls, 1);
 });
 
 test('follow-up cannot silently drop a product selection on the same platform', async () => {
@@ -2257,7 +2614,7 @@ test('aborted turns never start model work or commit an answer', async () => {
   const controller = new AbortController();
   controller.abort(new Error('cancelled'));
   await assert.rejects(state.run(controller.signal), /cancelled/u);
-  assert.equal(state.calls, 0);
+  assert.equal(state.generationCalls, 0);
   assert.equal(state.saved, null);
 });
 

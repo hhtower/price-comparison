@@ -8,6 +8,56 @@ const facts = [
   { id: 'd2', title: '分类说明', text: '短期包括保障或交付信息不明确的商品。', path: '/guide' },
 ];
 
+test('prose may omit citation ids without inventing references or accepting extra actions', () => {
+  const result = renderConsultation({ text: '还需要核对具体条件。' }, facts);
+  assert.equal(result.text, '还需要核对具体条件。');
+  assert.equal(result.sources, undefined);
+  for (const answer of [
+    { text: '回答', evidenceIds: null },
+    { text: '回答', patch: {} },
+    { text: '回答', requests: [] },
+  ]) assert.throws(() => renderConsultation(answer, facts), /MODEL_INVALID_RESPONSE/u);
+});
+
+test('chat preserves authored short messages instead of building a card or cutting a report', () => {
+  const messages = ['成品号用商家给的账号，代充是充到你自己的账号上。', '想省钱就比较实付价，也要看清保障条件。'];
+  const result = renderConsultation({ messages }, facts, [], 'chat');
+  assert.deepEqual(result.messages, messages);
+  assert.equal(result.text, messages.join('\n\n'));
+  assert.equal(result.details, undefined);
+});
+
+test('chat rejects a long paragraph or too many messages rather than silently splitting them', () => {
+  assert.throws(() => renderConsultation({ text: '说明。'.repeat(90) }, facts, [], 'chat'),
+    { validationReason: 'consultation_chat_size' });
+  assert.throws(() => renderConsultation({ factIds: ['long'] },
+    [{ id: 'long', title: '资料', text: '说明。'.repeat(90) }], [], 'chat'),
+  { validationReason: 'consultation_chat_size' });
+  for (const answer of [
+    { messages: ['一', '二', '三', '四'] }, { messages: [] }, { messages: new Array(2) },
+    { messages: [''] }, { messages: '一段' }, { messages: ['一'], text: '二' },
+    { messages: ['一'], factIds: ['d1'] },
+  ]) assert.throws(() => renderConsultation(answer, facts, [], 'chat'), /MODEL_INVALID_RESPONSE/u);
+});
+
+test('chat keeps required notices complete and counts them in the message budget', () => {
+  const notice = { id: 'n1', title: '查询状态', text: '另一项查询没成功。', critical: true };
+  assert.deepEqual(renderConsultation({ messages: ['先看已查到的结果。', '还有一项暂时无法核对。'] },
+    [notice], ['n1'], 'chat').messages, ['先看已查到的结果。', '还有一项暂时无法核对。', notice.text]);
+  assert.throws(() => renderConsultation({ messages: ['一。', '二。', '三。'] }, [notice], ['n1'], 'chat'),
+    { validationReason: 'consultation_chat_size' });
+});
+
+test('chat spells out every required notice without referring to a hidden details panel', () => {
+  const notices = [
+    { id: 'n1', title: '查询', text: '历史价格暂时查不到。', critical: true },
+    { id: 'n2', title: '条件', text: '要放宽预算的话，需要你确认。', critical: true },
+  ];
+  const result = renderConsultation({ text: '先看已经核实的结果。' }, notices, ['n1', 'n2'], 'chat');
+  assert.deepEqual(result.messages, ['先看已经核实的结果。', notices[0]!.text, notices[1]!.text]);
+  assert.doesNotMatch(result.text, /展开|详情/u);
+});
+
 test('direct facts use prepared short answers while retaining complete artifacts and sources', () => {
   const result = renderConsultation({ factIds: ['d1'] }, [
     { id: 'd1', title: '历史记录天数', summary: '有3天的价格记录。', text: '完整统计口径与查询窗口。', path: '/products/42' },

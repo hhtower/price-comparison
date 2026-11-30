@@ -104,6 +104,7 @@ export function createStreamingCall(environment: NodeJS.ProcessEnv = process.env
     const calls = new Map<number, StreamingToolCall>();
     const responseModels = new Set<string>();
     let responseId: string | null = null; let chunkCount = 0; let contentChunks = 0; let usage: StreamingUsage | null = null;
+    let identityEstablished = false;
     let validationFailure: { message: string; reason: string } | undefined; let invalidUsage = false; let failureReason = 'transport_error';
     let validationReason: string | null = null;
     // Log only fixed labels, never provider error messages or invalid field values.
@@ -142,10 +143,15 @@ export function createStreamingCall(environment: NodeJS.ProcessEnv = process.env
           responseModels.add(chunk.model);
         }
         if (typeof chunk.id === 'string' && chunk.id.length > 0 && chunk.id.length <= 256) {
-          if (responseId !== null && responseId !== chunk.id) throw invalidStream('AI response message identity changed during streaming', 'response_id_changed');
-          responseId ??= chunk.id;
+          if (identityEstablished && responseId !== null && responseId !== chunk.id) {
+            throw invalidStream('AI response message identity changed during streaming', 'response_id_changed');
+          }
+          responseId = chunk.id;
         }
         if (!Array.isArray(chunk.choices)) throw invalidStream('AI response has invalid choices', 'invalid_choices');
+        // A gateway can send an empty placeholder before the actual response begins.
+        if (chunk.usage || chunk.choices.some(choice => choice.finish_reason != null
+          || choice.delta && Object.keys(choice.delta).length > 0)) identityEstablished = true;
         const choice = chunk.choices[0];
         if (choice?.finish_reason === 'content_filter' || (typeof choice?.delta?.refusal === 'string' && choice.delta.refusal.trim())) {
           finishReason = choice.finish_reason ?? finishReason;

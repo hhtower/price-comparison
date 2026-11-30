@@ -4,7 +4,7 @@ import {
 } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
-  ASSISTANT_LIMITS, isTurnTerminal, validateAssistantInput, type TurnSnapshot,
+  ASSISTANT_LIMITS, isTurnTerminal, validateAssistantInput, type AssistantResponseMode, type TurnSnapshot,
 } from '@price-comparison/catalog/assistant-contract';
 import { DomainNotFoundError, DomainValidationError } from '../common/errors.js';
 import { sleep } from '../common/sleep.js';
@@ -81,15 +81,17 @@ export class AssistantController {
     const accessToken = token(authorization);
     await publicResult(() => this.repository.readSession(id, accessToken));
     generationEnabled();
-    const source = objectBody(body, ['clientMessageId', 'expectedRevision', 'text']);
+    const source = objectBody(body, ['clientMessageId', 'expectedRevision', 'text', 'responseMode']);
     if (typeof source.clientMessageId !== 'string' || !uuid.test(source.clientMessageId)
       || typeof source.expectedRevision !== 'number' || !Number.isSafeInteger(source.expectedRevision)
-      || source.expectedRevision < 0) invalid();
+      || source.expectedRevision < 0
+      || (Object.hasOwn(source, 'responseMode') && source.responseMode !== 'assistant' && source.responseMode !== 'chat')) invalid();
     let text: string;
     try { text = validateAssistantInput(source.text); } catch { invalid(); }
     await this.access.admit('turn', request, reply);
     const result = await publicResult(() => this.repository.acceptTurn(id, accessToken, {
       clientMessageId: source.clientMessageId as string, expectedRevision: source.expectedRevision as number, text,
+      ...(Object.hasOwn(source, 'responseMode') ? { responseMode: source.responseMode as AssistantResponseMode } : {}),
     }));
     reply.code(result.created ? 202 : 200);
     return result;

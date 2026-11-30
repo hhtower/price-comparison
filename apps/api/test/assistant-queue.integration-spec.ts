@@ -8,6 +8,7 @@ import { validateSessionSnapshot, validateTurnSnapshot } from '@price-comparison
 import { AssistantRepository } from '../src/assistant/assistant.repository.js';
 import { up } from '../src/database/migrations/027_assistant_20261031.js';
 import { up as upgradeBackground } from '../src/database/migrations/066_assistant_background_20261128.js';
+import { up as upgradeResponseMode } from '../src/database/migrations/069_assistant_response_mode_20261130.js';
 import type { DatabaseSchema } from '../src/database/types.js';
 import { JobsRepository } from '../src/jobs/jobs.repository.js';
 
@@ -30,6 +31,7 @@ before(async () => {
   db = new Kysely<DatabaseSchema>({ dialect: new PostgresDialect({ pool }) });
   await up(db as unknown as Kysely<unknown>);
   await upgradeBackground(db);
+  await upgradeResponseMode(db);
   repository = new AssistantRepository(db);
   jobs = new JobsRepository(db);
 });

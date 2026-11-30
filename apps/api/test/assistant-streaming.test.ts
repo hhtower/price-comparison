@@ -13,11 +13,15 @@ import { StructuredLogger } from '../src/observability/request-context.js';
 const environment = { AI_BASE_URL: 'http://model.invalid/v1', AI_API_KEY: 'local-mock', AI_TIMEOUT_MS: '200', AI_MAX_OUTPUT_BYTES: '16384' };
 const output = JSON.stringify({ intent: 'clarify', patch: {}, evidence: [], question: '主要用来做什么？', options: ['工作', '学习'] });
 const background = [{ speaker: 'internal-member', text: '群里正在讨论套餐区别' }];
+const approvedReview = JSON.stringify({ supported: true, feedback: '', correction: null });
 
-function fixture(fetcher: typeof fetch, env = environment, recommend = false, onClose?: () => void) {
+function fixture(fetcher: typeof fetch, env = environment, recommend = false, onClose?: () => void,
+  reviewFetcher: typeof fetch = async () => stream([approvedReview.slice(0, 17), approvedReview.slice(17)])) {
   let committed = 0;
   let requests = 0;
   let finishes = 0;
+  let generationRequests = 0;
+  let reviewRequests = 0;
   let saved: AssistantReply | null = null;
   const history: Array<{ text: string; reply: AssistantReply }> = [];
   const thoughts: string[] = [];
@@ -50,9 +54,20 @@ function fixture(fetcher: typeof fetch, env = environment, recommend = false, on
     assert.equal(key, '11111111-1111-4111-8111-111111111111:1');
     return { append: async (text: string) => { thoughts.push(text); }, close: async () => { progressClosed++; onClose?.(); } };
   } } as unknown as AssistantReasoning;
-  const service = new AssistantService(repository, catalog, createStreamingCall(env, fetcher), 'mock', undefined, reasoning,
+  const service = new AssistantService(repository, catalog, createStreamingCall(env, async (url, init) => {
+    const request = JSON.parse(String(init?.body));
+    if (Object.hasOwn(JSON.parse(request.messages.at(-2).content), 'review')) {
+      reviewRequests++;
+      assert.equal(request.stream, true);
+      assert.deepEqual(request.response_format, { type: 'json_object' });
+      return reviewFetcher(url, init);
+    }
+    generationRequests++;
+    return fetcher(url, init);
+  }), 'mock', undefined, reasoning,
     new StructuredLogger(line => logs.push(line)));
   return { run: (signal = new AbortController().signal) => service.runTurn(job, signal), thoughts, logs, history, catalog,
+    get generationRequests() { return generationRequests; }, get reviewRequests() { return reviewRequests; },
     get progressClosed() { return progressClosed; }, get saved() { return saved; }, get committed() { return committed; }, get requests() { return requests; }, get finishes() { return finishes; } };
 }
 
@@ -146,8 +161,10 @@ test('fragmented JSON is aggregated by shared transport and committed once only 
   });
   await state.run();
   assert.equal(state.committed, 1);
-  assert.equal(state.requests, 1);
-  assert.equal(state.finishes, 1);
+  assert.equal(state.requests, 2);
+  assert.equal(state.finishes, 2);
+  assert.equal(state.generationRequests, 1);
+  assert.equal(state.reviewRequests, 1);
   assert.deepEqual(state.thoughts, ['先看需求']);
   assert.equal(state.progressClosed, 1);
   assert.doesNotMatch(JSON.stringify(state.saved), /先看需求/u);
@@ -163,7 +180,7 @@ test('a conversational JSON reply cannot masquerade as a validated understanding
   assert.doesNotMatch(state.logs.join(''), /private-model-text/u);
 });
 
-test('ordinary conversation can finish directly from supplied knowledge without a planning JSON roundtrip', async () => {
+test('ordinary conversation finishes from supplied knowledge after review without a planning JSON roundtrip', async () => {
   const text = '成品号已包含订阅保障，短期商品的保障较短或条件不明确。';
   const state = fixture(async (_url, init) => {
     const request = JSON.parse(String(init?.body));
@@ -173,7 +190,10 @@ test('ordinary conversation can finish directly from supplied knowledge without 
     return stream([text.slice(0, 9), text.slice(9)]);
   });
   await state.run();
-  assert.equal(state.requests, 1);
+  assert.equal(state.requests, 2);
+  assert.equal(state.finishes, 2);
+  assert.equal(state.generationRequests, 1);
+  assert.equal(state.reviewRequests, 1);
   assert.equal(state.committed, 1);
   assert.equal(state.saved!.text, text);
   assert.deepEqual(state.saved!.needs, emptyShoppingNeeds());
@@ -185,7 +205,10 @@ test('cancellation while closing reasoning prevents direct-answer persistence', 
   const state = fixture(async () => stream(['普通回答已完整返回。']), environment, false,
     () => controller.abort(new Error('cancelled during progress close')));
   await assert.rejects(state.run(controller.signal), /cancelled during progress close/u);
-  assert.equal(state.requests, 1);
+  assert.equal(state.requests, 2);
+  assert.equal(state.finishes, 2);
+  assert.equal(state.generationRequests, 1);
+  assert.equal(state.reviewRequests, 1);
   assert.equal(state.progressClosed, 1);
   assert.equal(state.committed, 0);
 });
@@ -216,11 +239,68 @@ for (const [label, opening, closing] of [
     await state.run();
     assert.equal(state.saved?.text, '主要用来做什么？包含标记```json');
     assert.equal(state.committed, 1);
-    assert.equal(state.requests, 1);
-    assert.equal(state.finishes, 1);
+    assert.equal(state.requests, 2);
+    assert.equal(state.finishes, 2);
+    assert.equal(state.generationRequests, 1);
+    assert.equal(state.reviewRequests, 1);
     assert.deepEqual(state.logs, []);
   });
 }
+
+for (const field of ['question', 'options'] as const) {
+  test(`unsupported clarification ${field} reaches review and rejection saves no reply or needs`, async () => {
+    const understanding = { intent: 'clarify', patch: {}, evidence: [],
+      question: field === 'question' ? '现在8元有货，付款马上可用，要买吗？' : '你想了解哪个套餐？',
+      options: field === 'options' ? ['8元现货，付款马上可用'] : ['继续了解'] };
+    const state = fixture(async () => stream([JSON.stringify(understanding)]), environment, false, undefined,
+      async (_url, init) => {
+        const review = JSON.parse(JSON.parse(String(init?.body)).messages.at(-2).content).review;
+        assert.equal(review.draft, understanding.question);
+        assert.deepEqual(review.draftOptions, understanding.options);
+        assert.equal(state.committed, 0);
+        assert.equal(state.saved, null);
+        return stream([JSON.stringify({ supported: false, feedback: '价格、库存和交付没有依据。', correction: null })]);
+      });
+    await assert.rejects(state.run(), { validationReason: 'consultation_review_rejected' });
+    assert.equal(state.requests, 2);
+    assert.equal(state.finishes, 2);
+    assert.equal(state.generationRequests, 1);
+    assert.equal(state.reviewRequests, 1);
+    assert.equal(state.committed, 0);
+    assert.equal(state.saved, null);
+  });
+}
+
+test('clarification correction drops unapproved options and commits only after independent approval', async () => {
+  const understanding = { intent: 'clarify', patch: {}, evidence: [],
+    question: '你想了解哪个套餐？', options: ['8元现货，付款马上可用'] };
+  const corrected = '目前还没有核实报价，你想了解哪个套餐？';
+  const state = fixture(async () => stream([JSON.stringify(understanding)]), environment, false, undefined,
+    async (_url, init) => {
+      const review = JSON.parse(JSON.parse(String(init?.body)).messages.at(-2).content).review;
+      assert.equal(state.committed, 0);
+      assert.equal(state.saved, null);
+      assert.equal(review.draft, state.reviewRequests === 1 ? understanding.question : corrected);
+      assert.equal(review.allowCorrection, state.reviewRequests === 1);
+      if (state.reviewRequests === 1) assert.deepEqual(review.draftOptions, understanding.options);
+      else assert.equal(Object.hasOwn(review, 'draftOptions'), false);
+      const verdict = state.reviewRequests === 1
+        ? JSON.stringify({ supported: false, feedback: '选项中的价格和库存未核实。', correction: { text: corrected } })
+        : approvedReview;
+      return stream([verdict.slice(0, 17), verdict.slice(17)]);
+    });
+  await state.run();
+  assert.equal(state.requests, 3);
+  assert.equal(state.finishes, 3);
+  assert.equal(state.generationRequests, 1);
+  assert.equal(state.reviewRequests, 2);
+  assert.equal(state.committed, 1);
+  assert.equal(state.saved!.kind, 'question');
+  assert.equal(state.saved!.text, corrected);
+  assert.deepEqual(state.saved!.messages, [corrected]);
+  assert.deepEqual(state.saved!.options, []);
+  assert.doesNotMatch(JSON.stringify(state.saved), /8元|现货|马上可用/u);
+});
 
 for (const [label, parts, reason] of [
   ['truncated', [output.slice(0, 20)], 'length'],
@@ -285,6 +365,252 @@ test('user cancellation aborts the same shared transport signal', async () => {
 });
 
 const recommendation = JSON.stringify({ intent: 'recommend', patch: {}, evidence: [], question: null, options: [] });
+const reviewDraft = 'private-unreviewed-draft';
+const quoteGeneration: typeof fetch = async (_url, init) => {
+  const input = JSON.parse(JSON.parse(String(init?.body)).messages.at(-2).content);
+  if (!input.candidates) return stream([recommendation]);
+  const candidate = input.candidates[0];
+  const response = JSON.stringify({ answer: { text: reviewDraft, evidenceIds: [] },
+    selections: [{ productId: candidate.productId, evidenceIds: [candidate.evidence[0].id] }] });
+  return stream([response.slice(0, 19), response.slice(19)]);
+};
+
+test('a fragmented review approves selected quote prose only after its complete SSE verdict', async context => {
+  let release!: () => void;
+  const released = new Promise<void>(resolve => { release = resolve; });
+  context.after(() => release());
+  let started!: () => void;
+  const ready = new Promise<void>(resolve => { started = resolve; });
+  const state = fixture(quoteGeneration, environment, true, undefined, async (_url, init) => {
+    const request = JSON.parse(String(init?.body));
+    assert.deepEqual(request.messages.map((message: { role: string }) => message.role), ['system', 'user', 'user']);
+    assert.deepEqual(request.messages.at(-1), { role: 'user', content: '帮我选商品' });
+    const input = JSON.parse(request.messages.at(-2).content);
+    assert.deepEqual(Object.keys(input), ['review']);
+    assert.equal(input.review.draft, reviewDraft);
+    assert.equal(input.review.allowCorrection, true);
+    assert.equal(input.review.maxChars, 160);
+    assert.equal(Object.hasOwn(input.review, 'displayedText'), false);
+    assert.equal(input.review.quotes.length, 1);
+    assert.equal(input.review.quotes[0].productId, '1');
+    assert.ok(input.review.facts.some((fact: { id: string }) => fact.id === 'c1e1'));
+    assert.doesNotMatch(JSON.stringify(request.messages), /private-history-assertion/u);
+    const wire = await stream([approvedReview.slice(0, 18), approvedReview.slice(18)]).text();
+    const boundary = wire.indexOf('\n\n', wire.indexOf('"content"')) + 2;
+    return new Response(new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(new TextEncoder().encode(wire.slice(0, boundary)));
+        started();
+        await released;
+        const bytes = new TextEncoder().encode(wire.slice(boundary));
+        for (let index = 0; index < bytes.length; index += 7) controller.enqueue(bytes.slice(index, index + 7));
+        controller.close();
+      },
+    }), { headers: { 'content-type': 'text/event-stream' } });
+  });
+  state.history.push({ text: 'Earlier question', reply: { kind: 'explanation', text: 'private-history-assertion',
+    needs: emptyShoppingNeeds(), options: [], cards: [] } });
+  const running = state.run();
+  await Promise.race([ready, running.then(() => { throw new Error('turn finished before review'); })]);
+  assert.equal(state.committed, 0);
+  assert.equal(state.saved, null);
+  assert.equal(state.requests, 3);
+  assert.equal(state.finishes, 2);
+  assert.doesNotMatch(JSON.stringify([state.thoughts, state.logs]), /private-unreviewed-draft|private-history-assertion/u);
+  release();
+  await running;
+  assert.equal(state.generationRequests, 2);
+  assert.equal(state.reviewRequests, 1);
+  assert.equal(state.finishes, 3);
+  assert.equal(state.committed, 1);
+  assert.equal(state.saved!.text, reviewDraft);
+  assert.equal(state.saved!.cards.length, 1);
+  assert.deepEqual(state.thoughts, ['先看需求', '先看需求'], 'review reasoning is not published');
+});
+
+test('a review correction is persisted only after a second independent approval within four requests', async () => {
+  const corrected = 'A corrected answer supported by the quote.';
+  const state = fixture(quoteGeneration, environment, true, undefined, async (_url, init) => {
+    const review = JSON.parse(JSON.parse(String(init?.body)).messages.at(-2).content).review;
+    assert.equal(state.committed, 0);
+    assert.equal(state.saved, null);
+    assert.equal(review.draft, state.reviewRequests === 1 ? reviewDraft : corrected);
+    assert.equal(review.allowCorrection, state.reviewRequests === 1);
+    const response = state.reviewRequests === 1 ? JSON.stringify({ supported: false, feedback: 'private-review-feedback',
+      correction: { text: corrected, evidenceIds: ['c1e1'] } }) : approvedReview;
+    return stream([response.slice(0, 13), response.slice(13, 47), response.slice(47)]);
+  });
+  await state.run();
+  assert.equal(state.requests, 4);
+  assert.equal(state.finishes, 4);
+  assert.equal(state.generationRequests, 2);
+  assert.equal(state.reviewRequests, 2);
+  assert.equal(state.committed, 1);
+  assert.equal(state.saved!.text, corrected);
+  assert.equal(state.saved!.cards.length, 1);
+  assert.doesNotMatch(JSON.stringify([state.saved, state.logs, state.thoughts]),
+    /private-unreviewed-draft|private-review-feedback/u);
+});
+
+for (const [label, response, reason, fallback] of [
+  ['truncated verdict', '{"supported":', 'length', false],
+  ['complete verdict on truncated stream', approvedReview, 'length', false],
+  ['invalid JSON', '{"supported":', 'stop', true],
+  ['missing correction', '{"supported":true,"feedback":""}', 'stop', true],
+  ['nonboolean support', '{"supported":"true","feedback":"","correction":null}', 'stop', true],
+  ['rejection', '{"supported":false,"feedback":"private-review-feedback","correction":null}', 'stop', true],
+  ['approval with feedback', '{"supported":true,"feedback":"private-review-feedback","correction":null}', 'stop', true],
+  ['unknown correction evidence', '{"supported":false,"feedback":"private-review-feedback","correction":{"text":"private-correction","evidenceIds":["unknown"]}}', 'stop', true],
+] as const) {
+  test(`review ${label} never publishes unapproved prose or retries generation`, async () => {
+    const state = fixture(quoteGeneration, environment, true, undefined,
+      async () => stream([response.slice(0, 17), response.slice(17)], reason));
+    if (fallback) {
+      await state.run();
+      assert.equal(state.committed, 1);
+      assert.match(state.saved!.text, /回答整理未完成/u);
+      assert.ok(state.saved!.cards.length > 0);
+      assert.ok(state.saved!.cards.every(card => ['1', '2', '3', '4', '5'].includes(card.productId)));
+      assert.equal(JSON.parse(state.logs[0]!).recovered, true);
+    } else {
+      await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
+      assert.equal(state.committed, 0);
+      assert.equal(state.saved, null);
+    }
+    assert.equal(state.requests, 3);
+    assert.equal(state.finishes, 3);
+    assert.equal(state.generationRequests, 2);
+    assert.equal(state.reviewRequests, 1);
+    assert.doesNotMatch(JSON.stringify([state.saved, state.logs, state.thoughts]),
+      /private-unreviewed-draft|private-review-feedback|private-correction/u);
+  });
+}
+
+for (const outcome of ['rejection', 'another correction', 'truncation'] as const) {
+  test(`second review ${outcome} cannot save a correction or exceed four requests`, async () => {
+    const correction = JSON.stringify({ supported: false, feedback: 'private-review-feedback',
+      correction: { text: 'private-correction', evidenceIds: [] } });
+    const state = fixture(quoteGeneration, environment, true, undefined, async (_url, init) => {
+      const review = JSON.parse(JSON.parse(String(init?.body)).messages.at(-2).content).review;
+      assert.equal(state.committed, 0);
+      assert.equal(review.allowCorrection, state.reviewRequests === 1);
+      if (state.reviewRequests === 1) return stream([correction.slice(0, 17), correction.slice(17)]);
+      assert.equal(review.draft, 'private-correction');
+      const response = outcome === 'another correction' ? correction : outcome === 'truncation'
+        ? approvedReview : JSON.stringify({ supported: false, feedback: 'private-review-feedback', correction: null });
+      return stream([response.slice(0, 17), response.slice(17)], outcome === 'truncation' ? 'length' : 'stop');
+    });
+    if (outcome === 'truncation') {
+      await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
+      assert.equal(state.committed, 0);
+      assert.equal(state.saved, null);
+    } else {
+      await state.run();
+      assert.equal(state.committed, 1);
+      assert.match(state.saved!.text, /回答整理未完成/u);
+    }
+    assert.equal(state.requests, 4);
+    assert.equal(state.finishes, 4);
+    assert.equal(state.generationRequests, 2);
+    assert.equal(state.reviewRequests, 2);
+    assert.doesNotMatch(JSON.stringify([state.saved, state.logs, state.thoughts]),
+      /private-unreviewed-draft|private-review-feedback|private-correction/u);
+  });
+}
+
+for (const cancel of [false, true]) {
+  test(`review ${cancel ? 'cancellation' : 'timeout'} aborts the shared transport without saving the draft`, async () => {
+    const controller = new AbortController();
+    let started!: () => void;
+    const ready = new Promise<void>(resolve => { started = resolve; });
+    let aborted = false;
+    const state = fixture(quoteGeneration, { ...environment, AI_TIMEOUT_MS: cancel ? '2000' : '20' }, true, undefined,
+      async (_url, init) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => { aborted = true; reject(init.signal?.reason); }, { once: true });
+        started();
+      }));
+    const running = state.run(controller.signal);
+    await Promise.race([ready, running.then(() => { throw new Error('turn finished before review'); })]);
+    if (cancel) controller.abort(new Error('cancelled review'));
+    await assert.rejects(running);
+    assert.equal(aborted, true);
+    assert.equal(state.requests, 3);
+    assert.equal(state.finishes, 2);
+    assert.equal(state.generationRequests, 2);
+    assert.equal(state.reviewRequests, 1);
+    assert.equal(state.committed, 0);
+    assert.equal(state.saved, null);
+    assert.equal(state.progressClosed, 1);
+    assert.doesNotMatch(JSON.stringify([state.logs, state.thoughts]), /private-unreviewed-draft/u);
+  });
+}
+
+for (const grounding of ['confirmed product', 'historical quote', 'historical data group'] as const) {
+  const requiresPlan = grounding === 'historical quote';
+  test(`${requiresPlan ? 'planned' : 'direct'} prose grounded in a ${grounding} gets an independent review without treating old assistant prose as evidence`, async () => {
+    const state = fixture(async (_url, init) => {
+      const request = JSON.parse(String(init?.body));
+      assert.equal(request.stream, true);
+      if (requiresPlan && state.generationRequests === 1) {
+        assert.deepEqual(request.response_format, { type: 'json_object' });
+        return stream([JSON.stringify({ intent: 'answer', patch: {}, evidence: [], question: null, options: [] })]);
+      }
+      assert.equal(request.response_format, undefined);
+      if (requiresPlan) assert.ok(Array.isArray(JSON.parse(request.messages.at(-2).content).facts));
+      return stream([reviewDraft]);
+    }, environment, grounding === 'confirmed product', undefined,
+      async (_url, init) => {
+        const request = JSON.parse(String(init?.body));
+        const review = JSON.parse(request.messages.at(-2).content).review;
+        assert.equal(state.generationRequests, requiresPlan ? 2 : 1);
+        assert.equal(review.draft, reviewDraft);
+        assert.equal(review.maxChars, requiresPlan ? 60 : 1200);
+        assert.deepEqual(review.quotes, []);
+        assert.doesNotMatch(JSON.stringify(request.messages), /private-history-assertion/u);
+        if (grounding === 'confirmed product') assert.equal(review.needs.product, 'Fictional subscription');
+        if (grounding === 'historical quote') {
+          assert.equal(review.previousQuotes.length, 1);
+          assert.equal(review.previousQuotes[0].price, '10.00');
+        }
+        if (grounding === 'historical data group') {
+          const fact = review.facts.find((item: { title: string }) => item.title === 'Verified history');
+          assert.equal(fact.text, 'The verified record contains three observed dates.');
+          assert.equal(fact.group, 'm1');
+        }
+        return stream([approvedReview.slice(0, 13), approvedReview.slice(13)]);
+      });
+    state.history.push({ text: 'Earlier question', reply: {
+      kind: 'explanation', text: 'private-history-assertion', options: [], needs: emptyShoppingNeeds(),
+      cards: grounding === 'historical quote' ? [{
+        standardProductId: '1', productId: '1', shopId: '1', title: 'Historical quote',
+        price: '10.00', currency: 'CNY', capturedAt: '2026-11-01T00:00:00Z', priceExpiresAt: null,
+        detailPath: '/products/1', reasons: ['Recorded quote'], caveats: [], evidenceIds: ['prior-quote'],
+      }] : [],
+      ...(grounding === 'historical data group' ? { details: [{ title: 'Verified history',
+        text: 'The verified record contains three observed dates.', summary: 'Three recorded dates.', path: '/products/1', group: 'q1' }] } : {}),
+    } });
+    await state.run();
+    assert.equal(state.requests, requiresPlan ? 3 : 2);
+    assert.equal(state.finishes, requiresPlan ? 3 : 2);
+    assert.equal(state.generationRequests, requiresPlan ? 2 : 1);
+    assert.equal(state.reviewRequests, 1);
+    assert.equal(state.committed, 1);
+    assert.equal(state.saved!.text, reviewDraft);
+  });
+}
+
+test('rejected direct prose about a confirmed product never persists a draft or an unrelated fallback', async () => {
+  const state = fixture(async () => stream([reviewDraft]), environment, true, undefined,
+    async () => stream([JSON.stringify({ supported: false, feedback: 'private-review-feedback', correction: null })]));
+  await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
+  assert.equal(state.requests, 2);
+  assert.equal(state.finishes, 2);
+  assert.equal(state.generationRequests, 1);
+  assert.equal(state.reviewRequests, 1);
+  assert.equal(state.committed, 0);
+  assert.equal(state.saved, null);
+  assert.doesNotMatch(JSON.stringify([state.logs, state.thoughts]), /private-unreviewed-draft|private-review-feedback/u);
+});
 
 for (const [changes, validationReason] of [
   [{ extra: 'private-model-text' }, 'understanding_fields'],
@@ -362,8 +688,10 @@ for (const fenced of [false, true]) {
       return stream([...(fenced ? ['```json\n'] : []), response.slice(0, 20), response.slice(20, 70), response.slice(70), ...(fenced ? ['\n```'] : [])]);
     }, environment, true);
     await state.run();
-    assert.equal(state.requests, 2);
-    assert.equal(state.finishes, 2);
+    assert.equal(state.requests, 3);
+    assert.equal(state.finishes, 3);
+    assert.equal(state.generationRequests, 2);
+    assert.equal(state.reviewRequests, 1);
     assert.equal(state.committed, 1);
     assert.ok(state.saved?.cards.length);
     assert.equal(state.saved.text, '这条报价可以先看，具体条件见商品详情。');
@@ -449,8 +777,10 @@ test('streamed calls keep native history before context JSON and the final curre
       needs: emptyShoppingNeeds(), cards: [], details: [{ title: 'Artifact', text: 'private-history-artifact' }] } });
   }
   await state.run();
-  assert.equal(state.requests, 2);
-  assert.equal(state.finishes, 2);
+  assert.equal(state.requests, 3);
+  assert.equal(state.finishes, 3);
+  assert.equal(state.generationRequests, 2);
+  assert.equal(state.reviewRequests, 1);
   assert.equal(state.committed, 1);
   assert.equal(state.saved!.text, 'A complete natural explanation.');
 });
@@ -525,8 +855,10 @@ for (const detail of [false, true]) {
       return stream([response.slice(0, 18), response.slice(18)]);
     });
     await state.run();
-    assert.equal(state.requests, 2);
-    assert.equal(state.finishes, 2);
+    assert.equal(state.requests, detail ? 3 : 2);
+    assert.equal(state.finishes, detail ? 3 : 2);
+    assert.equal(state.generationRequests, 2);
+    assert.equal(state.reviewRequests, detail ? 1 : 0);
     assert.equal(state.committed, 1);
     assert.match(state.saved!.text, /请指定可唯一确定的公开商品后查询历史/u);
     if (detail) assert.ok(state.saved!.text.includes(explanation));
@@ -594,8 +926,10 @@ for (const format of ['factIds', 'plain text', 'JSON string', 'prose object', 'e
     state.catalog.getCatalog = async () => ({ total: 7, offerTotal: 11, items: [], platformFacets: [] });
     state.catalog.getCoverage = async () => ({ shopCount: 2, productCount: 11 });
     await state.run();
-    assert.equal(state.requests, 2);
-    assert.equal(state.finishes, 2);
+    assert.equal(state.requests, detail ? 3 : 2);
+    assert.equal(state.finishes, detail ? 3 : 2);
+    assert.equal(state.generationRequests, 2);
+    assert.equal(state.reviewRequests, detail ? 1 : 0);
     assert.equal(state.committed, 1);
     if (format === 'factIds') {
       assert.equal(state.saved!.text, '公开目录：标准商品 7 个，报价 11 条（CNY）。');
@@ -671,7 +1005,10 @@ for (const encoded of [false, true]) {
       return stream([response.slice(0, 13), response.slice(13)]);
     });
     await state.run();
-    assert.equal(state.requests, 2);
+    assert.equal(state.requests, 3);
+    assert.equal(state.finishes, 3);
+    assert.equal(state.generationRequests, 2);
+    assert.equal(state.reviewRequests, 1);
     assert.equal(state.committed, 1);
     assert.equal(state.saved!.text, text);
     assert.deepEqual(state.saved!.cards, []);
@@ -681,14 +1018,32 @@ for (const encoded of [false, true]) {
 
 for (const text of ['甲\n\n乙\n\n丙\n\n丁', '字'.repeat(201)]) {
   test(`complete consultation is reformatted atomically (${text.length} chars)`, async () => {
+    let displayedText: string | undefined;
     const state = fixture(async (_url, init) => {
       const input = JSON.parse(JSON.parse(String(init?.body)).messages.at(-2).content);
       const response = input.facts ? JSON.stringify({ answer: { text, evidenceIds: [] } }) : consultation;
       return stream([response.slice(0, 19), response.slice(19)]);
+    }, environment, false, undefined, async (_url, init) => {
+      const request = JSON.parse(String(init?.body));
+      assert.deepEqual(request.messages.map((message: { role: string }) => message.role), ['system', 'user', 'user']);
+      const input = JSON.parse(request.messages.at(-2).content);
+      assert.deepEqual(Object.keys(input), ['review']);
+      assert.equal(input.review.draft, text);
+      assert.equal(input.review.maxChars, 1200);
+      displayedText = input.review.displayedText;
+      if (text.length > 200) {
+        assert.equal(typeof displayedText, 'string');
+        assert.notEqual(displayedText, text);
+      }
+      return stream([approvedReview]);
     });
     await state.run();
-    assert.equal(state.requests, 2);
+    assert.equal(state.requests, 3);
+    assert.equal(state.finishes, 3);
+    assert.equal(state.generationRequests, 2);
+    assert.equal(state.reviewRequests, 1);
     assert.equal(state.committed, 1);
+    if (displayedText !== undefined) assert.equal(state.saved!.text, displayedText);
     assert.equal(state.saved!.messages!.join('').replace(/\s/gu, ''), text.replace(/\s/gu, ''));
     assert.ok(state.saved!.messages!.every(message => message.length <= 200));
   });

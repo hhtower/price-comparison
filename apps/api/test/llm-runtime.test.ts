@@ -84,6 +84,35 @@ test('empty IDs cannot hide a switch between two nonempty response IDs', async (
   await assert.rejects(call(input), /message identity changed/u);
 });
 
+test('gateway empty preambles do not pin the identity of the real response', async () => {
+  const call = createStreamingCall(environment, async () => eventStream([
+    { id: 'gateway-placeholder', model: 'model', choices: [{ index: 0, delta: {}, finish_reason: null }] },
+    { id: 'real-response', model: 'model', choices: [{ index: 0, delta: { role: 'assistant' }, finish_reason: null }] },
+    { id: 'real-response', model: 'model', choices: [{ index: 0, delta: { content: '{"ok":true}' }, finish_reason: 'stop' }] },
+  ]));
+  const result = await call(input);
+  assert.equal(result.responseId, 'real-response');
+  assert.equal(result.content, '{"ok":true}');
+  assert.equal(result.chunkCount, 3);
+});
+
+test('identity stays fixed after a role, reasoning, tool, usage or finish event even without visible prose', async () => {
+  for (const first of [
+    { choices: [{ delta: { role: 'assistant' } }] },
+    { choices: [{ delta: { reasoning_content: '先想一下' } }] },
+    { choices: [{ delta: { tool_calls: [{ index: 0, id: 'tool', type: 'function', function: { name: 'lookup', arguments: '{}' } }] } }] },
+    { choices: [], usage: { prompt_tokens: 1, completion_tokens: 0, total_tokens: 1 } },
+    { choices: [{ delta: {}, finish_reason: 'stop' }] },
+  ]) {
+    const call = createStreamingCall(environment, async () => eventStream([
+      { id: 'response-1', ...first },
+      { id: 'response-2', choices: [{ delta: {}, finish_reason: null }] },
+      { id: 'response-2', choices: [{ delta: { content: '{}' }, finish_reason: 'stop' }] },
+    ]));
+    await assert.rejects(call(input), /identity changed/u);
+  }
+});
+
 test('concurrent streams keep empty IDs, content and cancellation scoped to each call', async () => {
   const call = createStreamingCall(environment, async (_url, init) => {
     const label = JSON.parse(String(init?.body)).messages[0].content;

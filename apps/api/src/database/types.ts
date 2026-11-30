@@ -1,5 +1,6 @@
 import type { ColumnType, Generated } from 'kysely';
 import type { TagValue } from '@price-comparison/catalog/purchase-attributes';
+import type { AssistantResponseMode } from '@price-comparison/catalog/assistant-contract';
 
 export type JsonValue =
   | null
@@ -628,6 +629,7 @@ export interface AssistantTurnTable {
   expected_revision: number;
   input_text: string;
   background: GeneratedJsonbColumn;
+  response_mode: Generated<AssistantResponseMode>;
   status: Generated<'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'>;
   phase: Generated<'queued' | 'understanding' | 'searching' | 'explaining'>;
   event_version: Generated<number>;

@@ -22,6 +22,7 @@ import { RATE_LIMIT_STORE, RedisRateLimitStore } from '../src/common/rate-limit.
 import { DATABASE } from '../src/database/database.providers.js';
 import { up } from '../src/database/migrations/027_assistant_20261031.js';
 import { up as upgradeBackground } from '../src/database/migrations/066_assistant_background_20261128.js';
+import { up as upgradeResponseMode } from '../src/database/migrations/069_assistant_response_mode_20261130.js';
 import type { DatabaseSchema } from '../src/database/types.js';
 import { JobsRepository } from '../src/jobs/jobs.repository.js';
 import { WorkerRuntime } from '../src/workers/worker-runtime.js';
@@ -113,6 +114,7 @@ test('real database HTTP/SSE flow uses shared worker and fragmented mock model, 
   db = new Kysely<DatabaseSchema>({ dialect: new PostgresDialect({ pool }) });
   await up(db as unknown as Kysely<unknown>);
   await upgradeBackground(db);
+  await upgradeResponseMode(db);
   redis = new Redis(redisUrl, { enableOfflineQueue: false, maxRetriesPerRequest: 1, connectTimeout: 2000, commandTimeout: 2000 });
   redis.on('error', () => undefined);
   if (redis.status !== 'ready') await once(redis, 'ready', { signal: AbortSignal.timeout(3000) });
@@ -150,13 +152,25 @@ test('real database HTTP/SSE flow uses shared worker and fragmented mock model, 
   const modelStarted = new Promise<void>(resolve => { partialDelivered = resolve; });
   const mockFetch: typeof fetch = async (url, init) => {
     assert.match(String(url), /^http:\/\/model\.invalid\/v1\/chat\/completions$/u);
-    assert.equal(++modelRequests, 1, 'idempotency and refresh must never issue another model call');
     const request = JSON.parse(String(init?.body));
     assert.equal(request.stream, true);
     assert.equal(request.model, 'flow-mock');
     assert.equal(request.messages.length, 3);
-    assert.equal(Object.hasOwn(JSON.parse(request.messages[1].content), 'userText'), false);
+    const prompt = JSON.parse(request.messages.at(-2).content);
+    assert.equal(++modelRequests, prompt.review ? 2 : 1, 'generate and review once; no rerun on idempotency or refresh');
+    assert.equal(Object.hasOwn(prompt, 'userText'), false);
     assert.deepEqual(request.messages.at(-1), { role: 'user', content: '便宜一点' });
+    if (prompt.review) {
+      assert.deepEqual(request.response_format, { type: 'json_object' });
+      assert.equal(prompt.review.draft, understanding.question);
+      assert.deepEqual(prompt.review.draftOptions, understanding.options);
+      const pending = await repository.readSession(sessionId, accessToken);
+      assert.equal(pending.revision, 0);
+      assert.equal(pending.turns[0]?.reply, null);
+      assert.deepEqual(pending.needs, emptyShoppingNeeds());
+    }
+    const verdict = JSON.stringify({ supported: true, feedback: '', correction: null });
+    const parts = prompt.review ? [verdict.slice(0, 12), verdict.slice(12)] : contentParts;
     return new Response(new ReadableStream<Uint8Array>({
       async start(controller) {
         const enqueue = (text: string) => {
@@ -166,11 +180,13 @@ test('real database HTTP/SSE flow uses shared worker and fragmented mock model, 
             controller.enqueue(bytes.slice(index, index + 11));
           }
         };
-        enqueue(modelFrame(contentParts[0]));
-        partialDelivered();
-        await modelUnblocked;
+        enqueue(modelFrame(parts[0]));
+        if (!prompt.review) {
+          partialDelivered();
+          await modelUnblocked;
+        }
         if (init?.signal?.aborted) { controller.error(init.signal.reason); return; }
-        enqueue(contentParts.slice(1).map(modelFrame).join(''));
+        enqueue(parts.slice(1).map(modelFrame).join(''));
         enqueue(`data: ${JSON.stringify({
           id: 'flow-response', model: 'flow-mock',
           choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
@@ -258,7 +274,15 @@ test('real database HTTP/SSE flow uses shared worker and fragmented mock model, 
     needs: { ...emptyShoppingNeeds(), preferences: ['lower_price'] }, cards: [],
   });
   assert.ok(wireChunks > 3, 'both JSON deltas and wire/SSE frames are fragmented');
-  assert.equal(modelRequests, 1);
+  assert.equal(modelRequests, 2);
+  const completed = await db.selectFrom('assistant_turns').select(['requests_started', 'request_in_flight', 'usage'])
+    .where('id', '=', BigInt(final.id)).executeTakeFirstOrThrow();
+  assert.equal(completed.requests_started, 2);
+  assert.equal(completed.request_in_flight, false);
+  assert.deepEqual(completed.usage, [
+    { promptTokens: 10, completionTokens: 20, totalTokens: 30 },
+    { promptTokens: 10, completionTokens: 20, totalTokens: 30 },
+  ]);
   assert.equal(await redis.hlen(`${prefix}:ai`), 0, 'assistant never consumes shared concurrency');
   assert.equal(await redis.zcard(`assistant:streams:${sessionId}`), 0, 'terminal stream releases its connection slot');
   const restored = await (await http('GET', path, 200, undefined, accessToken)).json() as SessionSnapshot;
@@ -269,6 +293,7 @@ test('real database HTTP/SSE flow uses shared worker and fragmented mock model, 
   const reconnectEvents: TurnSnapshot[] = [];
   for await (const snapshot of reconnect) reconnectEvents.push(snapshot);
   assert.deepEqual(reconnectEvents, [final], 'terminal reconnect returns stored result without rerunning');
+  assert.equal(modelRequests, 2);
 
   const secondInput = { clientMessageId: randomUUID(), expectedRevision: 1, text: '再问一次' };
   const second = await (await http('POST', `${path}/turns`, 202, secondInput, accessToken)).json() as { snapshot: TurnSnapshot };
@@ -299,7 +324,7 @@ test('real database HTTP/SSE flow uses shared worker and fragmented mock model, 
   assert.equal(timedOut.errorCode, 'TURN_TIMEOUT', 'expiry uses the real backend code');
   assert.equal(timedOutSession.revision, 1);
   assert.equal(await worker.runOnce(), 0);
-  assert.equal(modelRequests, 1);
+  assert.equal(modelRequests, 2);
   const deleted = await http('DELETE', path, 204, undefined, accessToken);
   assert.equal(await deleted.text(), '');
   await http('GET', path, 404, undefined, accessToken);
