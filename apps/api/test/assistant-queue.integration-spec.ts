@@ -9,6 +9,7 @@ import { AssistantRepository } from '../src/assistant/assistant.repository.js';
 import { up } from '../src/database/migrations/027_assistant_20261031.js';
 import { up as upgradeBackground } from '../src/database/migrations/066_assistant_background_20261128.js';
 import { up as upgradeResponseMode } from '../src/database/migrations/069_assistant_response_mode_20261130.js';
+import { up as upgradeRecovery } from '../src/database/migrations/070_assistant_recovery_budget_20261130.js';
 import type { DatabaseSchema } from '../src/database/types.js';
 import { JobsRepository } from '../src/jobs/jobs.repository.js';
 
@@ -32,6 +33,7 @@ before(async () => {
   await up(db as unknown as Kysely<unknown>);
   await upgradeBackground(db);
   await upgradeResponseMode(db);
+  await upgradeRecovery(db);
   repository = new AssistantRepository(db);
   jobs = new JobsRepository(db);
 });
@@ -200,3 +202,23 @@ test('cancelled turn and restored session pass the public snapshot validators', 
   assert.equal(restored.turns[0]?.status, 'cancelled');
   assert.equal(restored.revision, 0);
 });
+
+for (const confirmed of [true, false]) {
+  test(`six physical recovery attempts never requeue the whole turn after a ${confirmed ? 'confirmed' : 'unknown'} failure`, async () => {
+    const { claim, claimToken } = await claimedTurn();
+    const args = [claim.id.toString(), claim.claimed_by, claimToken] as const;
+    for (let index = 0; index < 6; index++) {
+      await repository.reserveModelRequest(...args, 'mock');
+      if (confirmed || index < 5) await repository.finishModelRequest(...args, null);
+    }
+    await jobs.fail('assistant_turn', claim.id, claim.claimed_by, 'MODEL_UNAVAILABLE', { retry: true, claimToken });
+    const row = await db.selectFrom('assistant_turns').selectAll().where('id', '=', claim.id).executeTakeFirstOrThrow();
+    assert.equal(row.status, 'failed');
+    assert.equal(row.error_code, confirmed ? 'MODEL_UNAVAILABLE' : 'REQUEST_OUTCOME_UNKNOWN');
+    assert.equal(row.requests_started, 6);
+    assert.equal(row.request_in_flight, !confirmed);
+    assert.deepEqual(row.usage, Array(confirmed ? 6 : 5).fill(null));
+    assert.equal(row.reply, null);
+    assert.deepEqual(await jobs.claimAvailable('assistant', 'restart-worker', 1), []);
+  });
+}

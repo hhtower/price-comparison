@@ -210,6 +210,39 @@ function eventStream(chunks: unknown[]) {
   return new Response(chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
 }
 
+test('clean output-limit failures preserve usage for recovery while corrupted streams do not qualify', async () => {
+  for (const corrupt of [false, true]) {
+    const call = createStreamingCall(environment, async () => eventStream([
+      ...(corrupt ? [{ choices: [{ delta: { content: 123 } }] }] : []),
+      { choices: [{ delta: { reasoning_content: '仍在推理' }, finish_reason: 'length' }],
+        usage: { prompt_tokens: 10, completion_tokens: 8192, total_tokens: 8202,
+          completion_tokens_details: { reasoning_tokens: 8192 } } },
+    ]));
+    await assert.rejects(call(input), (error: any) => {
+      assert.equal(error.outputLimit === true, !corrupt);
+      assert.equal(error.requestOutcome, 'confirmed');
+      assert.equal(error.usage.totalTokens, 8202);
+      return true;
+    });
+  }
+});
+
+test('failed streaming requests identify HTTP status and bounded assistant step metadata without response bodies', async () => {
+  const events: unknown[][] = [];
+  const call = createStreamingCall(environment, async () => new Response('private provider error', { status: 524 }),
+    { log: (...args) => events.push(args) });
+  await assert.rejects(call({ ...input, context: { turnId: '272', requestStage: 'review',
+    logicalRequest: 4, requestAttempt: 2, outputBudget: 16384, apiKey: 'private-key' } }));
+  const data = events.find(([event]) => event === 'ai.response_failed')![1] as Record<string, unknown>;
+  assert.equal(data.httpStatus, 524);
+  assert.equal(data.turnId, '272');
+  assert.equal(data.requestStage, 'review');
+  assert.equal(data.logicalRequest, 4);
+  assert.equal(data.requestAttempt, 2);
+  assert.equal(data.outputBudget, 16384);
+  assert.doesNotMatch(JSON.stringify(data), /private-provider|private provider|private-key/u);
+});
+
 function failedResponse(events: unknown[][]) {
   assert.equal(events.some(([event]) => event === 'ai.response_completed'), false);
   const failures = events.filter(([event]) => event === 'ai.response_failed');
@@ -219,7 +252,7 @@ function failedResponse(events: unknown[][]) {
   assert.ok(metadata.firstContentMs === null || (Number.isInteger(metadata.firstContentMs) && metadata.firstContentMs >= 0));
   assert.deepEqual(Object.keys(metadata).sort(), [
     'model', 'parentJobId', 'batchId', 'responseModel', 'responseId', 'responseMs', 'firstContentMs',
-    'chunkCount', 'contentChunks', 'outputBytes', 'finishReason', 'usage', 'failureReason', 'validationReason',
+    'chunkCount', 'contentChunks', 'outputBytes', 'finishReason', 'usage', 'failureReason', 'validationReason', 'httpStatus',
   ].sort());
   return metadata;
 }

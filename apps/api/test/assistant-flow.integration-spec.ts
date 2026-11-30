@@ -23,6 +23,7 @@ import { DATABASE } from '../src/database/database.providers.js';
 import { up } from '../src/database/migrations/027_assistant_20261031.js';
 import { up as upgradeBackground } from '../src/database/migrations/066_assistant_background_20261128.js';
 import { up as upgradeResponseMode } from '../src/database/migrations/069_assistant_response_mode_20261130.js';
+import { up as upgradeRecovery } from '../src/database/migrations/070_assistant_recovery_budget_20261130.js';
 import type { DatabaseSchema } from '../src/database/types.js';
 import { JobsRepository } from '../src/jobs/jobs.repository.js';
 import { WorkerRuntime } from '../src/workers/worker-runtime.js';
@@ -115,6 +116,7 @@ test('real database HTTP/SSE flow uses shared worker and fragmented mock model, 
   await up(db as unknown as Kysely<unknown>);
   await upgradeBackground(db);
   await upgradeResponseMode(db);
+  await upgradeRecovery(db);
   redis = new Redis(redisUrl, { enableOfflineQueue: false, maxRetriesPerRequest: 1, connectTimeout: 2000, commandTimeout: 2000 });
   redis.on('error', () => undefined);
   if (redis.status !== 'ready') await once(redis, 'ready', { signal: AbortSignal.timeout(3000) });

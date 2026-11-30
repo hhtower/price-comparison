@@ -3,7 +3,9 @@ import { catalogNameMatch } from '@price-comparison/catalog/catalog-search';
 import { PRODUCT_TAG_RULES, isCanonicalProductTag } from '@price-comparison/catalog/product-tag-policy';
 import { CATALOG_PLATFORMS } from '@price-comparison/catalog/platform-groups';
 import { ASSISTANT_STYLE_PROMPT } from '@price-comparison/catalog/assistant-style';
-import type { StreamingCall } from '../ai/llm-runtime.js';
+import type { StreamingCall, StreamingUsage } from '../ai/llm-runtime.js';
+import { classifyProviderRequestFailure } from '../ai/standardization-state.js';
+import { WorkerRuntime } from '../workers/worker-runtime.js';
 import type { CatalogService } from '../catalog/catalog.service.js';
 import type { PublicCatalogProduct } from '../catalog/catalog.repository.js';
 import type { ClaimedJob } from '../jobs/jobs.repository.js';
@@ -211,11 +213,21 @@ export class AssistantService {
     let progress: Awaited<ReturnType<AssistantReasoning['start']>> | undefined;
     let phase = 'understanding';
     let requestsUsed = 0;
+    let recoveriesUsed = 0;
     const call = (system: string, input: ModelInput, onReasoning?: (text: string) => Promise<void>, allowText = false) => {
       if (requestsUsed >= ASSISTANT_LIMITS.requestsMax) throw failure('MODEL_INVALID_RESPONSE', 'consultation_review_budget');
       requestsUsed++;
       return this.call(job, signal, system + (chat && !Object.hasOwn(input, 'review') ? chatResponsePrompt : ''),
-        input, onReasoning, allowText);
+        input, {
+          deadlineAt: context.deadlineAt.getTime(), logicalRequest: requestsUsed,
+          requestStage: Object.hasOwn(input, 'review') ? 'review' : Object.hasOwn(input, 'proposedPlan') ? 'plan_correction'
+            : phase === 'understanding' ? 'planning' : 'answer',
+          reserveRecovery: () => {
+            if (recoveriesUsed >= ASSISTANT_LIMITS.recoveryRequestsMax) return false;
+            recoveriesUsed++;
+            return true;
+          },
+        }, onReasoning, allowText);
     };
     const reportValidation = (error: unknown, recovered = false) => {
       if (error instanceof Error && 'validationReason' in error && typeof error.validationReason === 'string') {
@@ -292,10 +304,13 @@ export class AssistantService {
         name, 'values' in rule ? rule.values : 'pattern' in rule ? rule.pattern : 'text',
       ]));
       const requiresPlan = Boolean(quoteReply?.cards.length);
+      const identityPrompt = chat
+        ? '\n聊天承接时，product/platform尚未明确，或本轮保持已有值不变，可引用前面用户原话中的商品/平台作为这两项的evidence.quote。不能引用助手正文或群背景；修改已有商品/平台、预算、购买限制和偏好仍须引用当前用户原文，不得编造引文。'
+        : '';
       const planPrompt = requiresPlan
         ? '\n当前对话已有报价，先用intent、patch、evidence、question、options及可选requests/detail判断本轮动作，不输出answer或自然正文。用户要求再查、一起查或继续选购时执行recommend/compare，不能用历史报价代替本轮查询；普通咨询仍可用answer意图，由下一阶段回答。'
         : '';
-      const raw = await call(consultationPrompt + understandingPrompt + `\n允许的商品标签词表：${JSON.stringify(tagVocabulary)}` + planPrompt,
+      const raw = await call(consultationPrompt + understandingPrompt + `\n允许的商品标签词表：${JSON.stringify(tagVocabulary)}` + planPrompt + identityPrompt,
         conversation, progress?.append, !requiresPlan);
       if (raw && typeof raw === 'object' && !Array.isArray(raw) && 'answer' in raw) {
         if (requiresPlan) throw failure('MODEL_INVALID_RESPONSE', 'terminal_answer_schema');
@@ -316,7 +331,26 @@ export class AssistantService {
         return;
       }
       const parsePlan = (value: unknown): Understanding => {
-        try { return parseUnderstanding(value, userText); }
+        const identityQuotes: Partial<Record<'product' | 'platform', string[]>> = {};
+        const patch = value && typeof value === 'object' ? Reflect.get(value, 'patch') : null;
+        if (chat && patch && typeof patch === 'object') {
+          for (const field of ['product', 'platform'] as const) {
+            const next = Reflect.get(patch, field);
+            if (typeof next === 'string' && (!currentNeeds[field] || next === currentNeeds[field])) {
+              const quotes: string[] = [];
+              let previous = context.historyBaseNeeds?.[field];
+              for (const [index, turn] of context.history.entries()) {
+                const identity = turn.reply.needs[field];
+                const cleared = previous != null && identity == null || turn.reply.needsInvalidated === true;
+                if (cleared) quotes.length = 0;
+                else if (index >= context.history.length - history.length) quotes.push(turn.text);
+                previous = identity;
+              }
+              identityQuotes[field] = quotes;
+            }
+          }
+        }
+        try { return parseUnderstanding(value, userText, identityQuotes); }
         catch (error) {
           const detail = error instanceof Error ? /^Invalid assistant (?:understanding )?(.+)$/u.exec(error.message)?.[1] : undefined;
           // Only fixed validator labels may enter logs; never include model values or arbitrary errors.
@@ -342,7 +376,7 @@ export class AssistantService {
         if (!(error instanceof Error) || Reflect.get(error, 'validationReason') !== 'understanding_evidence_quote'
           || !historicalQuote) throw error;
         const corrected = await call(understandingPrompt
-          + '\nproposedPlan未通过校验：evidence.quote错误地引用了之前用户的话。只输出本轮完整意图JSON，quote必须来自最后一条当前用户原文；可结合历史理解“该买/帮我查”等指代，但不能把历史文字当当前引文。不能确认指代则澄清，不编造授权，也不输出answer。',
+          + '\nproposedPlan未通过引文校验。只输出本轮完整意图JSON，修改已有条件和偏好的quote必须来自最后一条当前用户原文。可结合历史理解指代，不能编造授权；不能确认指代则澄清，不输出answer。' + identityPrompt,
           { ...conversation, proposedPlan: raw });
         understanding = parsePlan(corrected);
         this.logger?.warn('assistant.plan_corrected', { turnId: id, validationReason: 'understanding_evidence_quote' });
@@ -474,7 +508,7 @@ export class AssistantService {
             : '';
           const result = await call(system + assistantToolsPrompt + noticePrompt + formatPrompt, {
             ...input, facts: modelFacts(directFacts ? currentFacts() : facts, understanding.detail), observations, toolsAllowed,
-          }, progress?.append, !directFacts && !Object.hasOwn(input, 'candidates'));
+          }, progress?.append, !directFacts && (chat || !Object.hasOwn(input, 'candidates')));
           if (!result || typeof result !== 'object' || Array.isArray(result) || !('requests' in result)) return result;
           if (Object.keys(result).length !== 1) throw failure('MODEL_INVALID_RESPONSE', 'tool_step');
           let batch: AssistantDataRequest[];
@@ -575,7 +609,7 @@ export class AssistantService {
             ? answerWithTools(system, input, [{
               productId: pool[0]!.offer.productId, evidenceIds: [evidence[0]!.evidence[0]!.id],
             }])
-            : call(system, input, progress?.append);
+            : call(system, input, progress?.append, chat);
           let current = pool.slice(0, evidence.length);
           let selection: ExplanationSelection[] = [];
           reply = this.reply(understanding.intent === 'compare' ? 'comparison' : 'recommendation',
@@ -583,10 +617,11 @@ export class AssistantService {
           try {
             const explained = await explain(
               (chat
-                ? '只输出JSON：{"answer":{"messages":["只回答本轮问题的自然短消息"]},"selections":[{"productId":"选中的候选编号"}]}。聊天只需选择报价，不用生成逐项卡片理由或selections.evidenceIds，完整报价依据由程序提供给审核。'
+                ? '只回答本轮问题，可直接输出自然短消息，或输出{"answer":{"messages":["完整短消息"],"evidenceIds":["所用依据id"]}}。不用生成selections或卡片理由；程序会保留报价快照供后续查询和审核。'
                 : '只输出JSON：{"answer":{"text":"只回答本轮问题的自然正文","evidenceIds":["用到的事实编号"]},"selections":[{"productId":"候选中的编号","evidenceIds":["该候选的证据编号"]}]}。'
                   + '证据编号使用输入中的短编号，例如c1e1；只能逐字照抄该候选evidence数组中的id，不输出证据正文、字段名或自行生成的编号。')
-              + '候选已符合硬要求；首个是按用户偏好确定的首选，其余综合排序和多样性排列。从中选最多3个互补报价，首个候选必须保留并放在首位。'
+              + '候选已符合硬要求；首个是按用户偏好确定的首选，其余综合排序和多样性排列。'
+              + (chat ? '围绕用户关心的取舍给出建议。' : '从中选最多3个互补报价，首个候选必须保留并放在首位。')
               + '候选已在查询层应用会员商品特性范围，不能引入范围外商品；不解释内部筛选规则。'
               + '在满足用户明确要求的前提下，根据完整商品规格和当前标签比较购买门槛、使用入口、地区、期限和售后；省心偏好仅依据明确条件，不凭分类推断操作步骤。'
               + '措辞不同但实际相同的限制算同一门槛；同一门槛下不同登录方式、地区或商家不能挤掉明确不同门槛的方案。'
@@ -603,7 +638,7 @@ export class AssistantService {
               + (chat ? '' : '完整报价仍由卡片展示。')
               + '不要用“找到以下报价”等空开场，不复读逐卡价格、采集时间、依据和通用提醒，不追加确认查询或让用户重复选择。'
               + (chat
-                ? '聊天可比较本次已查到的候选，selections只表示优先建议。answer.evidenceIds可引用facts或本次候选evidence的编号；不要把证据拼成正文。'
+                ? '聊天可比较本次已查到的候选。answer.evidenceIds可引用facts或本次候选evidence的编号；不要把证据拼成正文。'
                 : 'answer只能引用selections选中的报价，但不必逐项介绍，也不受卡片顺序约束；answer.evidenceIds可引用facts或所选报价evidence中的编号。报价证据只支撑自己的话，不拼成正文。')
               + '需要比较金额时可准确引用候选报价，但不同期限、数量、币种不等价；最低价只限这次查到的范围，不省略范围说成无条件的最便宜或全站最低。'
               + '库存仅表示采集时状态，不能证明现在可买或即时交付；没有交付时效依据，不因有货就推荐为“马上用”，也不推测何时补货。'
@@ -611,7 +646,11 @@ export class AssistantService {
               + '例如“24小时充值”不能证明会员只能用1天；如果标签据此写成1天，应说明使用期限待核实，不直接断言只用1天。正文用商家名区分报价，不打印productId、shopId或证据编号。',
               { userText, needs, history, previousQuotes, background, facts, candidates: evidence });
             current = pool.slice(0, evidence.length);
-            selection = parseExplanation(explained, current, true, !chat);
+            const proseOnly = chat && explained && typeof explained === 'object'
+              && Object.keys(explained).length === 1 && Object.hasOwn(explained, 'answer');
+            selection = proseOnly ? parseExplanation({ selections: selectCandidates(current, needs, this.now())
+              .map(candidate => ({ productId: candidate.offer.productId })) }, current, false, false)
+              : parseExplanation(explained, current, true, !chat);
             if (selection[0]!.productId !== current[0]!.offer.productId) {
               throw failure('MODEL_INVALID_RESPONSE', 'preferred_candidate');
             }
@@ -631,13 +670,12 @@ export class AssistantService {
               understanding.detail ? ASSISTANT_LIMITS.replyMaxChars : previousQuotes.length ? 60 : 160);
             Object.assign(reply, reviewed.reply);
             if (chat) {
-              for (const candidate of evidence) {
-                if (selection.length === ASSISTANT_LIMITS.cardsMax) break;
-                if (selectedIds.has(candidate.productId)
-                  || !candidate.evidence.some(fact => reviewed.evidenceIds.includes(fact.id))) continue;
-                selection.push(parseExplanation({ selections: [{ productId: candidate.productId }] }, current, false, false)[0]!);
-                selectedIds.add(candidate.productId);
-              }
+              const cited = evidence.filter(candidate => candidate.evidence.some(fact => reviewed.evidenceIds.includes(fact.id)))
+                .map(candidate => selection.find(item => item.productId === candidate.productId)
+                  ?? parseExplanation({ selections: [{ productId: candidate.productId }] }, current, false, false)[0]!);
+              selection = [selection[0]!, ...cited, ...selection.slice(1)]
+                .filter((item, index, all) => all.findIndex(other => other.productId === item.productId) === index)
+                .slice(0, ASSISTANT_LIMITS.cardsMax);
             }
           } catch (error) {
             signal.throwIfAborted();
@@ -684,35 +722,60 @@ export class AssistantService {
   }
 
   private async call(job: ClaimedJob, signal: AbortSignal, system: string, input: ModelInput,
+    recovery: { deadlineAt: number; logicalRequest: number; requestStage: string; reserveRecovery: () => boolean },
     onReasoning?: (text: string) => Promise<void>, allowText = false): Promise<unknown> {
     signal.throwIfAborted();
-    await this.repository.reserveModelRequest(job.id.toString(), job.claimed_by, String(job.row.claim_token), this.model);
-    signal.throwIfAborted();
+    const { history = [], userText, ...current } = input;
+    const messages = [
+      { role: 'system' as const, content: system + conversationPrompt + ASSISTANT_STYLE_PROMPT },
+      ...history.flatMap(turn => [
+        { role: 'user' as const, content: turn.text }, { role: 'assistant' as const, content: turn.reply.text },
+      ]),
+      { role: 'user' as const, content: JSON.stringify(current) },
+      { role: 'user' as const, content: userText },
+    ];
+    const finish = (usage: StreamingUsage | null) =>
+      this.repository.finishModelRequest(job.id.toString(), job.claimed_by, String(job.row.claim_token), usage)
+        .catch(() => { throw failure('MODEL_UNAVAILABLE'); });
     let result;
     try {
-      const { history = [], userText, ...current } = input;
-      result = await this.modelCall({
-        model: this.model, signal, ...(allowText ? {} : { responseFormat: { type: 'json_object' } }),
-        maxOutputTokens: ASSISTANT_LIMITS.outputMaxTokens,
-        includeUsage: true, messages: [
-          { role: 'system', content: system + conversationPrompt + ASSISTANT_STYLE_PROMPT },
-          ...history.flatMap(turn => [
-            { role: 'user' as const, content: turn.text }, { role: 'assistant' as const, content: turn.reply.text },
-          ]),
-          { role: 'user', content: JSON.stringify(current) },
-          { role: 'user', content: userText },
-        ],
-        context: { stage: 'assistant', turnId: job.id.toString() },
-        onReasoning,
-      });
+      result = await WorkerRuntime.runRequest(async reason => {
+        await this.repository.reserveModelRequest(job.id.toString(), job.claimed_by, String(job.row.claim_token), this.model)
+          .catch(() => { throw failure('MODEL_UNAVAILABLE'); });
+        signal.throwIfAborted();
+        const outputBudget = ASSISTANT_LIMITS.outputMaxTokens * (reason === 'output_limit' ? 2 : 1);
+        const attemptContext = { stage: 'assistant', turnId: job.id.toString(),
+          logicalRequest: recovery.logicalRequest, requestStage: recovery.requestStage,
+          requestAttempt: reason ? 2 : 1, outputBudget };
+        if (reason) this.logger?.warn('assistant.request_recovery', { ...attemptContext, reason,
+          remainingMs: Math.max(0, recovery.deadlineAt - Date.now()) });
+        let response;
+        try {
+          response = await this.modelCall({
+            model: this.model, signal, ...(allowText ? {} : { responseFormat: { type: 'json_object' } }),
+            maxOutputTokens: outputBudget, includeUsage: true, messages, context: attemptContext, onReasoning,
+          });
+        } catch (error) {
+          signal.throwIfAborted();
+          const classified = classifyProviderRequestFailure(error);
+          if (classified.requestOutcome === 'confirmed') {
+            const usage = classified.retryClass === 'invalid_response' && error && typeof error === 'object'
+              ? Reflect.get(error, 'usage') as StreamingUsage | null | undefined : null;
+            await finish(usage ?? null);
+          }
+          throw error;
+        }
+        signal.throwIfAborted();
+        await finish(response.usage);
+        return response;
+      }, { signal, deadlineAt: recovery.deadlineAt, reserveRecovery: recovery.reserveRecovery });
     } catch (error) {
       signal.throwIfAborted();
-      const confirmed = error && typeof error === 'object' && Reflect.get(error, 'requestOutcome') === 'confirmed';
-      if (confirmed) await this.repository.finishModelRequest(job.id.toString(), job.claimed_by, String(job.row.claim_token), null);
-      throw failure(confirmed ? 'MODEL_INVALID_RESPONSE' : 'MODEL_UNAVAILABLE', confirmed ? 'invalid_stream' : undefined);
+      if (Date.now() >= recovery.deadlineAt) throw failure('TURN_TIMEOUT');
+      const invalid = classifyProviderRequestFailure(error).retryClass === 'invalid_response';
+      throw failure(invalid ? 'MODEL_INVALID_RESPONSE' : 'MODEL_UNAVAILABLE', invalid ? 'invalid_stream' : undefined);
     }
     signal.throwIfAborted();
-    await this.repository.finishModelRequest(job.id.toString(), job.claimed_by, String(job.row.claim_token), result.usage);
     if (result.finishReason !== 'stop') throw failure('MODEL_INVALID_RESPONSE', 'finish_reason');
     if (result.toolCalls.length) throw failure('MODEL_INVALID_RESPONSE', 'unexpected_tool_calls');
     if (Buffer.byteLength(result.content) > ASSISTANT_LIMITS.outputMaxBytes) throw failure('MODEL_INVALID_RESPONSE', 'output_size');

@@ -23,7 +23,8 @@ test('assistant thinking and timeout are independent of background task settings
 });
 
 test('DeepSeek assistant effort reaches the streaming request independently of background settings', async () => {
-  for (const model of ['deepseek-v4-pro', 'deepseek-flash']) {
+  for (const model of ['deepseek-v4-pro', 'deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4.1-flash',
+    'deepseek-v4.1-pro', 'deepseek-v4.1-flash-preview']) {
     for (const effort of ['low', 'medium', 'high', 'xhigh', 'max', undefined]) {
       const config = readAssistantConfig({ ASSISTANT_ENABLED: 'true', ASSISTANT_MODEL: model,
         AI_BASE_URL: 'http://mock.invalid/v1', AI_API_KEY: 'mock', AI_REASONING_EFFORT: 'max',
@@ -40,5 +41,11 @@ test('DeepSeek assistant effort reaches the streaming request independently of b
       assert.equal(sent.max_tokens, 8192);
       assert.deepEqual(sent.thinking, { type: 'enabled' });
     }
+  }
+});
+
+test('DeepSeek V4 effort matching does not enable unsupported families or partial model names', () => {
+  for (const model of ['deepseek-chat', 'deepseek-reasoner', 'deepseek-v3', 'gpt-4o', 'deepseek-v4.1-flashcard']) {
+    assert.equal('reasoning_effort' in buildModelRequestOptions(model, { thinking: 'enabled', reasoningEffort: 'low' }), false);
   }
 });

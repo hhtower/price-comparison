@@ -132,6 +132,21 @@ test('worker context logs include correlation fields and redact secrets and SQL 
   assert.equal(lines[0]!.includes('select * from products'), false);
 });
 
+test('numeric model usage remains observable while token credentials and malformed counts stay redacted', () => {
+  const lines: string[] = [];
+  new StructuredLogger(line => lines.push(line)).log('ai.response_failed', {
+    usage: { promptTokens: 10, completionTokens: 8192, reasoningTokens: 8192, totalTokens: 8202 },
+    token: 123, accessToken: 'secret', malformed: { promptTokens: 'secret', totalTokens: -1 },
+    credentials: { promptTokens: 123 },
+  });
+  const record = JSON.parse(lines[0]!);
+  assert.deepEqual(record.usage, { promptTokens: 10, completionTokens: 8192, reasoningTokens: 8192, totalTokens: 8202 });
+  assert.equal(record.token, '[REDACTED]');
+  assert.equal(record.accessToken, '[REDACTED]');
+  assert.deepEqual(record.malformed, { promptTokens: '[REDACTED]', totalTokens: '[REDACTED]' });
+  assert.equal(record.credentials, '[REDACTED]');
+});
+
 test('rate limits return 429 and a retry-after header after the configured budget', async () => {
   let hits = 0;
   const store = { hit: async (_key: string, windowMs: number) => ({ count: ++hits, retryAfterMs: windowMs }) };

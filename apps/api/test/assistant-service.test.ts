@@ -59,7 +59,7 @@ function harness(outputs: unknown[], text = '我主要用来学习', needs = emp
   return {
     run: (signal = new AbortController().signal) => new AssistantService(repository, catalog, call, 'mock', () => quoteNow,
       undefined, new StructuredLogger(line => logs.push(line))).runTurn(job, signal),
-    get saved() { return saved; }, get calls() { return calls; }, get reserved() { return reserved; },
+    repository, get saved() { return saved; }, get calls() { return calls; }, get reserved() { return reserved; },
     get generationCalls() { return calls - reviewCalls; }, get reviewCalls() { return reviewCalls; }, prompts, logs, frames,
   };
 }
@@ -613,7 +613,7 @@ test('a first-turn product claim cannot bypass review because shopping needs are
   assert.equal(state.saved!.text, '还没有查到对应报价，当前库存和交付时间都未核实。');
 });
 
-test('a chat plan using a previous user quote must correct its current-turn evidence before executing', async () => {
+test('chat can fill its missing product from the previous user topic without inventing current-turn evidence', async () => {
   const fixture = shoppingFixture();
   const history: Array<{ text: string; reply: AssistantReply }> = [{
     text: 'Claude Pro价格走势', reply: { kind: 'explanation', text: '价格记录查到了。',
@@ -625,12 +625,6 @@ test('a chat plan using a previous user quote must correct its current-turn evid
   let reads = 0;
   const state = harness([
     bad,
-    (input: { proposedPlan: unknown }) => {
-      assert.deepEqual(input.proposedPlan, bad);
-      assert.equal(reads, 0, 'No query may execute an unvalidated plan');
-      assert.equal(state.saved, null);
-      return { ...bad, evidence: [{ field: 'product', quote: '该买' }, { field: 'preferences', quote: '便宜' }] };
-    },
     (input: { candidates: Array<{ productId: string }> }) => ({
       selections: [{ productId: input.candidates[0]!.productId }],
       answer: { messages: ['可以先看这条采集报价。'] },
@@ -639,7 +633,7 @@ test('a chat plan using a previous user quote must correct its current-turn evid
     ...fixture.catalog, getReferenceOffers: async query => { reads++; return fixture.catalog.getReferenceOffers!(query); },
   }, history, undefined, undefined, 'chat');
   await state.run();
-  assert.equal(state.calls, 4);
+  assert.equal(state.calls, 3);
   assert.equal(state.reviewCalls, 1);
   assert.ok(reads > 0);
   assert.deepEqual(state.saved!.needs.preferences, ['lower_price']);
@@ -648,17 +642,107 @@ test('a chat plan using a previous user quote must correct its current-turn evid
 
 test('a corrected chat plan cannot repeat the historical quote or invent a fifth request', async () => {
   const history: Array<{ text: string; reply: AssistantReply }> = [{
-    text: 'Claude Pro', reply: { kind: 'explanation', text: '在聊这个商品。',
+    text: '便宜的Claude Pro', reply: { kind: 'explanation', text: '在聊这个商品。',
       needs: emptyShoppingNeeds(), cards: [], options: [] },
   }];
-  const bad = { intent: 'recommend', patch: { product: 'Claude Pro' },
-    evidence: [{ field: 'product', quote: 'Claude Pro' }], question: null, options: [] };
+  const bad = { intent: 'recommend', patch: { preferences: ['lower_price'] },
+    evidence: [{ field: 'preferences', quote: '便宜' }], question: null, options: [] };
   const state = harness([bad, bad], '帮我查', emptyShoppingNeeds(), {
     getProducts: async () => assert.fail('Invalid plan must not query'),
   }, history, undefined, undefined, 'chat');
   await assert.rejects(state.run(), { validationReason: 'understanding_evidence_quote' });
   assert.equal(state.calls, 2);
   assert.equal(state.saved, null);
+});
+
+test('historical identity cannot change an already selected product or use assistant/background prose', async () => {
+  const bad = { intent: 'recommend', patch: { product: 'Claude Pro' },
+    evidence: [{ field: 'product', quote: 'Claude Pro' }], question: null, options: [] };
+  for (const knownProduct of [false, true]) {
+    const history: Array<{ text: string; reply: AssistantReply }> = [{
+      text: knownProduct ? 'Claude Pro' : '你好',
+      reply: { kind: 'explanation', text: 'Claude Pro', needs: emptyShoppingNeeds(), cards: [], options: [] },
+    }];
+    const needs = { ...emptyShoppingNeeds(), ...(knownProduct ? { product: 'ChatGPT Plus' } : {}) };
+    const state = harness([bad, bad], '帮我查', needs, {
+      getProducts: async () => assert.fail('Untrusted or conflicting historical identity must not query'),
+    }, history, [{ speaker: 'member', text: 'Claude Pro' }], undefined, 'chat');
+    await assert.rejects(state.run(), { validationReason: 'understanding_evidence_quote' });
+    assert.equal(state.calls, knownProduct ? 2 : 1);
+    assert.equal(state.saved, null);
+  }
+});
+
+test('chat cannot restore a cleared product from an older user quote or the clearing message', async () => {
+  const product = 'ChatGPT Plus';
+  const history: Array<{ text: string; reply: AssistantReply }> = [
+    { text: product, reply: { kind: 'explanation', text: '查到了。', needs: { ...emptyShoppingNeeds(), product }, cards: [], options: [] } },
+    { text: `取消${product}的商品限定`, reply: { kind: 'explanation', text: '已清除。', needs: emptyShoppingNeeds(), cards: [], options: [] } },
+  ];
+  const plan = { intent: 'recommend', patch: { product }, evidence: [{ field: 'product', quote: product }],
+    question: null, options: [] };
+  const state = harness([plan, plan], '找便宜的', emptyShoppingNeeds(), {
+    getProducts: async () => assert.fail('A cleared identity must not return from history'),
+  }, history, undefined, undefined, 'chat');
+  await assert.rejects(state.run(), { validationReason: 'understanding_evidence_quote' });
+  assert.equal(state.saved, null);
+});
+
+test('a clearing message at the start of the history window cannot restore an earlier identity', async () => {
+  const product = 'ChatGPT Plus';
+  const history: Array<{ text: string; reply: AssistantReply }> = Array.from({ length: 6 }, (_, index) => ({
+    text: index ? '只是聊一下' : `取消${product}的商品限定`,
+    reply: { kind: 'explanation', text: '好的。', needs: { ...emptyShoppingNeeds(), product: null }, cards: [], options: [] },
+  }));
+  const plan = { intent: 'recommend', patch: { product }, evidence: [{ field: 'product', quote: product }],
+    question: null, options: [] };
+  const state = harness([plan, plan], '找便宜的', emptyShoppingNeeds(), {
+    getProducts: async () => assert.fail('The window boundary must preserve an established clearing'),
+  }, history, undefined, undefined, 'chat');
+  const read = state.repository.readTurnContext;
+  state.repository.readTurnContext = async (...args) => ({
+    ...await read(...args), historyBaseNeeds: { ...emptyShoppingNeeds(), product },
+  });
+  await assert.rejects(state.run(), { validationReason: 'understanding_evidence_quote' });
+  assert.equal(state.saved, null);
+});
+
+test('approved prose citations take priority over unrelated default quote snapshots', async () => {
+  const fixture = shoppingFixture();
+  const state = harness([
+    { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
+    (input: { candidates: Array<{ evidence: Array<{ id: string }> }> }) => ({
+      answer: { text: '30元那条比45元那条便宜。',
+        evidenceIds: [input.candidates[0]!.evidence[0]!.id, input.candidates[3]!.evidence[0]!.id] },
+    }),
+  ], '比较一下报价', fixture.needs, { ...fixture.catalog, getReferenceOffers: async () =>
+    [30, 35, 40, 45].map((price, index) => ({ ...fixture.offer, productId: String(index + 10), price: `${price}.00` })),
+  }, [], undefined, undefined, 'chat');
+  await state.run();
+  assert.equal(state.saved!.text, '30元那条比45元那条便宜。');
+  assert.equal(state.saved!.cards[0]!.price, '30.00');
+  assert.ok(state.saved!.cards.some(card => card.price === '45.00'));
+  assert.ok(state.saved!.cards.length <= 3);
+});
+
+test('chat accepts a complete natural recommendation without requiring hidden website card selections', async () => {
+  const fixture = shoppingFixture();
+  const text = '这次查到的报价是30元，可以先看看这款。';
+  const state = harness([
+    { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
+    text,
+  ], '查报价', fixture.needs, fixture.catalog, [], undefined, [
+    (input: { review: { draft: string; quotes: unknown[] } }) => {
+      assert.equal(input.review.draft, text);
+      assert.ok(input.review.quotes.length > 0);
+      return { supported: true, feedback: '', correction: null };
+    },
+  ], 'chat');
+  await state.run();
+  assert.equal(state.saved!.text, text);
+  assert.equal(state.reviewCalls, 1);
+  assert.equal(state.saved!.cards[0]!.productId, fixture.offer.productId);
+  assert.equal(state.calls, 3);
 });
 
 test('clarification questions and their choices cannot bypass factual review', async () => {

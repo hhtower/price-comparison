@@ -5,6 +5,8 @@ import {
 } from '../observability/request-context.js';
 import type { MetricsRegistry } from '../observability/metrics.js';
 import type { AiConcurrencyCoordinator, AiLease, AiStage } from '../ai/ai-concurrency.js';
+import { setTimeout as delay } from 'node:timers/promises';
+import { classifyProviderRequestFailure } from '../ai/standardization-state.js';
 
 export interface WorkerLogger {
   log?: (...args: unknown[]) => void;
@@ -49,6 +51,40 @@ export interface WorkerRuntimeOptions {
 }
 
 export class WorkerRuntime {
+  /** Recover a settled model request in memory; never replay a whole job or an unknown outcome. */
+  static async runRequest<T>(request: (recovery?: 'provider_transient' | 'output_limit') => Promise<T>,
+    options: { signal: AbortSignal; deadlineAt: number; reserveRecovery: () => boolean }): Promise<T> {
+    options.signal.throwIfAborted();
+    if (Date.now() >= options.deadlineAt) throw new Error('request deadline exceeded');
+    try { return await request(); }
+    catch (error) {
+      options.signal.throwIfAborted();
+      const classified = classifyProviderRequestFailure(error);
+      const outputLimit = classified.requestOutcome === 'confirmed' && classified.retryClass === 'invalid_response'
+        && error && typeof error === 'object' && Reflect.get(error, 'outputLimit') === true;
+      const status = error && typeof error === 'object' ? Reflect.get(error, 'status') : undefined;
+      const temporaryHttp = classified.retryable && classified.requestOutcome === 'confirmed'
+        && Number.isInteger(status) && (status === 429 || status >= 500 && status <= 599);
+      if (!outputLimit && !temporaryHttp) throw error;
+      let waitMs = outputLimit ? 0 : boundedBackoff(500, 1n, 5000);
+      const headers = error && typeof error === 'object' ? Reflect.get(error, 'headers') : undefined;
+      const retryAfter = typeof headers?.get === 'function' ? headers.get('retry-after') : null;
+      if (retryAfter !== null) {
+        const seconds = Number(retryAfter);
+        const duration = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now();
+        if (Number.isFinite(duration)) waitMs = Math.max(waitMs, duration);
+      }
+      if (Date.now() + waitMs + 1000 >= options.deadlineAt || !options.reserveRecovery()) throw error;
+      if (waitMs) {
+        try { await delay(waitMs, undefined, { signal: options.signal }); }
+        catch { options.signal.throwIfAborted(); throw error; }
+      }
+      options.signal.throwIfAborted();
+      if (Date.now() >= options.deadlineAt) throw error;
+      return request(outputLimit ? 'output_limit' : 'provider_transient');
+    }
+  }
+
   private readonly options: Required<Omit<WorkerRuntimeOptions, 'logger' | 'metrics' | 'usesAiLease' | 'beforeExecute'>>
     & Pick<WorkerRuntimeOptions, 'logger' | 'metrics' | 'usesAiLease' | 'beforeExecute'>;
   private readonly active = new Set<{ id: bigint; controller: AbortController; heartbeat: ReturnType<typeof setInterval> }>();

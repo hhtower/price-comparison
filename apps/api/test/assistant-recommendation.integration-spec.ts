@@ -65,6 +65,7 @@ test('real catalog recommendation persists canonical UTC cards from PostgreSQL o
     }).migrateToLatest();
     if (migration.error) throw migration.error;
     assert.ok(migration.results?.some(result => result.migrationName === '027_assistant_20261031' && result.status === 'Success'));
+    assert.ok(migration.results?.some(result => result.migrationName === '070_assistant_recovery_budget_20261130' && result.status === 'Success'));
 
     const shop = await database.insertInto('shops').values({
       name: 'Recommendation fixture shop', platform: 'test', enabled: true,

@@ -3,6 +3,7 @@ import { open, readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { parseEnv } from 'node:util';
 import { test } from 'node:test';
+import { fetch as modelFetch } from 'undici';
 import { ASSISTANT_LIMITS, emptyShoppingNeeds, validateAssistantReply, type AssistantReply } from '@price-comparison/catalog/assistant-contract';
 import { readAssistantConfig } from '../src/assistant/assistant.config.js';
 import { AssistantService } from '../src/assistant/assistant.service.js';
@@ -43,7 +44,16 @@ test('live assistant replies using the explicitly selected env file', { skip: !e
   const config = readAssistantConfig(parseEnv(await readFile(envFile!, 'utf8')));
   assert.ok(config.enabled && config.model, 'The selected env file must enable the assistant');
   const diagnostics: unknown[] = [];
-  const call = createStreamingCall(config.environment, undefined, { log: (event, data) => diagnostics.push({ event, data }) });
+  const wireRequests: unknown[] = [];
+  const call = createStreamingCall(config.environment, (async (url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.stream, true);
+    assert.equal(body.model, config.model);
+    if (/^deepseek-v4[.-]/iu.test(body.model)) assert.equal(body.reasoning_effort, config.environment.AI_REASONING_EFFORT);
+    wireRequests.push({ model: body.model, stream: body.stream, thinking: body.thinking,
+      reasoningEffort: body.reasoning_effort, outputBudget: body.max_tokens ?? body.max_completion_tokens });
+    return modelFetch(url as Parameters<typeof modelFetch>[0], init as Parameters<typeof modelFetch>[1]);
+  }) as unknown as typeof fetch, { log: (event, data) => diagnostics.push({ event, data }) });
   const report = await open(outputPath, 'wx');
   const history: Array<{ text: string; reply: AssistantReply }> = [];
   const replayFile = process.env.ASSISTANT_EVAL_REPLAY;
@@ -98,6 +108,7 @@ test('live assistant replies using the explicitly selected env file', { skip: !e
       sourceHashes: Object.fromEntries(await Promise.all([
         '../src/assistant/assistant.service.ts', '../src/assistant/assistant-answer-review.ts',
         '../src/assistant/assistant-consultation.ts', '../src/ai/llm-runtime.ts',
+        '../src/ai/model-request-options.ts', '../src/workers/worker-runtime.ts',
       ].map(async path => [path, createHash('sha256').update(await readFile(new URL(path, import.meta.url))).digest('hex')]))),
       thinking: config.environment.AI_THINKING, reasoningEffort: config.environment.AI_REASONING_EFFORT }) + '\n');
     for (const scenario of selectedCases) {
@@ -112,6 +123,7 @@ test('live assistant replies using the explicitly selected env file', { skip: !e
         const saved: AssistantReply[] = [];
         const responses: Array<Pick<StreamingResult, 'content' | 'usage' | 'chunkCount' | 'responseMs'> & {
           roles: string[]; stage: 'generation' | 'review' | 'planning-correction';
+          requestAttempt: number;
         }> = [];
         const repository = {
           readTurnContext: async () => ({ snapshot: { id: '1', inputText: scenario.text, expectedRevision: 0 },
@@ -125,12 +137,14 @@ test('live assistant replies using the explicitly selected env file', { skip: !e
         const job: ClaimedJob = { kind: 'assistant_turn', id: 1n, attempts: 1n, claimed_by: 'live-evaluation',
           lease_until: new Date(Date.now() + ASSISTANT_LIMITS.turnDeadlineMs), row: { claim_token: 'fixture' } };
         const service = new AssistantService(repository, catalog, async input => {
-          assert.ok(++calls <= selectedCases.length * ASSISTANT_LIMITS.requestsMax, 'Live request budget exceeded');
+          assert.ok(++calls <= selectedCases.length * (ASSISTANT_LIMITS.requestsMax + ASSISTANT_LIMITS.recoveryRequestsMax),
+            'Live request budget exceeded');
           const response = await call(input);
           const context = JSON.parse(String(input.messages.at(-2)?.content));
           responses.push({ content: response.content, usage: response.usage,
             chunkCount: response.chunkCount, responseMs: response.responseMs,
             roles: input.messages.map(message => message.role),
+            requestAttempt: Number(input.context?.requestAttempt ?? 1),
             stage: context.review ? 'review' : context.proposedPlan ? 'planning-correction' : 'generation' });
           return response;
         }, config.model!, () => fixtureDate);
@@ -169,10 +183,10 @@ test('live assistant replies using the explicitly selected env file', { skip: !e
             assert.doesNotMatch(reply.text, /找到以下报价|回答整理未完成|行吗|是否.*查/u);
             assert.doesNotMatch(reply.text, /马上用|立即可用|即刻可用/u,
               'The fixture only proves captured stock, not immediate delivery');
-            assert.ok(responses.filter(response => response.stage === 'generation').length <= 2,
+            assert.ok(responses.filter(response => response.stage === 'generation' && response.requestAttempt === 1).length <= 2,
               'Do not add a separate generation or polishing request');
-            assert.ok(calls - previousCalls <= ASSISTANT_LIMITS.requestsMax);
-            assert.ok(responses.filter(response => response.stage === 'planning-correction').length <= 1);
+            assert.ok(calls - previousCalls <= ASSISTANT_LIMITS.requestsMax + ASSISTANT_LIMITS.recoveryRequestsMax);
+            assert.ok(responses.filter(response => response.stage === 'planning-correction' && response.requestAttempt === 1).length <= 1);
             const lastReview = responses.filter(response => response.stage === 'review').at(-1);
             assert.ok(lastReview && JSON.parse(lastReview.content).supported === true,
               'The delivered recommendation must have passed the independent review');
@@ -180,7 +194,8 @@ test('live assistant replies using the explicitly selected env file', { skip: !e
           passed = true;
         } finally {
           await report.writeFile(JSON.stringify({ id: scenario.id, question: scenario.text, passed,
-            reply: saved[0] ?? null, calls: calls - previousCalls, responses, diagnostics: diagnostics.splice(0) }) + '\n');
+            reply: saved[0] ?? null, calls: calls - previousCalls, responses,
+            wireRequests: wireRequests.splice(0), diagnostics: diagnostics.splice(0) }) + '\n');
         }
       });
     }

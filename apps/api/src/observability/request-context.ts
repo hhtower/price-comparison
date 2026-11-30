@@ -42,6 +42,12 @@ const SENSITIVE_LOG_KEYS =
   /(?:password|passwd|secret|token|authorization|cookie|api[-_]?key|credential|passphrase)/iu;
 const URI_WITH_CREDENTIALS = /\b(?:postgres(?:ql)?|redis(?:s)?):\/\/[^\s]+/giu;
 const BEARER_TOKEN = /\bBearer\s+[A-Za-z0-9._~+/-]+=*/giu;
+const USAGE_COUNT_KEYS = new Set(['promptTokens', 'completionTokens', 'totalTokens', 'reasoningTokens']);
+
+function sensitiveLogField(key: string, value: unknown): boolean {
+  return SENSITIVE_LOG_KEYS.test(key) && !(USAGE_COUNT_KEYS.has(key)
+    && typeof value === 'number' && Number.isSafeInteger(value) && value >= 0);
+}
 
 export function createRequestId(value: unknown): string {
   if (typeof value === 'string') {
@@ -110,7 +116,7 @@ export function sanitizeLogFields(
   const output: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(fields)) {
     if (OMITTED_LOG_KEYS.test(key)) continue;
-    output[key] = SENSITIVE_LOG_KEYS.test(key)
+    output[key] = sensitiveLogField(key, value)
       ? REDACTED
       : sanitizeLogValue(value);
   }
@@ -127,7 +133,7 @@ function sanitizeLogValue(value: unknown): unknown {
     const object: Record<string, unknown> = {};
     for (const [key, nested] of Object.entries(value)) {
       if (OMITTED_LOG_KEYS.test(key)) continue;
-      object[key] = SENSITIVE_LOG_KEYS.test(key)
+      object[key] = sensitiveLogField(key, nested)
         ? REDACTED
         : sanitizeLogValue(nested);
     }

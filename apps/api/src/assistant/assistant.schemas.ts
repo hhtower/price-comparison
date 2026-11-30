@@ -25,7 +25,8 @@ function text(value: unknown, max: number): string {
   return value;
 }
 
-export function parseUnderstanding(value: unknown, userText: string): Understanding {
+export function parseUnderstanding(value: unknown, userText: string,
+  identityQuotes: Partial<Record<'product' | 'platform', readonly string[]>> = {}): Understanding {
   validateAssistantInput(userText);
   const serialized = JSON.stringify(value);
   if (!serialized || new TextEncoder().encode(serialized).length > ASSISTANT_LIMITS.outputMaxBytes) invalid('output size');
@@ -45,7 +46,9 @@ export function parseUnderstanding(value: unknown, userText: string): Understand
     const field = entry.field as keyof ShoppingNeeds;
     if (!SHOPPING_NEEDS_FIELDS.includes(field) || !Object.hasOwn(patch, field)) invalid('evidence field');
     const quote = text(entry.quote, ASSISTANT_LIMITS.userTextMaxChars);
-    if (!userText.includes(quote)) invalid('evidence quote');
+    const knownIdentity = (field === 'product' || field === 'platform') && typeof patch[field] === 'string'
+      && identityQuotes[field]?.some(previous => previous.includes(quote));
+    if (!userText.includes(quote) && !knownIdentity) invalid('evidence quote');
     return { field, quote };
   });
   for (const field of SHOPPING_NEEDS_FIELDS) {

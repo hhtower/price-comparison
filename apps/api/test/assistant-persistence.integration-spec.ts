@@ -8,6 +8,7 @@ import { up } from '../src/database/migrations/027_assistant_20261031.js';
 import { up as upgradeSteps, down as downgradeSteps } from '../src/database/migrations/065_assistant_steps_20261128.js';
 import { up as upgradeBackground, down as downgradeBackground } from '../src/database/migrations/066_assistant_background_20261128.js';
 import { up as upgradeResponseMode, down as downgradeResponseMode } from '../src/database/migrations/069_assistant_response_mode_20261130.js';
+import { up as upgradeRecovery, down as downgradeRecovery } from '../src/database/migrations/070_assistant_recovery_budget_20261130.js';
 import { AssistantRepository } from '../src/assistant/assistant.repository.js';
 import { JobsRepository } from '../src/jobs/jobs.repository.js';
 import { AssistantService } from '../src/assistant/assistant.service.js';
@@ -31,6 +32,7 @@ before(async () => {
   await upgradeSteps(db);
   await upgradeBackground(db);
   await upgradeResponseMode(db);
+  await upgradeRecovery(db);
   repository = new AssistantRepository(db);
   jobs = new JobsRepository(db);
 });
@@ -174,29 +176,62 @@ test('background is atomic, private to worker context and part of duplicate acce
   await repository.deleteSession(session.sessionId, session.accessToken);
 });
 
-test('agent requests share a database-enforced budget and migration never discards multi-step history', async () => {
+test('six physical requests succeed and a seventh cannot pass repository or database limits', async () => {
   const session = await repository.createSession();
   const accepted = await repository.acceptTurn(session.sessionId, session.accessToken, input());
   const claim = await claimTurn(accepted.snapshot.id);
   const args = [claim.id.toString(), claim.claimed_by, String(claim.row.claim_token)] as const;
-  for (let step = 0; step < ASSISTANT_LIMITS.requestsMax; step++) {
+  assert.equal(ASSISTANT_LIMITS.requestsMax, 4);
+  assert.equal(ASSISTANT_LIMITS.recoveryRequestsMax, 2);
+  for (let step = 0; step < 6; step++) {
     await repository.reserveModelRequest(...args, 'mock');
     await assert.rejects(repository.reserveModelRequest(...args, 'mock'));
     await repository.finishModelRequest(...args, null);
   }
   await assert.rejects(repository.reserveModelRequest(...args, 'mock'));
-  await assert.rejects(sql`update assistant_turns set requests_started = 5 where id = ${claim.id}`.execute(db));
+  await assert.rejects(sql`update assistant_turns set requests_started = 7 where id = ${claim.id}`.execute(db),
+    /assistant_turns_requests_started_check/u);
+  await assert.rejects(db.transaction().execute(tx => downgradeRecovery(tx)),
+    /assistant_turns_requests_started_check/u);
   await assert.rejects(db.transaction().execute(tx => downgradeSteps(tx)));
   const stored = await db.selectFrom('assistant_turns').selectAll().where('id', '=', claim.id).executeTakeFirstOrThrow();
-  assert.equal(stored.requests_started, ASSISTANT_LIMITS.requestsMax);
+  assert.equal(stored.requests_started, 6);
+  assert.deepEqual(stored.usage, Array(6).fill(null));
   assert.equal(stored.reply, null);
   assert.equal(stored.request_in_flight, false);
   await repository.completeTurn({ turnId: args[0], workerId: args[1], claimToken: args[2], expectedRevision: 0, reply: reply() });
   assert.equal((await repository.readSession(session.sessionId, session.accessToken)).revision, 1);
   await repository.deleteSession(session.sessionId, session.accessToken);
+  await downgradeRecovery(db);
   await downgradeSteps(db);
   await upgradeSteps(db);
+  await upgradeRecovery(db);
 });
+
+for (const count of [5, 6]) {
+  test(`recovery migration downgrade preserves a completed turn with ${count} physical requests`, async () => {
+    const session = await repository.createSession();
+    const accepted = await repository.acceptTurn(session.sessionId, session.accessToken, input());
+    const claim = await claimTurn(accepted.snapshot.id);
+    const args = [claim.id.toString(), claim.claimed_by, String(claim.row.claim_token)] as const;
+    for (let index = 0; index < count; index++) {
+      await repository.reserveModelRequest(...args, 'mock');
+      await repository.finishModelRequest(...args, { promptTokens: index + 1, completionTokens: 1, totalTokens: index + 2 });
+    }
+    await repository.completeTurn({ turnId: args[0], workerId: args[1], claimToken: args[2], expectedRevision: 0, reply: reply() });
+    const before = await db.selectFrom('assistant_turns').select(['requests_started', 'usage', 'reply', 'status'])
+      .where('id', '=', claim.id).executeTakeFirstOrThrow();
+    assert.equal(before.requests_started, count);
+    assert.equal(before.status, 'succeeded');
+    await assert.rejects(db.transaction().execute(tx => downgradeRecovery(tx)), /assistant_turns_requests_started_check/u);
+    const after = await db.selectFrom('assistant_turns').select(['requests_started', 'usage', 'reply', 'status'])
+      .where('id', '=', claim.id).executeTakeFirstOrThrow();
+    assert.deepEqual(after, before);
+    await assert.rejects(sql`update assistant_turns set requests_started = 7 where id = ${claim.id}`.execute(db),
+      /assistant_turns_requests_started_check/u);
+    await repository.deleteSession(session.sessionId, session.accessToken);
+  });
+}
 
 test('session credentials are hashed and cannot access another session', async () => {
   const session = await repository.createSession();
@@ -226,6 +261,28 @@ test('only one concurrent turn is accepted per session', async () => {
     repository.acceptTurn(session.sessionId, session.accessToken, input('不要共享')),
   ]);
   assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+});
+
+test('history window preserves its preceding needs without exposing another historical message', async () => {
+  const session = await repository.createSession();
+  const product = 'ChatGPT Plus';
+  for (let index = 0; index < 7; index++) {
+    const saved = { ...reply(), needs: { ...emptyShoppingNeeds(), product: index ? null : product } };
+    const text = index === 0 ? 'hidden earlier message' : index === 1 ? `取消${product}的商品限定` : '聊一下';
+    await sql`insert into assistant_turns
+      (session_id,client_message_id,expected_revision,input_text,status,phase,reply,deadline_at)
+      values (${session.sessionId}::uuid,gen_random_uuid(),${index},${text},'succeeded','explaining',
+        ${JSON.stringify(saved)}::jsonb,now())`.execute(db);
+  }
+  await db.updateTable('assistant_sessions').set({ revision: 7 }).where('id', '=', session.sessionId).execute();
+  const accepted = await repository.acceptTurn(session.sessionId, session.accessToken, { ...input('找便宜的'), expectedRevision: 7 });
+  const claim = await claimTurn(accepted.snapshot.id);
+  const context = await repository.readTurnContext(accepted.snapshot.id, claim.claimed_by, String(claim.row.claim_token));
+  assert.equal(context.history.length, 6);
+  assert.equal(context.history[0]!.text, `取消${product}的商品限定`);
+  assert.equal(context.historyBaseNeeds?.product, product);
+  assert.doesNotMatch(JSON.stringify(context.history), /hidden earlier message/u);
+  await repository.deleteSession(session.sessionId, session.accessToken);
 });
 
 test('conversations beyond thirty turns can continue and restore their complete history', async () => {
@@ -420,6 +477,57 @@ test('validated clarification saves a question and accepts the next selection at
   assert.equal(context.history[0]?.text, '读论文');
   assert.equal(context.history[0]?.reply.kind, 'question');
   await repository.cancelTurn(session.sessionId, next.snapshot.id, session.accessToken);
+});
+
+test('recovered length keeps separate failure usage and commits only the independently approved reply', async () => {
+  const session = await repository.createSession();
+  const accepted = await repository.acceptTurn(session.sessionId, session.accessToken, input('读论文'));
+  const claim = await claimTurn(accepted.snapshot.id);
+  const understanding = { intent: 'clarify', patch: {}, evidence: [],
+    question: '你想了解哪个平台或套餐？', options: ['Claude'] };
+  let requests = 0;
+  const failedUsage = { promptTokens: 10, completionTokens: 8192, totalTokens: 8202 };
+  const model = createStreamingCall({ AI_BASE_URL: 'http://model.invalid/v1', AI_API_KEY: 'local-mock' }, async (_url, init) => {
+    const request = JSON.parse(String(init?.body));
+    const prompt = JSON.parse(request.messages.at(-2).content);
+    const attempt = ++requests;
+    assert.ok(attempt <= 3);
+    assert.equal(request.stream, true);
+    assert.equal(request.max_tokens, attempt === 2 ? 16384 : 8192);
+    assert.equal(Boolean(prompt.review), attempt === 3);
+    const pending = await repository.readSession(session.sessionId, session.accessToken);
+    assert.equal(pending.revision, 0);
+    assert.equal(pending.turns[0]?.reply, null);
+    assert.deepEqual(pending.needs, emptyShoppingNeeds());
+    if (attempt === 2) {
+      const row = await db.selectFrom('assistant_turns').select(['requests_started', 'request_in_flight', 'usage'])
+        .where('id', '=', claim.id).executeTakeFirstOrThrow();
+      assert.equal(row.requests_started, 2);
+      assert.equal(row.request_in_flight, true);
+      assert.deepEqual(row.usage, [failedUsage]);
+    }
+    const content = attempt === 1 ? '' : JSON.stringify(prompt.review
+      ? { supported: true, feedback: '', correction: null } : understanding);
+    return new Response(`data: ${JSON.stringify({
+      choices: [{ index: 0, delta: { content }, finish_reason: attempt === 1 ? 'length' : 'stop' }],
+      usage: attempt === 1 ? { prompt_tokens: 10, completion_tokens: 8192, total_tokens: 8202 }
+        : { prompt_tokens: attempt, completion_tokens: 1, total_tokens: attempt + 1 },
+    })}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+  });
+  await new AssistantService(repository, {} as CatalogService, model, 'mock').runTurn(claim, new AbortController().signal);
+  const row = await db.selectFrom('assistant_turns').selectAll().where('id', '=', claim.id).executeTakeFirstOrThrow();
+  assert.equal(requests, 3);
+  assert.equal(row.requests_started, 3);
+  assert.equal(row.request_in_flight, false);
+  assert.equal(row.status, 'succeeded');
+  assert.deepEqual(row.usage, [
+    failedUsage, { promptTokens: 2, completionTokens: 1, totalTokens: 3 },
+    { promptTokens: 3, completionTokens: 1, totalTokens: 4 },
+  ]);
+  const stored = await repository.readSession(session.sessionId, session.accessToken);
+  assert.equal(stored.revision, 1);
+  assert.equal(stored.turns[0]?.reply?.text, understanding.question);
+  await repository.deleteSession(session.sessionId, session.accessToken);
 });
 
 test('cancelled turns cannot commit late replies or be resurrected by runtime requeue', async () => {

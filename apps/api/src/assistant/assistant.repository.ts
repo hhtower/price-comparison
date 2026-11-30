@@ -180,10 +180,12 @@ export class AssistantRepository {
       .where('expires_at', '>', sql<Date>`clock_timestamp()`).executeTakeFirst();
     if (!session || session.revision !== row.expected_revision) throw conflict();
     const history = await this.db.selectFrom('assistant_turns').select(['input_text', 'reply']).where('session_id', '=', row.session_id)
-      .where('status', '=', 'succeeded').orderBy('id', 'desc').limit(6).execute();
+      .where('status', '=', 'succeeded').orderBy('id', 'desc').limit(ASSISTANT_LIMITS.contextTurns + 1).execute();
+    const historyBase = history.length > ASSISTANT_LIMITS.contextTurns ? history.pop() : undefined;
     return {
       snapshot: turnSnapshot(row), deadlineAt: row.deadline_at, ...persistedNeeds(session.needs),
       background: validateAssistantBackground(row.background ?? []), responseMode: row.response_mode,
+      ...(historyBase ? { historyBaseNeeds: persistedReply(historyBase.reply).needs } : {}),
       history: history.reverse().map(item => ({ text: item.input_text, reply: persistedReply(item.reply) })),
     };
   }
@@ -203,7 +205,7 @@ export class AssistantRepository {
         requests_started: sql`requests_started + 1`, request_in_flight: true, model,
       }).where('id', '=', BigInt(turnId)).where('status', '=', 'running').where('claimed_by', '=', workerId).where('claim_token', '=', claimToken)
         .where('lease_until', '>', sql<Date>`clock_timestamp()`).where('deadline_at', '>', sql<Date>`clock_timestamp()`)
-        .where('requests_started', '<', ASSISTANT_LIMITS.requestsMax).where('request_in_flight', '=', false)
+        .where('requests_started', '<', ASSISTANT_LIMITS.requestsMax + ASSISTANT_LIMITS.recoveryRequestsMax).where('request_in_flight', '=', false)
         .where('session_id', 'in', tx.selectFrom('assistant_sessions').select('id').where('expires_at', '>', sql<Date>`clock_timestamp()`))
         .executeTakeFirst();
       if (result.numUpdatedRows !== 1n) throw new Error('assistant request no longer allowed');

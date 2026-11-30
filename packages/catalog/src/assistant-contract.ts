@@ -26,6 +26,7 @@ export const ASSISTANT_LIMITS = Object.freeze({
   sessionCreatesPerIpPerMinute: 5,
   messagesPerIpPerMinute: 10,
   requestsMax: 4,
+  recoveryRequestsMax: 2,
   dataRequestsMax: 4,
   standardProductsMax: 5,
   offersPerProductMax: 20,

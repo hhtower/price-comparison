@@ -8,6 +8,23 @@ import {
 } from '@price-comparison/catalog/assistant-contract';
 import { applyNeedsPatch, parseUnderstanding, separateProductAttributes } from '../src/assistant/assistant.schemas.js';
 
+test('explicit identity context supplies product/platform quotes but cannot authorize other requirements or clearing', () => {
+  const context = { product: ['gpt plus价格走势'], platform: ['gpt plus价格走势'] };
+  const plan = { intent: 'recommend', patch: { product: 'ChatGPT Plus', platform: 'openai', preferences: ['lower_price'] },
+    evidence: [{ field: 'product', quote: 'gpt plus' }, { field: 'platform', quote: 'gpt plus' },
+      { field: 'preferences', quote: '便宜' }], question: null, options: [] };
+  assert.deepEqual(parseUnderstanding(plan, '我喜欢便宜的，买哪种？', context), plan);
+  assert.throws(() => parseUnderstanding(plan, '我喜欢便宜的，买哪种？'), /evidence quote/u);
+  for (const patch of [{ product: null }, { preferences: ['lower_price'] }, { budget: { amount: '100', currency: 'CNY', basis: 'purchase' } }]) {
+    const field = Object.keys(patch)[0]!;
+    assert.throws(() => parseUnderstanding({ intent: 'recommend', patch, evidence: [{ field, quote: 'gpt plus' }],
+      question: null, options: [] }, '帮我查', context), /evidence quote/u);
+  }
+  assert.throws(() => parseUnderstanding({ intent: 'answer', patch: {}, evidence: [], question: null, options: [],
+    requests: [{ tool: 'history', scope: 'catalog', filters: { product: 'ChatGPT Plus' },
+      evidence: [{ field: 'product', quote: 'gpt plus' }] }] }, '帮我查', context), /evidence quote/u);
+});
+
 test('consultation plans accept only bounded read requests and never update shopping needs', () => {
   const plan = { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
     requests: [{ tool: 'knowledge' }, { tool: 'statistics', scope: 'catalog', groupBy: 'membership',

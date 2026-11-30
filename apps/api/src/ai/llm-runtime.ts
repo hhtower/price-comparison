@@ -114,6 +114,8 @@ export function createStreamingCall(environment: NodeJS.ProcessEnv = process.env
     // Confirm validation only after clean completion; transport failures remain unknown.
     const invalidResponse = (message: string, reason: string) => Object.assign(invalidStream(message, reason), finishReason === null ? {} : {
       retryClass: 'invalid_response' as const, retryable: false as const, requestOutcome: 'confirmed' as const,
+      usage: invalidUsage ? null : usage,
+      ...(reason === 'finish_reason' && finishReason === 'length' && !validationFailure && !invalidUsage ? { outputLimit: true } : {}),
     });
     try {
       signal.throwIfAborted();
@@ -231,15 +233,24 @@ export function createStreamingCall(environment: NodeJS.ProcessEnv = process.env
       const failure = combined.aborted ? combined.reason : error;
       try {
         const jobContext: Record<string, string | number> = {};
-        for (const key of ['jobId', 'parentJobId', 'batchId']) {
+        for (const key of ['jobId', 'parentJobId', 'batchId', 'turnId']) {
           const value = context?.[key];
           if (typeof value === 'string' || (typeof value === 'number' && Number.isSafeInteger(value))) jobContext[key] = value;
+        }
+        for (const key of ['logicalRequest', 'requestAttempt', 'outputBudget']) {
+          const value = context?.[key];
+          if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) jobContext[key] = value;
+        }
+        if (typeof context?.requestStage === 'string'
+          && ['planning', 'answer', 'review', 'plan_correction'].includes(context.requestStage)) {
+          jobContext.requestStage = context.requestStage;
         }
         logger?.log?.('ai.response_failed', {
           ...jobContext, model, responseModel: [...responseModels][0] ?? null, responseId,
           responseMs: Math.round(performance.now() - startedAt), firstContentMs, chunkCount, contentChunks,
           outputBytes, finishReason: ['stop', 'length', 'tool_calls', 'content_filter', 'function_call'].includes(finishReason ?? '') ? finishReason : null,
           usage: invalidUsage ? null : usage,
+          httpStatus: error instanceof OpenAI.APIError && Number.isInteger(error.status) ? error.status : null,
           validationReason: combined.aborted ? null : validationReason,
           failureReason: combined.aborted ? (signal.aborted ? 'cancelled' : 'timeout')
             : failureReason === 'transport_error' && error instanceof OpenAI.APIError && !(error instanceof OpenAI.APIConnectionError)

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { emptyShoppingNeeds, type AssistantReply } from '@price-comparison/catalog/assistant-contract';
 import { ASSISTANT_STYLE_PROMPT } from '@price-comparison/catalog/assistant-style';
-import { createStreamingCall } from '../src/ai/llm-runtime.js';
+import { createStreamingCall, type StreamingUsage } from '../src/ai/llm-runtime.js';
 import { AssistantService } from '../src/assistant/assistant.service.js';
 import type { AssistantRepository } from '../src/assistant/assistant.repository.js';
 import type { CatalogService } from '../src/catalog/catalog.service.js';
@@ -22,6 +22,7 @@ function fixture(fetcher: typeof fetch, env = environment, recommend = false, on
   let finishes = 0;
   let generationRequests = 0;
   let reviewRequests = 0;
+  const usages: Array<StreamingUsage | null> = [];
   let saved: AssistantReply | null = null;
   const history: Array<{ text: string; reply: AssistantReply }> = [];
   const thoughts: string[] = [];
@@ -34,7 +35,10 @@ function fixture(fetcher: typeof fetch, env = environment, recommend = false, on
       deadlineAt: new Date(Date.now() + 10_000), background,
     }),
     reserveModelRequest: async () => { requests++; },
-    finishModelRequest: async () => { finishes++; },
+    finishModelRequest: async (_id: string, _worker: string, _claim: string, usage: StreamingUsage | null) => {
+      finishes++;
+      usages.push(usage);
+    },
     setPhase: async () => {},
     completeTurn: async ({ reply }: { reply: AssistantReply }) => { saved = reply; committed++; },
   } as unknown as AssistantRepository;
@@ -66,15 +70,17 @@ function fixture(fetcher: typeof fetch, env = environment, recommend = false, on
     return fetcher(url, init);
   }), 'mock', undefined, reasoning,
     new StructuredLogger(line => logs.push(line)));
-  return { run: (signal = new AbortController().signal) => service.runTurn(job, signal), thoughts, logs, history, catalog,
+  return { run: (signal = new AbortController().signal) => service.runTurn(job, signal), repository, thoughts, logs, history, catalog, usages,
     get generationRequests() { return generationRequests; }, get reviewRequests() { return reviewRequests; },
     get progressClosed() { return progressClosed; }, get saved() { return saved; }, get committed() { return committed; }, get requests() { return requests; }, get finishes() { return finishes; } };
 }
 
-function stream(parts: string[], finishReason = 'stop') {
+function stream(parts: string[], finishReason = 'stop',
+  usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number }) {
   return new Response('data: {"id":"r1","model":"mock","choices":[{"delta":{"reasoning_content":"先看需求"}}]}\n\n' + parts.map((content, index) => `data: ${JSON.stringify({
     id: 'r1', model: 'mock', choices: [{ index: 0, delta: { content }, ...(index === parts.length - 1 ? { finish_reason: finishReason } : {}) }],
-  })}\n\n`).join('') + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+  })}\n\n`).join('') + (usage ? `data: ${JSON.stringify({ id: 'r1', model: 'mock', choices: [], usage })}\n\n` : '')
+    + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
 }
 
 const discover = JSON.stringify({ requests: [{ tool: 'products', scope: 'catalog' }] });
@@ -105,12 +111,12 @@ for (const [label, parts, reason] of [
   ['malformed tool JSON', ['{"requests":'], 'stop'],
   ['unsupported tool', ['{"requests":[{"tool":"shell","command":"private-command"}]}'], 'stop'],
 ] as const) {
-  test(`${label} during a follow-up never persists or retries`, async () => {
+  test(`${label} during a follow-up fails without persistence after at most one length recovery`, async () => {
     let count = 0;
     const state = fixture(async () => ++count === 1 ? stream([consultation]) : stream([...parts], reason));
     await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
-    assert.equal(state.requests, 2);
-    assert.equal(state.finishes, 2);
+    assert.equal(state.requests, 2 + Number(reason === 'length'));
+    assert.equal(state.finishes, 2 + Number(reason === 'length'));
     assert.equal(state.committed, 0);
     assert.doesNotMatch(state.logs.join(''), /private-command/u);
   });
@@ -314,14 +320,14 @@ for (const [label, parts, reason] of [
   ['multiple fenced objects', ['```json\n' + output + '\n```\n```json\n' + output + '\n```'], 'stop'],
   ['complete fence but truncated stream', ['```json\n' + output + '\n```'], 'length'],
 ] as const) {
-  test(`${label} understanding fails without committing a misleading follow-up or retrying automatically`, async () => {
+  test(`${label} understanding fails without committing after at most one length recovery`, async () => {
     const state = fixture(async () => stream([...parts], reason));
     await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
     assert.equal(state.committed, 0);
-    assert.equal(state.finishes, 1);
+    assert.equal(state.finishes, 1 + Number(reason === 'length'));
     assert.equal(state.saved, null);
-    assert.equal(state.requests, 1);
-    assert.deepEqual(state.thoughts, ['先看需求']);
+    assert.equal(state.requests, 1 + Number(reason === 'length'));
+    assert.deepEqual(state.thoughts, Array.from({ length: 1 + Number(reason === 'length') }, () => '先看需求'));
     assert.equal(state.progressClosed, 1);
     assert.doesNotMatch(state.logs.join(''), /private-model-text|主要用来做什么/u);
   });
@@ -452,6 +458,148 @@ test('a review correction is persisted only after a second independent approval 
     /private-unreviewed-draft|private-review-feedback/u);
 });
 
+test('a confirmed 524 recovers the current model call and still independently reviews the answer', async () => {
+  const state = fixture(async () => state.generationRequests === 1
+    ? new Response('private gateway error', { status: 524 }) : stream([output]));
+  await state.run();
+  assert.equal(state.generationRequests, 2);
+  assert.equal(state.reviewRequests, 1);
+  assert.equal(state.requests, 3);
+  assert.equal(state.finishes, 3);
+  assert.equal(state.committed, 1);
+  assert.doesNotMatch(JSON.stringify(state.logs), /private gateway error/u);
+});
+
+test('the fourth logical call can recover length without repeating generation or persisting an unapproved correction', async () => {
+  const budgets: number[] = [];
+  const reviewed: string[] = [];
+  const corrected = 'A corrected answer supported by the quote.';
+  const state = fixture(quoteGeneration, environment, true, undefined, async (_url, init) => {
+    const request = JSON.parse(String(init?.body));
+    budgets.push(request.max_tokens);
+    reviewed.push(request.messages.at(-2).content);
+    assert.equal(state.committed, 0);
+    if (state.reviewRequests === 1) return stream([JSON.stringify({ supported: false, feedback: 'fix',
+      correction: { text: corrected, evidenceIds: ['c1e1'] } })]);
+    return state.reviewRequests === 2 ? stream([''], 'length') : stream([approvedReview]);
+  });
+  await state.run();
+  assert.deepEqual(budgets, [8192, 8192, 16384]);
+  assert.equal(reviewed[1], reviewed[2]);
+  assert.equal(state.requests, 5);
+  assert.equal(state.finishes, 5);
+  assert.equal(state.generationRequests, 2);
+  assert.equal(state.committed, 1);
+  assert.equal(state.saved!.text, corrected);
+});
+
+test('two recoveries are shared across the turn and allow exactly six physical requests', async () => {
+  const state = fixture(async (url, init) => state.generationRequests === 1
+    ? new Response('temporary', { status: 503 }) : quoteGeneration(url, init), environment, true, undefined,
+  async () => state.reviewRequests === 1 ? stream([JSON.stringify({ supported: false, feedback: 'fix',
+    correction: { text: 'A supported correction.', evidenceIds: ['c1e1'] } })])
+    : state.reviewRequests === 2 ? stream([''], 'length') : stream([approvedReview]));
+  await state.run();
+  assert.equal(state.requests, 6);
+  assert.equal(state.finishes, 6);
+  assert.equal(state.generationRequests, 3);
+  assert.equal(state.reviewRequests, 3);
+  assert.equal(state.committed, 1);
+});
+
+test('confirmed failure accounting must succeed before recovery can send again', async () => {
+  const state = fixture(async () => new Response('temporary', { status: 524 }));
+  state.repository.finishModelRequest = async () => { throw Object.assign(new Error('database unavailable'), { status: 503 }); };
+  await assert.rejects(state.run(), /MODEL_UNAVAILABLE/u);
+  assert.equal(state.requests, 1);
+  assert.equal(state.generationRequests, 1);
+  assert.equal(state.committed, 0);
+});
+
+test('a third logical request cannot recover after two earlier requests consumed the shared recovery budget', async () => {
+  const budgets: number[] = [];
+  const state = fixture(async (url, init) => {
+    budgets.push(JSON.parse(String(init?.body)).max_tokens);
+    return [1, 3].includes(state.generationRequests) ? stream([''], 'length') : quoteGeneration(url, init);
+  }, environment, true, undefined, async (_url, init) => {
+    budgets.push(JSON.parse(String(init?.body)).max_tokens);
+    return stream([''], 'length');
+  });
+  await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
+  assert.deepEqual(budgets, [8192, 16384, 8192, 16384, 8192]);
+  assert.equal(state.requests, 5);
+  assert.equal(state.finishes, 5);
+  assert.equal(state.generationRequests, 4);
+  assert.equal(state.reviewRequests, 1);
+  assert.equal(state.committed, 0);
+  assert.equal(state.saved, null);
+});
+
+for (const recovers of [true, false]) {
+  test(`failed length usage is recorded separately when recovery ${recovers ? 'succeeds' : 'also fails'}`, async () => {
+    const exhausted = { prompt_tokens: 10, completion_tokens: 8192, total_tokens: 8202 };
+    const completed = { prompt_tokens: 11, completion_tokens: 20, total_tokens: 31 };
+    const reviewed = { prompt_tokens: 12, completion_tokens: 6, total_tokens: 18 };
+    const state = fixture(async () => state.generationRequests === 1 || !recovers
+      ? stream([''], 'length', exhausted) : stream([output], 'stop', completed),
+    environment, false, undefined, async () => stream([approvedReview], 'stop', reviewed));
+    if (recovers) await state.run();
+    else await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
+    const failedUsage = { promptTokens: 10, completionTokens: 8192, totalTokens: 8202 };
+    assert.deepEqual(state.usages, recovers ? [
+      failedUsage, { promptTokens: 11, completionTokens: 20, totalTokens: 31 },
+      { promptTokens: 12, completionTokens: 6, totalTokens: 18 },
+    ] : [failedUsage, failedUsage]);
+    assert.equal(state.requests, recovers ? 3 : 2);
+    assert.equal(state.finishes, recovers ? 3 : 2);
+    assert.equal(state.generationRequests, 2);
+    assert.equal(state.reviewRequests, recovers ? 1 : 0);
+    assert.equal(state.committed, recovers ? 1 : 0);
+    if (!recovers) assert.equal(state.saved, null);
+  });
+}
+
+test('a lease lost after confirmed failure accounting prevents the recovery from sending', async () => {
+  const state = fixture(async () => stream([''], 'length'));
+  const reserve = state.repository.reserveModelRequest.bind(state.repository);
+  const finish = state.repository.finishModelRequest.bind(state.repository);
+  let owned = true;
+  state.repository.reserveModelRequest = async (...args) => {
+    if (!owned) throw Object.assign(new Error('lease lost'), { status: 503 });
+    return reserve(...args);
+  };
+  state.repository.finishModelRequest = async (...args) => {
+    await finish(...args);
+    owned = false;
+  };
+  await assert.rejects(state.run(), /MODEL_UNAVAILABLE/u);
+  assert.equal(state.requests, 1);
+  assert.equal(state.finishes, 1);
+  assert.equal(state.generationRequests, 1);
+  assert.equal(state.committed, 0);
+  assert.equal(state.saved, null);
+});
+
+test('cancellation during confirmed HTTP failure backoff prevents another reservation or send', async () => {
+  const controller = new AbortController();
+  let accounted!: () => void;
+  const settled = new Promise<void>(resolve => { accounted = resolve; });
+  const state = fixture(async () => new Response('temporary', { status: 524 }));
+  const finish = state.repository.finishModelRequest.bind(state.repository);
+  state.repository.finishModelRequest = async (...args) => { await finish(...args); accounted(); };
+  const running = state.run(controller.signal);
+  await Promise.race([settled, running.then(() => assert.fail('request ended before failure accounting'))]);
+  const timer = setTimeout(() => controller.abort(new Error('cancelled during recovery backoff')), 10);
+  try { await assert.rejects(running, /cancelled during recovery backoff/u); }
+  finally { clearTimeout(timer); }
+  assert.equal(state.requests, 1);
+  assert.equal(state.finishes, 1);
+  assert.deepEqual(state.usages, [null]);
+  assert.equal(state.generationRequests, 1);
+  assert.equal(state.committed, 0);
+  assert.equal(state.saved, null);
+});
+
 for (const [label, response, reason, fallback] of [
   ['truncated verdict', '{"supported":', 'length', false],
   ['complete verdict on truncated stream', approvedReview, 'length', false],
@@ -477,17 +625,17 @@ for (const [label, response, reason, fallback] of [
       assert.equal(state.committed, 0);
       assert.equal(state.saved, null);
     }
-    assert.equal(state.requests, 3);
-    assert.equal(state.finishes, 3);
+    assert.equal(state.requests, 3 + Number(reason === 'length'));
+    assert.equal(state.finishes, 3 + Number(reason === 'length'));
     assert.equal(state.generationRequests, 2);
-    assert.equal(state.reviewRequests, 1);
+    assert.equal(state.reviewRequests, 1 + Number(reason === 'length'));
     assert.doesNotMatch(JSON.stringify([state.saved, state.logs, state.thoughts]),
       /private-unreviewed-draft|private-review-feedback|private-correction/u);
   });
 }
 
 for (const outcome of ['rejection', 'another correction', 'truncation'] as const) {
-  test(`second review ${outcome} cannot save a correction or exceed four requests`, async () => {
+  test(`second review ${outcome} cannot save a correction after at most one length recovery`, async () => {
     const correction = JSON.stringify({ supported: false, feedback: 'private-review-feedback',
       correction: { text: 'private-correction', evidenceIds: [] } });
     const state = fixture(quoteGeneration, environment, true, undefined, async (_url, init) => {
@@ -509,10 +657,10 @@ for (const outcome of ['rejection', 'another correction', 'truncation'] as const
       assert.equal(state.committed, 1);
       assert.match(state.saved!.text, /回答整理未完成/u);
     }
-    assert.equal(state.requests, 4);
-    assert.equal(state.finishes, 4);
+    assert.equal(state.requests, 4 + Number(outcome === 'truncation'));
+    assert.equal(state.finishes, 4 + Number(outcome === 'truncation'));
     assert.equal(state.generationRequests, 2);
-    assert.equal(state.reviewRequests, 2);
+    assert.equal(state.reviewRequests, 2 + Number(outcome === 'truncation'));
     assert.doesNotMatch(JSON.stringify([state.saved, state.logs, state.thoughts]),
       /private-unreviewed-draft|private-review-feedback|private-correction/u);
   });
@@ -723,7 +871,7 @@ for (const [label, parts, reason] of [
       await assert.rejects(state.run());
       assert.equal(state.committed, 0);
     }
-    assert.equal(state.requests, 2);
+    assert.equal(state.requests, 2 + Number(reason === 'length'));
   });
 }
 
@@ -986,8 +1134,8 @@ for (const [label, response, reason] of [
       return input.facts ? stream([response.slice(0, 16), response.slice(16)], reason) : stream([consultation]);
     });
     await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
-    assert.equal(state.requests, 2);
-    assert.equal(state.finishes, 2);
+    assert.equal(state.requests, 2 + Number(reason === 'length'));
+    assert.equal(state.finishes, 2 + Number(reason === 'length'));
     assert.equal(state.committed, 0);
     assert.equal(state.saved, null);
     assert.doesNotMatch(state.logs.join(''), /private-model-text/u);
