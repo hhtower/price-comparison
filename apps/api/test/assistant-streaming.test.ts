@@ -343,7 +343,7 @@ for (const fenced of [false, true]) {
       assert.equal(input.candidates[0].evidence[0].id, 'c1e1');
       assert.equal(input.candidates[1].evidence[0].id, 'c2e1');
       assert.doesNotMatch(JSON.stringify(input.candidates), /candidate:[a-f0-9]{32}/u);
-      const response = JSON.stringify({ selections: input.candidates.slice(0, 3).map((candidate: { productId: string; evidence: Array<{ id: string }> }) => ({
+      const response = JSON.stringify({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] }, selections: input.candidates.slice(0, 3).map((candidate: { productId: string; evidence: Array<{ id: string }> }) => ({
         productId: candidate.productId, evidenceIds: [candidate.evidence[0]!.id],
       })) });
       return stream([...(fenced ? ['```json\n'] : []), response.slice(0, 20), response.slice(20, 70), response.slice(70), ...(fenced ? ['\n```'] : [])]);
@@ -353,6 +353,7 @@ for (const fenced of [false, true]) {
     assert.equal(state.finishes, 2);
     assert.equal(state.committed, 1);
     assert.ok(state.saved?.cards.length);
+    assert.equal(state.saved.text, '这条报价可以先看，具体条件见商品详情。');
     assert.ok(state.saved.cards.every(card => card.evidenceIds.every(id => /^candidate:[a-f0-9]{32}$/u.test(id))));
     assert.deepEqual(state.logs, []);
   });

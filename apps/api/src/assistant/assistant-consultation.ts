@@ -104,10 +104,11 @@ Pick<AssistantReply, 'text' | 'messages' | 'sources' | 'details'> {
     placeholders.add(id);
     return '';
   });
-  if (/https?:|www\.|[<>]|\{\{|\}\}|[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/iu.test(stripped)
-    || /\[[^\]]*\]\s*\(/u.test(stripped)) invalid('unsafe_text');
+  const unsafe = /https?:|www\.|[<>]|\{\{|\}\}|[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]|\[[^\]]*\]\s*\(/iu;
+  if (unsafe.test(stripped)) invalid('unsafe_text');
   const brief = (fact: AssistantFact) => fact.summary ?? fact.text;
   const completeText = answer.text.trim().replace(/\{\{([^{}]+)\}\}/gu, (_match, id: string) => brief(byId.get(id)!));
+  if (unsafe.test(completeText)) invalid('unsafe_text');
   let messages = splitMessages(completeText);
   if (!messages.length) invalid('empty_text');
   if (messages.length > ASSISTANT_LIMITS.messagesMax) {
@@ -136,8 +137,10 @@ Pick<AssistantReply, 'text' | 'messages' | 'sources' | 'details'> {
   if (overflow) messages = [...messages.slice(0, ASSISTANT_LIMITS.messagesMax - 1),
     `${criticalNotice}${criticalNotice ? '\n' : ''}完整回答见详情。`];
   const text = messages.join('\n\n');
+  if (unsafe.test(text)) invalid('unsafe_text');
   const details = [...used].map(id => {
     const fact = byId.get(id)!;
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(fact.title + fact.text)) invalid('unsafe_evidence');
     return { title: fact.title.slice(0, 120), text: fact.text };
   });
   if (overflow) {

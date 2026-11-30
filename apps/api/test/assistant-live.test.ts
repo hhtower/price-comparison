@@ -17,6 +17,10 @@ const cases = [
   { id: 'history', text: 'gpt plus 价格走势', expected: [/51\.50/u, /49\.50/u], max: 120 },
   { id: 'record-count', text: '有几天记录？', followup: true, expected: [/3天/u], max: 60 },
   { id: 'query-window', text: '查询范围从哪天到哪天？', followup: true, expected: [/2026-10-31/u, /2026-11-29/u], max: 80 },
+  { id: 'low-price-reason', text: '怎么这么便宜呢', followup: true, expected: [], max: 120 },
+  { id: 'shopping-choice', text: '我喜欢便宜的，你告诉我该买成品号呢？还是代充呢？', followup: true, expected: [], max: 160 },
+  { id: 'lookup-followup', text: '你帮我查', followup: true, expected: [], max: 160 },
+  { id: 'both-followup', text: '当然一起查', followup: true, expected: [], max: 160 },
   { id: 'no-history', text: 'Claude Pro最近的价格走势', expected: [/暂无|没有/u], max: 80 },
   { id: 'statistics', text: '站内一共多少商品和报价？', expected: [/12/u, /34/u], max: 100 },
   { id: 'comparison', text: '成品号和代充有什么区别？', expected: [/成品号/u, /代充/u], max: 200 },
@@ -34,10 +38,21 @@ test('live assistant replies using the explicitly selected env file', { skip: !e
   const call = createStreamingCall(config.environment, undefined, { log: (event, data) => diagnostics.push({ event, data }) });
   const report = await open(outputPath, 'wx');
   const history: Array<{ text: string; reply: AssistantReply }> = [];
+  const product = { id: '42', name: 'ChatGPT Plus', identityNames: ['GPT Plus'], platform: 'openai',
+    platformGroup: 'openai', kind: '会员', isAiMembership: true };
+  const offers = [
+    { productId: '7', shopId: '1', shop: '样本甲店', name: 'Plus 成品号一个月',
+      membershipKind: 'account', price: '60.00' },
+    { productId: '8', shopId: '2', shop: '样本乙店', name: 'Plus 自有账号代充一个月',
+      membershipKind: 'top_up', price: '90.00' },
+  ].map(offer => ({ ...offer, currency: 'CNY', settlementQuantity: 1, priceStatus: 'verified',
+    capturedAt: fixtureDate.toISOString(), priceExpiresAt: '2026-11-30T12:00:00.000Z',
+    inventoryExpiresAt: '2026-11-30T12:00:00.000Z', stale: false, inStock: true,
+    productUrl: `https://example.invalid/products/${offer.productId}`, spec: '',
+    tags: [{ name: 'duration', value: 30 }] }));
   const catalog = {
     getProducts: async () => ({ items: [
-      { id: '42', name: 'ChatGPT Plus', identityNames: ['GPT Plus'], platform: 'openai',
-        platformGroup: 'openai', kind: '会员', isAiMembership: true },
+      product,
       { id: '43', name: 'Claude Pro', platform: 'anthropic', platformGroup: 'anthropic',
         kind: '会员', isAiMembership: true },
     ] }),
@@ -49,7 +64,9 @@ test('live assistant replies using the explicitly selected env file', { skip: !e
         .map(([date, price]) => ({ date, price, quantity: 1, productId: '7', shop: '样本商家',
           name: '样本商品', spec: '', contentVersion: '1', paymentMethod: '支付价', verifiedAt: `${date}T01:00:00Z` })) : [],
     }),
-    getReferenceOffers: async () => [],
+    resolvePublicProductIdentities: async () => [product],
+    getProduct: async () => product,
+    getReferenceOffers: async () => offers,
   } as unknown as CatalogService;
   let calls = 0;
   try {
@@ -57,6 +74,7 @@ test('live assistant replies using the explicitly selected env file', { skip: !e
       evaluatedAt: new Date().toISOString(), syntheticData: true, cases: cases.length,
       thinking: config.environment.AI_THINKING, reasoningEffort: config.environment.AI_REASONING_EFFORT }) + '\n');
     for (const scenario of cases) {
+      if (!scenario.followup) history.length = 0;
       if (scenario.followup && history.length === 0) {
         await t.test(scenario.id, { skip: 'Initial history answer failed' }, () => {});
         await report.writeFile(JSON.stringify({ id: scenario.id, skipped: 'Initial history answer failed' }) + '\n');
@@ -68,7 +86,7 @@ test('live assistant replies using the explicitly selected env file', { skip: !e
         const responses: Array<Pick<StreamingResult, 'content' | 'usage' | 'chunkCount' | 'responseMs'>> = [];
         const repository = {
           readTurnContext: async () => ({ snapshot: { id: '1', inputText: scenario.text, expectedRevision: 0 },
-            needs: emptyShoppingNeeds(), history: scenario.followup ? history : [], background: [],
+            needs: history.at(-1)?.reply.needs ?? emptyShoppingNeeds(), history, background: [],
             deadlineAt: new Date(Date.now() + ASSISTANT_LIMITS.turnDeadlineMs) }),
           setPhase: async () => {},
           reserveModelRequest: async () => {},
@@ -97,12 +115,21 @@ test('live assistant replies using the explicitly selected env file', { skip: !e
           assert.equal(new Set(sentences).size, sentences.length, 'Do not repeat the same explanation');
           if (scenario.id === 'history') {
             assert.deepEqual(reply.sources?.map(source => source.path), ['/products/42']);
-            history.push({ text: scenario.text, reply });
           }
           if (scenario.id === 'casual' || scenario.id === 'clarification') {
             assert.deepEqual(reply.sources ?? [], []);
           }
-          if (scenario.followup) assert.doesNotMatch(reply.text, /51\.50|49\.50/u);
+          if (['record-count', 'query-window'].includes(scenario.id)) assert.doesNotMatch(reply.text, /51\.50|49\.50/u);
+          if (['shopping-choice', 'lookup-followup', 'both-followup'].includes(scenario.id)) {
+            assert.equal(reply.kind, 'recommendation', 'An explicit lookup must not ask for permission again');
+            assert.deepEqual(reply.needs.preferences, ['lower_price']);
+            assert.equal(reply.cards[0]?.productId, '7', 'Keep the cheapest comparable quote first');
+            assert.ok(reply.cards.some(card => card.offer?.membershipKind === 'top_up'));
+            assert.deepEqual(reply.options, []);
+            assert.doesNotMatch(reply.text, /找到以下报价|回答整理未完成|行吗|是否.*查/u);
+            assert.ok(calls - previousCalls <= 2, 'Do not add a separate polishing request');
+          }
+          history.push({ text: scenario.text, reply });
           passed = true;
         } finally {
           await report.writeFile(JSON.stringify({ id: scenario.id, question: scenario.text, passed,

@@ -156,7 +156,7 @@ test('real catalog recommendation persists canonical UTC cards from PostgreSQL o
         assert.equal(candidate.productId, String(source.id));
         assert.equal(candidate.name, 'Claude Pro');
         assert.ok(candidate.evidence.length > 0);
-        output = JSON.stringify({ selections: [{
+        output = JSON.stringify({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] }, selections: [{
           productId: candidate.productId, evidenceIds: [candidate.evidence[0].id],
         }] });
       }
