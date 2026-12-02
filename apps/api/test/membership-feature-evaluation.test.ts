@@ -10,7 +10,9 @@ import {
   MEMBERSHIP_FEATURE_PROMPT_VERSION,
   MEMBERSHIP_FEATURE_REVIEW_PROMPT_VERSION,
 } from '../src/ai/membership-feature-request.js';
-import { MEMBERSHIP_FEATURE_FIXTURE_VERSION, membershipFeatureCases } from './fixtures/membership-feature-cases.js';
+import {
+  MEMBERSHIP_FEATURE_FIXTURE_VERSION, MEMBERSHIP_FEATURE_HELD_OUT_IDS, membershipFeatureCases,
+} from './fixtures/membership-feature-cases.js';
 
 // Synthetic protocol controls, never persisted or presented as model observations.
 const generation = (membershipKind: string, refs = [0, 1], id = '1') =>
@@ -18,9 +20,10 @@ const generation = (membershipKind: string, refs = [0, 1], id = '1') =>
 const review = (classificationDecision: boolean, code: string | null, refs = classificationDecision ? [] : [0, 1]) =>
   JSON.stringify({ items: [{ id: '1', classificationDecision, code, refs }] });
 const accepted = { id: '101', generation: generation('top_up'), review: review(true, null) };
+const total = membershipFeatureCases.length;
 
-test('independent fixtures retain 29 legacy IDs and three held-out cases with explicit diagnostic expectations', () => {
-  assert.equal(membershipFeatureCases.length, 32);
+test('offline fixtures retain legacy IDs and diagnostic expectations separately from online examples', () => {
+  assert.equal(total, 41);
   assert.deepEqual(membershipFeatureCases.slice(0, 29).map(item => item.id), Array.from({ length: 29 }, (_, index) => String(index + 101)));
   assert.equal(new Set(membershipFeatureCases.map(item => item.id)).size, membershipFeatureCases.length);
   for (const item of membershipFeatureCases) {
@@ -42,15 +45,51 @@ test('independent fixtures retain 29 legacy IDs and three held-out cases with ex
   assert.equal(find('132').expectedKind, 'top_up_half_price');
 });
 
+test('corrected offers and near neighbors have explicit offline labels and score rejected proposals independently', () => {
+  const expectations = [
+    { id: '117', expectedKind: 'top_up_half_price', proposedKind: 'top_up', reviewCode: 'delivery_mismatch' },
+    { id: '133', expectedKind: 'account', proposedKind: 'top_up_half_price', reviewCode: 'delivery_mismatch' },
+    { id: '134', expectedKind: 'top_up', proposedKind: 'rental', reviewCode: 'delivery_mismatch' },
+    { id: '135', expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch' },
+    { id: '136', expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch' },
+    { id: '137', expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch' },
+    { id: '138', expectedKind: 'top_up_half_price', proposedKind: 'account', reviewCode: 'delivery_mismatch' },
+    { id: '139', expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'delivery_mismatch' },
+    { id: '140', expectedKind: 'top_up', proposedKind: 'top_up_half_price', reviewCode: 'delivery_mismatch' },
+    { id: '141', expectedKind: 'top_up', proposedKind: 'top_up_half_price', reviewCode: 'delivery_mismatch' },
+  ];
+  for (const expected of expectations) {
+    const fixture = membershipFeatureCases.find(item => item.id === expected.id);
+    assert.ok(fixture, `Missing case ${expected.id}`);
+    const { id, expectedKind, proposedKind, reviewCode } = fixture;
+    assert.deepEqual({ id, expectedKind, proposedKind, reviewCode }, expected);
+  }
+  // Deliberately wrong synthetic classifications test scoring, not model accuracy.
+  const report = evaluateMembershipFeatures({ cases: expectations.map(item => ({
+    id: item.id, generation: generation(item.proposedKind), review: review(false, item.reviewCode),
+  })) });
+  for (const expected of expectations) {
+    const row = report.cases.find(item => item.id === expected.id)!;
+    assert.equal(row.status, 'valid', expected.id);
+    assert.equal(row.classificationCorrect, false, expected.id);
+    assert.equal(row.reviewCorrect, true, expected.id);
+    assert.equal(row.passed, false, expected.id);
+    assert.deepEqual(row.proposalRefs, [0, 1]);
+    assert.equal(row.split, expected.id === '117' ? 'regression' : 'heldOut');
+  }
+  assert.equal(report.modelCalls, 0);
+  assert.equal(report.semanticPopulationAccuracy, 'unknown');
+});
+
 test('valid wire records restore local IDs and score reviews against the fixed proposal', () => {
   const report = evaluateMembershipFeatures({ cases: [
     accepted,
     { id: '106', generation: generation('short_term'), review: review(false, 'delivery_mismatch') },
     { id: '120', generation: generation('short_term'), review: review(false, 'protection_mismatch') },
   ] });
-  assert.deepEqual(report.coverage, { total: 32, provided: 3, missing: 29, valid: 3, generationValid: 3, reviewValid: 3, ratio: 3 / 32 });
-  assert.deepEqual(report.classification, { correct: 2, total: 32, accuracy: 2 / 32 });
-  assert.deepEqual(report.review, { correct: 3, total: 32, accuracy: 3 / 32 });
+  assert.deepEqual(report.coverage, { total, provided: 3, missing: total - 3, valid: 3, generationValid: 3, reviewValid: 3, ratio: 3 / total });
+  assert.deepEqual(report.classification, { correct: 2, total, accuracy: 2 / total });
+  assert.deepEqual(report.review, { correct: 3, total, accuracy: 3 / total });
   assert.equal(report.passed, 2);
   const ambiguousDelivery = report.cases.find(item => item.id === '106')!;
   assert.equal(ambiguousDelivery.generation?.id, '106');
@@ -92,12 +131,13 @@ test('held-out scores exclude examples that appeared in the previous prompt', ()
     { id: '130', generation: generation('top_up'), review: review(false, 'protection_mismatch') },
   ] });
   assert.deepEqual(report.splits.regression, { total: 29, provided: 1, classificationCorrect: 1, reviewCorrect: 1, passed: 1 });
-  assert.deepEqual(report.splits.heldOut, { total: 3, provided: 1, classificationCorrect: 1, reviewCorrect: 1, passed: 1 });
+  assert.deepEqual(report.splits.heldOut, { total: 12, provided: 1, classificationCorrect: 1, reviewCorrect: 1, passed: 1 });
+  assert.deepEqual(report.cases.filter(item => item.split === 'heldOut').map(item => item.id), MEMBERSHIP_FEATURE_HELD_OUT_IDS);
 });
 
 test('missing records never pass and remain in all accuracy denominators', () => {
   const report = evaluateMembershipFeatures({ cases: [] });
-  assert.equal(report.coverage.missing, 32);
+  assert.equal(report.coverage.missing, total);
   assert.equal(report.coverage.valid, 0);
   assert.equal(report.passed, 0);
   assert.equal(report.classification.accuracy, 0);
@@ -121,7 +161,7 @@ test('protocol failures are isolated by stage and reject invalid JSON, IDs, refs
   assert.equal(report.classification.correct, 1);
   assert.equal(report.review.correct, 1);
   assert.equal(report.passed, 0);
-  assert.equal(report.coverage.missing, 26);
+  assert.equal(report.coverage.missing, total - 6);
   assert.ok(report.cases.filter(item => item.status === 'protocol_error')
     .every(item => item.protocolErrors.length > 0 && item.diagnostics.some(message => message.includes('protocol error'))));
 });
@@ -154,7 +194,7 @@ test('CLI writes an offline report and rejects invalid recordings without creati
     assert.equal(report.coverage.provided, 1);
     assert.equal(report.passed, 1);
     assert.equal(report.provenance, 'provided-recordings');
-    assert.match(valid.stdout, /Evaluated 1\/32 recordings/);
+    assert.ok(valid.stdout.includes(`Evaluated 1/${total} recordings`));
     const savedReport = await readFile(output, 'utf8');
     const overwrite = spawnSync(process.execPath, ['--import', 'tsx', script, input, output], { encoding: 'utf8' });
     assert.notEqual(overwrite.status, 0);

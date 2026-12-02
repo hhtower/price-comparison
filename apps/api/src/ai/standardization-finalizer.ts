@@ -9,6 +9,7 @@ import { readAiStandardizationFeatures } from './ai-standardization-features.js'
 import { assertCurrentPipeline, currentExecutionPipeline } from './pipeline-versions.js';
 import { readCurrentMembershipFeatures } from '../standardization/membership-classification.js';
 import { hasUsableOffer } from './offer-eligibility.js';
+import { incrementJobProgress } from './ai-progress.repository.js';
 
 function chunks<T>(items: readonly T[], size: number): T[][] {
   const result: T[][] = [];
@@ -164,6 +165,18 @@ export async function finalizeAiJob(tx: Transaction<DatabaseSchema>, jobId: bigi
     failed_batches: BigInt(failed.length),
     finished_at: sql`now()`,
   }).where('id', '=', jobId).execute();
+  if (!isAttributeJobType(parentJob.job_type)) {
+    const failures = await tx.selectFrom('ai_job_input_members as m')
+      .innerJoin('ai_job_inputs as i', join => join.onRef('i.job_id', '=', 'm.job_id').onRef('i.input_id', '=', 'm.input_id'))
+      .select(sql<bigint>`count(*)`.as('count'))
+      .where('m.job_id', '=', jobId).where('i.status', '=', 'failed').executeTakeFirstOrThrow();
+    // Request/review claims count stages; final progress counts original products once.
+    await tx.updateTable('ai_job_progress').set({
+      queued: 0n, running: 0n, processed: BigInt(jobClassified + jobUnclassified),
+      succeeded: BigInt(jobClassified + jobUnclassified) - failures.count, failed: failures.count,
+    }).where('job_id', '=', jobId).execute();
+    await incrementJobProgress(tx, { jobId });
+  }
   // Attribute jobs consume published identities without blocking identity publication.
   if (classified > 0 && !isAttributeJobType(parentJob.job_type)) {
     await scheduleAttributeJobs(tx, jobId, parentJob.model);

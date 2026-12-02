@@ -96,6 +96,21 @@ test('a supported multiplier before Team is retained instead of defaulting to a 
   }
 });
 
+test('scoped Team identity supplies a protected lookup hint alongside misleading owner and mailbox words', () => {
+  for (const [name, body, id] of [
+    ['10X 真车头 | 2X Team 单席位 质保25天', '买家提供自己的邮箱加入ChatGPT Team，2X双倍用量为限时活动。', '90'],
+    ['Team 5x真首车 |2fa-G邮箱|质保空间不炸', '交付账号密码和2FA，邮箱用于登录账号。', '91'],
+  ] as const) {
+    const input = query(name, body);
+    assert.equal(input.canonicalKey, buildCanonicalStandardKey(documents.find(item => item.id === id)!));
+    for (const index of indexes()) {
+      const result = index.search(input);
+      assert.ok(result.candidates.some(candidate => candidate.id === id));
+      assert.ok(result.stats.scanned <= 12 && result.stats.compared <= 2 && result.candidates.length <= 2);
+    }
+  }
+});
+
 test('generic plans and other platforms do not gain an OpenAI supplement', () => {
   for (const input of [
     query('Team 1x', '标准席位，独享 Plus 同等额度。'),

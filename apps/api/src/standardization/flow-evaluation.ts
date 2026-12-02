@@ -1,6 +1,6 @@
 import { buildCandidateSearchQuery, buildExtractionPayload, estimateInputSize, planAdaptiveBatches } from '../ai/adaptive-batching.js';
 import { tagValueKey } from '@price-comparison/catalog/purchase-attributes';
-import { parseStandardizationProtocolResponse, type StandardizationNullReason,
+import { parseStandardizationProtocolResponse, StandardizationValidationError, type StandardizationNullReason,
   type StandardizationReviewFeedback, type StandardizationTag } from '../ai/ai.schemas.js';
 import { validateStandardizationEvidence } from '../ai/standardization-evidence.js';
 import { parseStandardizationReviewResponse } from '../ai/standardization-review-request.js';
@@ -66,28 +66,34 @@ export function evaluateStandardizationFlow(controls: readonly StandardizationFl
       { id: input.id, standardProductId: proposedCandidate?.id ?? null,
         nullReason: proposedCandidate ? null : control.proposalNullReason, evidence },
     ] }, [input]);
-    const validated = validateStandardizationEvidence(parsed, [input], candidates);
-    const reviewedMatch = parseStandardizationReviewResponse(JSON.stringify({
-      items: [{ id: input.id, ...control.mockMatchReview }],
-    }), validated, { model: 'mock-offline', candidates,
-      inputs: [{ productId: 1n, payload, candidateStandardProductIds: input.candidateStandardProductIds }] });
-    const decision = reviewedMatch.items[0]!;
+    let decision = parsed.items[0]!;
+    let validationReasonCode: string | null = null;
+    try {
+      const validated = validateStandardizationEvidence(parsed, [input], candidates);
+      decision = parseStandardizationReviewResponse(JSON.stringify({
+        items: [{ id: input.id, ...control.mockMatchReview }],
+      }), validated, { model: 'mock-offline', candidates,
+        inputs: [{ productId: 1n, payload, candidateStandardProductIds: input.candidateStandardProductIds }] }).items[0]!;
+    } catch (error) {
+      if (!(error instanceof StandardizationValidationError) || error.reasonCode !== 'identity_conflict') throw error;
+      validationReasonCode = error.reasonCode;
+    }
     const choice = decision.identity;
     const chosen = choice ? candidates.find(candidate => candidate.id === choice.standardProductId) : undefined;
     const size = estimateInputSize(payload);
     const planned = planAdaptiveBatches([{ productId: 1n, payload, ...size }], {
       maxItems: 1, maxInputBytes: control.inputBudgetBytes ?? Number.MAX_SAFE_INTEGER, maxInputTokens: Number.MAX_SAFE_INTEGER,
     }).length > 0;
-    const finalDisposition: FlowDisposition = !planned || decision.status !== 'classified' ? 'review' : 'release';
+    const finalDisposition: FlowDisposition = !planned || validationReasonCode || decision.status !== 'classified' ? 'review' : 'release';
     const finalIdentity = finalDisposition === 'release' && chosen ? normalizeIdentity(chosen) : null;
     const finalTags = finalDisposition === 'release' ? tagValues(reviewed.tags) : {};
-    const finalReasonCode = !planned ? 'input_too_large' : decision.reasonCode;
+    const finalReasonCode = !planned ? 'input_too_large' : validationReasonCode ?? decision.reasonCode;
     const observation: StandardizationStageObservation = {
       id: control.id, proposalSource: 'synthetic-control', expectedIdentity: control.expectedIdentity,
       expectedDisposition: control.expectedDisposition, expectedTags: control.expectedTags ?? {},
       proposedIdentity: control.proposalIdentity ? normalizeIdentity(control.proposalIdentity) : null,
       proposalDisposition: control.proposalIdentity ? 'release' : 'review',
-      proposedTags: tagValues(proposalTags), identityRejected: !decision.review!.approved,
+      proposedTags: tagValues(proposalTags), identityRejected: !!validationReasonCode || !decision.review?.approved,
       candidateTargetId, recalledCandidateIds: candidates.map(candidate => candidate.id),
       finalIdentity, finalDisposition, finalTags,
     };
@@ -101,7 +107,8 @@ export function evaluateStandardizationFlow(controls: readonly StandardizationFl
       && (candidateTargetId === undefined || observation.recalledCandidateIds!.includes(candidateTargetId))
       && (!control.inputBudgetBytes || (!planned && frozenEvidenceLength === control.body.length));
     return { ...observation, mockTagReview: { accepted: [...votes], complete: reviewed.complete },
-      mockMatchReview: { ...decision.review! }, soldObject: control.soldObject, finalEvidence: decision.evidence,
+      mockMatchReview: decision.review ? { ...decision.review } : null, validationReasonCode,
+      soldObject: control.soldObject, finalEvidence: decision.evidence,
       protocolReasonCode: parsed.items[0]!.reasonCode, finalReasonCode, planned, frozenEvidenceLength,
       matchesExpected: Boolean(matchesExpected) };
   });
@@ -118,7 +125,7 @@ export function evaluateStandardizationFlow(controls: readonly StandardizationFl
   const released = rows.filter(row => row.finalDisposition === 'release');
   const tagValuesArray = (value: string | readonly string[] | undefined): readonly string[] => value === undefined ? [] : typeof value === 'string' ? [value] : value;
   return {
-    version: 'standardization-flow-controls-20261123-v5', mode: 'synthetic-pure-function-controls',
+    version: 'standardization-flow-controls-20261201-v6', mode: 'synthetic-pure-function-controls',
     purpose: 'Hand-reviewed candidate matches with synthetic proposals, explicit null reasons, structured match feedback and tag-review votes; not production or model accuracy.',
     providerRequests: 0, actualUsage: null, metrics: evaluateStandardizationStages(rows),
     metricDefinitions: {

@@ -13,6 +13,8 @@ import { buildExtractionPayload } from '../ai/adaptive-batching.js';
 import { buildCanonicalStandardKey } from '../standardization/canonical-key.js';
 import { IDENTITY_POLICY_VERSION, identityEvidenceConflict, isValidCatalogIdentity } from '../standardization/identity-policy.js';
 import { normalizeSpec, withoutSpecAliases } from './product-spec.js';
+import type { ProductAssignmentCorrectionDto } from './product-assignment-correction.dto.js';
+import { applyAssignmentCorrection, prepareAssignmentCorrection } from './product-assignment-correction.js';
 import {
   productContentFingerprint,
   normalizeProductEvidence,
@@ -377,13 +379,19 @@ export class ProductsRepository {
     });
   }
 
-  async assignStandardProduct(productId: bigint, standardProductId: bigint | null, reason = '管理员审核当前商品归属', confirmEvidenceConflict = false): Promise<void> {
-    await this.database.transaction().execute(async (transaction) => {
-      const product = await transaction.selectFrom('products').select(['id', 'name', 'source_name', 'source_description', 'spec', 'source_category', 'source_data', 'content_version', 'content_fingerprint', 'standardization_revision']).where('id', '=', productId).where('deleted_at', 'is', null).forNoKeyUpdate().executeTakeFirst();
+  async assignStandardProduct(productId: bigint, standardProductId: bigint | null, reason = '管理员审核当前商品归属', confirmEvidenceConflict = false, correction?: ProductAssignmentCorrectionDto) {
+    const preview = correction?.mode === 'preview';
+    return this.database.transaction().setIsolationLevel(preview ? 'repeatable read' : 'read committed').execute(async (transaction) => {
+      if (preview) await sql`set transaction read only`.execute(transaction);
+      const product = await transaction.selectFrom('products').selectAll().where('id', '=', productId).where('deleted_at', 'is', null)
+        .$if(!preview, q => correction ? q.forUpdate() : q.forNoKeyUpdate()).executeTakeFirst();
       if (!product) throw new DomainNotFoundError('PRODUCT_NOT_FOUND', '商品不存在');
+      let target;
       if (standardProductId !== null) {
-        const standard = await transaction.selectFrom('standard_products').select(['id', 'canonical_family', 'canonical_product', 'canonical_tier', 'merged_into_id', 'standard_key', 'verification_state']).where('id', '=', standardProductId).forShare().executeTakeFirst();
+        const standard = await transaction.selectFrom('standard_products').selectAll().where('id', '=', standardProductId)
+          .$if(!preview, q => q.forShare()).executeTakeFirst();
         if (!standard || standard.merged_into_id) throw new DomainNotFoundError('STANDARD_PRODUCT_NOT_FOUND', '标准商品不存在或已合并');
+        target = standard;
         const identity = { family: standard.canonical_family ?? '', product: standard.canonical_product ?? '', tier: standard.canonical_tier ?? '' };
         if (!confirmEvidenceConflict && (standard.verification_state !== 'verified' || !isValidCatalogIdentity(identity) || standard.standard_key !== buildCanonicalStandardKey(identity))) {
           throw new DomainConflictError('STANDARD_PRODUCT_UNVERIFIED', '目标标准商品尚未通过当前身份规则验证');
@@ -393,22 +401,31 @@ export class ProductsRepository {
         const conflict = confirmEvidenceConflict ? null : identityEvidenceConflict(identity, evidence);
         if (conflict) throw new DomainConflictError('STANDARD_PRODUCT_EVIDENCE_CONFLICT', '目标标准商品与当前商品证据冲突', { reason: conflict });
       }
+      const prepared = correction ? await prepareAssignmentCorrection(transaction, product, target, correction, confirmEvidenceConflict) : undefined;
+      if (preview && prepared) return { mode: 'preview' as const, fingerprint: prepared.fingerprint, before: prepared.before, changes: prepared.changes };
       const previousMembership = await transaction.selectFrom('standard_product_members')
         .select('standard_product_id')
         .where('product_id', '=', productId)
         .where('publication_state', '=', 'published')
         .executeTakeFirst();
-      await recordManualDecisions(transaction, [productId], { action: standardProductId === null ? 'unbind' : 'assign', standardProductId, reason, allowEvidenceConflict: confirmEvidenceConflict });
+      await recordManualDecisions(transaction, [productId], { action: standardProductId === null ? 'unbind' : 'assign', standardProductId, reason: correction?.reason ?? reason, allowEvidenceConflict: confirmEvidenceConflict });
       await transaction.deleteFrom('standard_product_members').where('product_id', '=', productId).execute();
       if (standardProductId !== null) {
         await transaction.insertInto('standard_product_members').values({ standard_product_id: standardProductId, product_id: productId, publication_state: 'published', assignment_source: 'human' }).execute();
       }
-      await bumpCatalogVersion(transaction);
+      const result = prepared ? await applyAssignmentCorrection(transaction, product, standardProductId!, prepared) : undefined;
+      const cacheVersion = await bumpCatalogVersion(transaction);
+      // A reviewed correction must invalidate cached history even inside the crawler throttle window.
+      if (prepared && cacheVersion === null) {
+        await transaction.updateTable('catalog_cache_versions').set({ version: sql`version + 1`, updated_at: new Date() })
+          .where('id', '=', 1).returning('version').executeTakeFirstOrThrow();
+      }
       await recordCandidateCatalogChanges(
         transaction,
         [previousMembership?.standard_product_id, standardProductId].filter((id): id is bigint => id !== null && id !== undefined),
         IDENTITY_POLICY_VERSION,
       );
+      return result;
     });
   }
 

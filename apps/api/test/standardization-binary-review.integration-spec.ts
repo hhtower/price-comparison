@@ -189,6 +189,34 @@ test('approved matches to one existing standard preserve each product original e
   await db.updateTable('ai_jobs').set({ status: 'cancelled' }).where('parent_identity_job_id', '=', f.job.id).execute();
 });
 
+test('publication blocks a cross-brand approved checkpoint independently of response validation', async () => {
+  const f = await fixture(['ChatGPT Plus']);
+  const reference = f.batch.reference_snapshot as unknown as { inputs: Array<{ candidateStandardProductIds: string[] }> };
+  reference.inputs[0]!.candidateStandardProductIds.push(String(f.standards[1]!.id));
+  await db.updateTable('ai_job_batches').set({ reference_snapshot: jsonb(reference as unknown as JsonValue) })
+    .where('id', '=', f.batch.id).execute();
+  const batch = await approve(f);
+  const checkpoint = await db.selectFrom('ai_job_batches').select('validated_decision')
+    .where('id', '=', batch.id).executeTakeFirstOrThrow();
+  const saved = checkpoint.validated_decision as unknown as { items: Array<{
+    identity: { standardProductId: string }; review: { proposal: { standardProductId: string } };
+  }> };
+  saved.items[0]!.identity.standardProductId = String(f.standards[1]!.id);
+  saved.items[0]!.review.proposal.standardProductId = String(f.standards[1]!.id);
+  await db.updateTable('ai_job_batches').set({ validated_decision: jsonb(saved as unknown as JsonValue) })
+    .where('id', '=', batch.id).execute();
+  await claimBatch(batch.id);
+  await f.repo.publishBatch(batch.id, claim);
+  const result = await db.selectFrom('ai_standardization_results').selectAll()
+    .where('job_id', '=', f.job.id).executeTakeFirstOrThrow();
+  assert.equal(result.status, 'unclassified');
+  assert.equal(result.reason_code, 'identity_conflict');
+  assert.equal(result.standard_product_id, null);
+  assert.equal(await db.selectFrom('standard_product_members').selectAll()
+    .where('product_id', '=', f.products[0]!.id).executeTakeFirst(), undefined);
+  assert.equal((await db.selectFrom('ai_jobs').select('id').where('parent_identity_job_id', '=', f.job.id).execute()).length, 0);
+});
+
 test('reviewed publication uses the reviewed identity despite local source heuristics and same-name majority', async () => {
   const f = await fixture(['ChatGPT Plus']);
   const input = f.products[0]!;

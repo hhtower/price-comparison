@@ -154,7 +154,9 @@ test('manual assignment retains reviewed evidence and unbinding protects that ev
   assert.equal(history.rows[0]?.evidence_snapshot.name, source.name);
   assert.equal(history.rows[0]?.content_version, source.content_version);
   await products.assignStandardProduct(source.id, null);
-  const retry = await prepare([source]); await save(retry, decision([source])); await publish(retry);
+  const retry = await new AiRepository(db).createJob({ model: 'mock', productIds: [source.id] });
+  assert.equal(retry.batches.length, 0);
+  assert.equal(retry.unclassified, 1n);
   assert.equal((await db.selectFrom('standard_product_members').where('product_id', '=', source.id).execute()).length, 0);
 });
 
@@ -163,7 +165,9 @@ test('human quarantine is preserved on same evidence and changed evidence can be
   const seed = await prepare([source]); await save(seed, decision([source])); await publish(seed);
   await db.updateTable('standard_product_members').set({ assignment_source: 'human', publication_state: 'quarantined' }).where('product_id', '=', source.id).execute();
   await historicalReview(source.id, 'quarantine', '当前原始证据已人工核对');
-  const retry = await prepare([source]); await save(retry, decision([source])); await publish(retry);
+  const retry = await new AiRepository(db).createJob({ model: 'mock', productIds: [source.id] });
+  assert.equal(retry.batches.length, 0);
+  assert.equal(retry.unclassified, 1n);
   assert.equal((await db.selectFrom('standard_product_members').select('publication_state').where('product_id', '=', source.id).executeTakeFirstOrThrow()).publication_state, 'quarantined');
   const next = { ...source, name: 'ChatGPT Pro 5x changed listing' };
   await db.updateTable('products').set({ name: next.name, content_version: source.content_version + 1n, content_fingerprint: productContentFingerprint(next), standardization_revision: sql`standardization_revision + 1` }).where('id', '=', source.id).execute();
@@ -211,14 +215,14 @@ test('deduplicated evidence still preserves each member manual decision without 
   await historicalReview(reviewed.id, 'quarantine', '仅第一件当前证据隔离');
   const task = await prepare([reviewed, untouched]);
   const inputs = await db.selectFrom('ai_job_inputs').select(['input_id', 'fingerprint', 'manual_decision_id']).where('job_id', '=', task.job.id).orderBy('input_id').execute();
-  assert.equal(inputs.length, 1);
+  assert.equal(inputs.length, 2, 'the protected member is terminal and must be split from the AI input');
   assert.ok(inputs.every(row => row.fingerprint === reviewed.content_fingerprint));
   assert.notEqual(inputs[0]!.manual_decision_id, null);
   const request = await task.repository.getBatchRequest(task.batch);
   assert.ok(request.inputs.every(input => !Object.hasOwn(input, 'previousDecision')));
   await historicalReview(reviewed.id, 'exclude', '较晚复核不改变已冻结原始证据');
   assert.deepEqual((await task.repository.getBatchRequest(task.batch)).inputs, request.inputs);
-  await save(task, decision([reviewed])); await publish(task);
+  await save(task, decision([untouched])); await publish(task);
   assert.deepEqual(await db.selectFrom('standard_product_members').select('product_id').where('product_id', 'in', [reviewed.id, untouched.id]).execute(), [{ product_id: untouched.id }]);
 });
 

@@ -44,7 +44,7 @@ test('aborted workers do not claim or create incremental jobs', async () => {
   await worker.start(controller.signal);
 });
 
-test('idle workers run the same-name consensus repair at most once per interval', async () => {
+test('idle workers never publish consensus outside standardization tasks', async () => {
   const controller = new AbortController();
   let claims = 0, repairs = 0;
   const worker = new StandardizationWorker({
@@ -53,5 +53,5 @@ test('idle workers run the same-name consensus repair at most once per interval'
     reconcileNameConsensus: async () => { repairs++; return 0; },
   } as never);
   await worker.start(controller.signal);
-  assert.equal(repairs, 1);
+  assert.equal(repairs, 0);
 });

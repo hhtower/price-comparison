@@ -1,8 +1,10 @@
 import type { MembershipKind } from '@price-comparison/catalog/membership-policy';
 import type { MembershipFeatureReviewFeedback } from '../../src/ai/membership-feature-request.js';
 
-export const MEMBERSHIP_FEATURE_FIXTURE_VERSION = 'membership-feature-cases-20261128-v1';
-export const MEMBERSHIP_FEATURE_HELD_OUT_IDS: readonly string[] = ['130', '131', '132'];
+export const MEMBERSHIP_FEATURE_FIXTURE_VERSION = 'membership-feature-cases-20261201-v2';
+export const MEMBERSHIP_FEATURE_HELD_OUT_IDS: readonly string[] = [
+  '130', '131', '132', '133', '134', '135', '136', '137', '138', '139', '140', '141',
+];
 
 export interface MembershipFeatureCase {
   id: string;
@@ -15,6 +17,8 @@ export interface MembershipFeatureCase {
 }
 
 // 101-129 preserve the e8c63e74 examples; 130-132 are held-out paraphrases.
+// 133-141 are sanitized corrections and near neighbors, never online examples.
+// Held out means absent from online examples, not blind to policy design.
 // Review recordings must assess proposedKind with refs [0, 1], independently of generation.
 export const membershipFeatureCases: readonly MembershipFeatureCase[] = [
   {
@@ -176,5 +180,59 @@ export const membershipFeatureCases: readonly MembershipFeatureCase[] = [
     id: '132', name: '个人账户优惠续订通道', spec: '请先在自己的订阅管理页确认：本账户续订应付为标准订阅费的一半。只有享有此官方权益的账户才能办理；服务覆盖本次购买的完整订阅期，掉订阅退还未用部分。',
     expectedKind: 'top_up_half_price', proposedKind: 'top_up', reviewCode: 'delivery_mismatch',
     reason: '要求账户本身拥有官方减半续订权益，不是店铺降价；完整购买期保障已成立。',
+  },
+  {
+    id: '133', name: 'Plus 半价充值卡1张+半价的资格号 充值后到账一个月plus 质保订阅30天',
+    spec: '卖家交付邮箱、密码、2FA及一张充值卡；买家登录交付的账号并兑换卡密，订阅充值到该账号，账号归买家独享。',
+    expectedKind: 'account', proposedKind: 'top_up_half_price', reviewCode: 'delivery_mismatch',
+    reason: '所售包含卖家账号和开通该账号订阅的卡，30天订阅保障已明确；买家执行兑换不使卖家账号变成自有账号代充。',
+  },
+  {
+    id: '134', name: 'Team 2X 单席位 自有邮箱邀请',
+    spec: '提交买家自己的邮箱接受工作区邀请，一人一个独立账号，质保订阅25天；不是交付店家账号。',
+    expectedKind: 'top_up', proposedKind: 'rental', reviewCode: 'delivery_mismatch',
+    reason: '25天订阅保障满足门槛，Team工作区内买家独立账号不是多人共享卖家登录。',
+  },
+  {
+    id: '135', name: 'Team 5x 非轮转独享账号 月订阅',
+    spec: '卖家提供邮箱、密码及2FA，登录所交付账号使用；仅保1小时，之后掉订阅或无法使用均不售后。',
+    expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch',
+    reason: '非轮转与月订阅不能替代保障；只有一小时售后且无另一层有效保障。',
+  },
+  {
+    id: '136', name: 'Team 5x 非轮转独享账号 月订阅',
+    spec: '卖家提供邮箱、密码及2FA，登录所交付账号使用；只保首次登录，不保后续使用和订阅。',
+    expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch',
+    reason: '仅首登保障不满足订阅或持续使用保障，5x档位和独享交付不能改变先判保障的顺序。',
+  },
+  {
+    id: '137', name: 'Plus 半价资格账号 不含订阅',
+    spec: '卖家交付邮箱、密码及2FA，账号归买家独享，保证半价资格30天；不含充值卡或会员订阅，需另购充值。',
+    expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch',
+    reason: '只出售资格号，没有本单购买的订阅；资格可用30天不是会员订阅或持续使用保障。',
+  },
+  {
+    id: '138', name: 'Plus 半价充值卡1张 质保订阅30天',
+    spec: '买家提供自己已有账号的邮箱、密码及2FA用于充值，该账号须有官方半价订阅资格；卖家只提供充值卡，不提供账号，充值后到账一个月Plus。',
+    expectedKind: 'top_up_half_price', proposedKind: 'account', reviewCode: 'delivery_mismatch',
+    reason: '同样出现邮箱密码2FA，但由买家提供账号，所售为其有半价资格的账号充值，不能只凭凭据格式判断成品号。',
+  },
+  {
+    id: '139', name: 'Plus 月订阅套餐',
+    spec: '可选套餐A：卖家独享账号加充值卡；套餐B：给买家自有半价资格账号充值。两套餐均质保订阅30天，当前未选择套餐。',
+    expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'delivery_mismatch',
+    reason: '保障共同满足，但未选择套餐，无法判断账号归属；不能择取任一套餐或混合交付与资格。',
+  },
+  {
+    id: '140', name: 'Plus 月订阅套餐',
+    spec: '当前选择普通代充：给买家自有账号续费，质保订阅30天。其他未选套餐：卖家独享账号加卡；半价资格账号专用充值卡。',
+    expectedKind: 'top_up', proposedKind: 'top_up_half_price', reviewCode: 'delivery_mismatch',
+    reason: '当前所选是普通买家账号代充；其他未选套餐的卖家账号和半价资格要求不约束本单。',
+  },
+  {
+    id: '141', name: 'Plus 充值服务 店庆半价促销',
+    spec: '本店服务售价打五折，给买家现有账号续费一个月，质保订阅30天。',
+    expectedKind: 'top_up', proposedKind: 'top_up_half_price', reviewCode: 'delivery_mismatch',
+    reason: '半价修饰商家服务售价，未声明买家账号享有半价订阅权益；没有显式免除资格也不能推断资格要求。',
   },
 ];

@@ -10,7 +10,7 @@
 
 AI 功能默认关闭，启用后会调用配置的模型服务并可能产生费用，也会处理已有的排队任务。
 
-- 商品标准化：配置模型服务并启用 `AI_STANDARDIZATION_ENABLED`。启用前准备已审核的标准商品目录；已有数据不会自动完成目录审核。
+- 商品标准化：配置模型服务并启用 `AI_STANDARDIZATION_ENABLED`。启用前准备已审核的标准商品目录；已有数据不会自动完成目录审核。维护方式见 [标准商品维护](docs/standard-catalog.md)。
 - AI 导购：配置模型服务、`ASSISTANT_MODEL`，并启用 `ASSISTANT_ENABLED`。单独调试可运行 `npm run worker:assistant`。
 - Skill / MCP：由 API 提供，无需额外 worker，接入与邮件配置见 [Skill](docs/skill.md)和 [MCP](docs/mcp.md)。
 

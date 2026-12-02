@@ -1,7 +1,8 @@
 import { canonicalizeMatchText } from './fingerprint.js';
-import { saleEvidenceView } from './sale-evidence.js';
+import { EXPLICIT_SALE, saleEvidenceView } from './sale-evidence.js';
+import { visibleEvidenceText } from './evidence-text.js';
 
-export const IDENTITY_POLICY_VERSION = 'catalog-identity-20261108-v34';
+export const IDENTITY_POLICY_VERSION = 'catalog-identity-20261202-v35';
 
 export interface Identity { family: string; product: string; tier: string }
 
@@ -68,6 +69,43 @@ const CHATGPT_PRO_MULTIPLIERS: Record<string, ChatgptProDollarTier> = {
   '5': 'pro_5x', '10': 'pro_5x', '20': 'pro_20x', '25': 'pro_500', '50': 'pro_500',
 };
 const CHATGPT_PRO_AMOUNTS: Record<string, ChatgptProDollarTier> = { '100': 'pro_5x', '200': 'pro_20x', '500': 'pro_500' };
+/** Read whole numbers before interpreting their role; never recover a plan from a numeric suffix. */
+function readProPlanAmounts(value: string) {
+  const text = value.normalize('NFKC').toLowerCase();
+  const named: Array<{ raw: string; range: boolean }> = [], loose: string[] = [];
+  let previous: { end: number; named: boolean } | undefined;
+  for (const token of text.matchAll(/[+-]?(?:\d+(?:\s*[.,]\s*\d+)*|[.,]\d+)(?:\s+\d{3}(?![\d.x×倍]))*/gu)) {
+    const start = token.index, end = start + token[0].length;
+    const before = text.slice(0, start), after = text.slice(end);
+    // Monthly-card wording names an offer, while a numeric month/day/hour is a duration.
+    if (/^\s*(?:[x×倍]|个?月(?!卡)|天|年(?!卡)|日|周|小时|分钟|次|个|张|件|days?|months?|years?|hours?|minutes?)/iu.test(after)) {
+      previous = undefined;
+      continue;
+    }
+    const suffix = /^\s*(?:usd|dollars?|美元|美金|美刀|刀|人民币|元|块|cny|rmb|\$)/iu.exec(after)?.[0] ?? '';
+    if (/人民币|元|块|cny|rmb/iu.test(suffix) && !/美元/u.test(suffix)) {
+      previous = undefined;
+      continue;
+    }
+    const prefixCurrency = /(?:\$|usd|dollars?)\s*$/iu.test(before);
+    const direct = /\bpro\s*[(\[]?\s*(?:(?:\$|usd|dollars?)\s*)?$/iu.test(before)
+      || /^\s*pro(?![a-z])/iu.test(after.slice(suffix.length));
+    const connector = previous?.named ? text.slice(previous.end, start) : '';
+    const continuation = !!previous?.named && (/^\s*[/|、\-–—~至到]\s*(?:pro\s*)?(?:(?:\$|usd|dollars?)\s*)?$/iu.test(connector)
+      || token[0].startsWith('-') && !connector.trim());
+    const isNamed = direct || continuation;
+    if (isNamed) named.push({ raw: token[0], range: continuation && (/[-–—~至到]/u.test(connector) || token[0].startsWith('-')) });
+    else if ((suffix || prefixCurrency)
+      && !/(?:售价|价格|实付|付款|余额|额度|用量|预算|price|cost|balance|budget|usage)\s*[:：]?\s*(?:(?:usd|dollars?)\s*)?\$?\s*$/iu.test(before))
+      loose.push(token[0]);
+    previous = { end: end + suffix.length, named: isNamed };
+  }
+  const selected = named.length ? named.map(item => item.raw)
+    : quotaMultipliers(text).size || !/\bpro\b/iu.test(text) ? [] : loose;
+  const invalid = named.some(item => item.range) || selected.some(raw => !Object.hasOwn(CHATGPT_PRO_AMOUNTS, raw));
+  const tiers = new Set(selected.flatMap(raw => CHATGPT_PRO_AMOUNTS[raw] ? [CHATGPT_PRO_AMOUNTS[raw]!] : []));
+  return { tiers: invalid ? new Set<ChatgptProDollarTier>() : tiers, invalid };
+}
 
 // Max 20x subscribers migrate to Ultra: https://support.claude.com/en/articles/17728952
 function claudePlanText(value: string): string {
@@ -79,22 +117,11 @@ function claudePlanText(value: string): string {
 }
 
 function quotaMultipliers(value: string): Set<string> {
-  return new Set([...value.matchAll(/(?<![\d.])(\d+(?:\.\d+)?|\.\d+)\s*(?:x|×|倍)(?![a-z\d])/giu)].map(match => match[1]!));
+  return new Set([...value.matchAll(/(?<![\d.])(\d+(?:\.\d+)?|\.\d+)\s*(?:x|×|倍)(?![a-z\d]|\s*(?:速|极速|响应速度))/giu)].map(match => match[1]!));
 }
 
 function chatgptProDollarTiers(value: string): Set<ChatgptProDollarTier> {
-  const tiers = new Set<ChatgptProDollarTier>();
-  for (const match of value.matchAll(/\bpro\s*\$?\s*(?:100|200|500)(?![\d.x])(?:\s*(?:usd|dollars?|美元|美金|美刀|刀))?(?:\s*[/|、]\s*(?:pro\s*)?\$?\s*(?:100|200|500)(?![\d.x])(?:\s*(?:usd|dollars?|美元|美金|美刀|刀))?)*/giu)) {
-    for (const amount of match[0].matchAll(/100|200|500/gu)) tiers.add(CHATGPT_PRO_AMOUNTS[amount[0]]!);
-  }
-  for (const match of value.matchAll(/(?<![\d.])(100|200|500)\s*(?:(?:usd|dollars?|美元|美金|美刀|刀)\s*)?pro\b/giu)) tiers.add(CHATGPT_PRO_AMOUNTS[match[1]!]!);
-  // An unlabelled currency amount cannot override a named plan or multiplier.
-  if (tiers.size || quotaMultipliers(value).size || !/(?<![a-z])pro(?![a-z])/iu.test(value)) return tiers;
-  const planText = value.replace(/(?:售价|价格|实付|付款|余额|额度|用量|预算|price|cost|balance|budget|usage)\s*[:：]?\s*(?:(?:usd|dollars?)\s*)?\$?\s*\d+(?:\.\d+)?\s*(?:usd|dollars?|美元|美金|美刀|刀)?/giu, ' ');
-  for (const match of planText.matchAll(/(?:\$\s*(100|200|500)(?![\d.])|(?<![\d.])(100|200|500)\s*(?:usd|dollars?|美元|美金|美刀|刀)|\b(?:usd|dollars?)\s*\$?\s*(100|200|500)(?![\d.]))/giu)) {
-    tiers.add(CHATGPT_PRO_AMOUNTS[match[1] ?? match[2] ?? match[3]!]!);
-  }
-  return tiers;
+  return readProPlanAmounts(value).tiers;
 }
 
 export function normalizeIdentity(input: { family?: unknown; product?: unknown; tier?: unknown }): Identity {
@@ -249,7 +276,7 @@ function evidenceText(evidence: Record<string, unknown>): string {
     .replace(/(?:支持|可用(?:的)?模型|可使用|可调用|available models?\s*:|supports?\s+)[^,，。;；\n]*/giu, ' '))
     .replace(/(?<![a-z])(codex|chatgpt|claude|gemini)(?=plus|pro|team|free|max|ultra|premium)/gu, '$1 ')
     .replace(/(?<![a-z])g(?=codex)/gu, '')
-    .replace(/(?<![\d.])(5|10|20)x(?=team|business)/gu, '$1x ')
+    .replace(/(?<![\d.])(\d+(?:\.\d+)?)x(?=team|business)/gu, '$1x ')
     .replace(/(?<=\d)\s*×/gu, 'x')
     .replace(/(?<![a-z\d])x(5|10|20)(?![\d.])/gu, '$1x')).join(' ');
 }
@@ -260,24 +287,24 @@ const BRAND_MARKERS: Record<string, RegExp> = {
   gemini: /(?<![a-z])(?:google|gemini)(?![a-z])/u,
 };
 const ACCOUNT_PRODUCT = /(?<![a-z])(?:chat\s*gpt|codex|claude|gemini|google\s*ai)(?![a-z])|克劳德/u;
-const ACCOUNT = /账号|帐号|账户|帐户|成品|会员|订阅|合租|独享|代充|充值|卡充|直充|普号|未订阅|月卡|季卡|年卡|账密|席位|母号|(?:长效|过夜|新发)车|已接[码马]|未接[码马]|(?<![a-z])(?:accounts?|subscriptions?|memberships?|seats?)(?![a-z])/u;
+const ACCOUNT = /账号|帐号|账户|帐户|成品|会员|订阅|续费|续订|合租|独享|代充|充值|卡充|直充|普号|未订阅|月卡|季卡|年卡|账密|席位|母号|车位|首车|(?:长效|过夜|新发)车|已接[码马]|未接[码马]|(?<![a-z])(?:accounts?|subscriptions?|memberships?|seats?)(?![a-z])/u;
 const DISCOUNT_CODE = /优惠码|优惠券|减席位|discount\s+code|promo\s+code|coupon/iu;
 const TIME_EXTENSION_CARD = /(?<!(?:不含|不包含|不提供|另购|另售)\s*)(?:续时|延时)\s*(?:\d+(?:\.\d+)?\s*(?:小时|h(?:rs?)?)\s*)?卡(?!\s*(?:另购|另售|单独购买))/iu;
 const OTHER_PRODUCT = /(?<![a-z])(?:steam|teamviewer|cursor|perplexity|midjourney|deepseek|copilot|grok|netflix|spotify|adobe|notion|canva|youtube|windsurf)(?![a-z])/u;
 const TITLE_PLAN = /(?<![a-z])(?:free|go|plus|pro|max|ultra|team|business|premium)(?![a-z])|普号|普通(?:账号|账户|帐号|帐户)|未订阅/u;
 const TEAM_PREMIUM_PLAN = /(?<![a-z])(?:premium(?![a-z])|(?:team|business)\s*(?:5|10)\s*[x×倍]|(?:5|10)\s*[x×倍]\s*(?:team|business))(?![a-z\d])/u;
+const ADVANCED_SEAT = /(?<!(?:非|不是|并非|不含|不提供|不交付|没有)(?:一个|任何)?\s*)高级席位/u;
 const TEAM_STANDARD_PLAN = /(?:标准|普通)\s*(?:(?:team|business)\s*)?席位|(?<![a-z])standard(?![a-z])/u;
 const TEAM_DELIVERY_ASSERTION = /实际(?:只|仅)?(?:交付|提供)|^(?:交付|提供)|(?:只|仅)交付|(?<![a-z])delivered(?:\s+plan)?\s*:/u;
 // An unconditional non-activation claim describes the delivered account; a
 // recharge prerequisite ("需要账号状态为free才可充值") describes the buyer's account.
 const NOT_ACTIVATED = /(?:未|尚未|没有|无)(?:开通)?(?:订阅|会员)|^\s*(?:普号|普通(?:账号|账户|帐号|帐户))\s*$/u;
 const PREREQUISITE = /需要|须|必须|才|要求|如果|如若|仅限|只限|状态为|变回|退出|切换|提交|已有|原有|可下单|不可下单|适用账号/u;
-const EXPLICIT_SALE = /实际(?:仅|只)?(?:交付|出售|提供|售)|(?:只|仅)(?:售|交付|提供)(?!后)|(?:本|此)(?:商品|产品)(?:为|是)|(?:商品|产品)内容\s*[:：]|(?:成品|商品|产品)(?:拆成|拆分为|分为)|^\s*(?:交付|出售|提供|发货)/u;
 const NON_ACCOUNT = /(?<![a-z\d])(?:api|tokens?|credits?|tutorials?|courses?)(?![a-z\d])|教程|课程|教学|代写|额度包|点数|接口/u;
 
 const SERVICE_FAMILIES: Record<string, string> = { codex: 'openai', claude: 'anthropic', google: 'google' };
 const SERVICE_MARKERS: Record<string, RegExp> = {
-  codex: /(?<![a-z])(?:codex|open\s*ai|chat\s*gpt)(?![a-z])/u,
+  codex: /(?<![a-z])(?:codex|open\s*ai|chat\s*gpt|gpt)(?![a-z])/u,
   claude: /(?<![a-z])(?:anthropic|claude(?:[\s_-]*code)?)(?![a-z])/u,
   google: /(?<![a-z])(?:google(?:\s*ai)?|gemini)(?![a-z])|谷歌/u,
   cursor: /(?<![a-z])cursor(?![a-z])/u,
@@ -293,6 +320,12 @@ const SERVICE_MARKERS: Record<string, RegExp> = {
   wechat: /(?<![a-z])wechat(?![a-z])|微信/u,
   twitter: /(?<![a-z])(?:twitter|x)(?![a-z])/u,
   luma: /(?<![a-z])luma(?![a-z])/u,
+  qianwen: /(?<![a-z])qwen(?![a-z])|千问/u,
+  ebay: /(?<![a-z])ebay(?![a-z])/u,
+  tiktok: /(?<![a-z])tiktok(?![a-z])/u,
+  douyin: /抖音|(?<![a-z])douyin(?![a-z])/u,
+  kuaishou: /快手|(?<![a-z])kwai(?![a-z])/u,
+  instagram: /(?<![a-z])(?:instagram|threads)(?![a-z])/u,
 };
 const DELIVERY_STATUS = /(?:无需|不需要|不用|免|已经|尚未|未曾|已|未)(?:接[码马]|(?:手机|手机号|短信)验证)/gu;
 
@@ -346,6 +379,23 @@ function assessSmsService(evidence: Record<string, unknown>): ProductEvidenceAss
 
 function ambiguous(conflict: string, rules: string[]): ProductEvidenceAssessment {
   return { kind: 'ambiguous', rules, conflict };
+}
+
+function hasMicrosoftSubscriptionMarker(name: string): boolean {
+  const title = name.normalize('NFKC').toLowerCase();
+  return /(?:outlook|microsoft|微软)/u.test(title) && /(?<!\d)365(?!\d|\s*(?:天|日))/u.test(title);
+}
+
+/** Quantified Codex credits are a separate catalog product, not a subscription plan or relay API. */
+function codexCreditDeclaration(name: string): Identity | null {
+  const title = name.normalize('NFKC').toLowerCase();
+  if (!/(?<![a-z])codex\s*[1-9]\d*\s*(?:点数?|额度|积分)/u.test(title)) return null;
+  const remainder = title
+    .replace(/(?<![a-z])codex\s*[1-9]\d*\s*(?:点数?额度|点数?|额度|积分)/gu, ' ')
+    .replace(/官方(?:正规)?充值|官方正规额度|正规代付|充值到自己号上|充个人账号|充值|非api|卡充cdk|质保订阅|开发者专属/gu, ' ')
+    .replace(/(?:\d+|一)(?:个)?月/gu, ' ')
+    .replace(/[\s【】[\]（）()|/，,。;；·-]/gu, '');
+  return remainder ? null : { family: 'openai', product: 'codex', tier: 'credits' };
 }
 
 function assessUnifiedGrok(evidence: Record<string, unknown>): ProductEvidenceAssessment | undefined {
@@ -414,6 +464,9 @@ export function assessProductEvidence(evidence: Record<string, unknown>, format:
   if (TEAM_PREMIUM_PLAN.test(rawTitle)
     && evidenceStrings(evidence).some(value => /(?:本商品|本产品|实际交付|实际提供)[^。;；\n]*(?:不是|并非|并不是)\s*(?:(?:chatgpt|codex)\s*)?(?:(?:5|10)\s*[x×倍]\s*(?:team|business)|(?:team|business)\s*(?:5|10)\s*[x×倍]|(?:(?:team|business)\s*)?premium(?![a-z]))/iu.test(value)))
     return ambiguous('The Team Premium title conflicts with an explicit delivered-tier denial', ['conflicting_sale_objects']);
+  const name = typeof evidence.name === 'string' ? (format === 'raw' ? visibleEvidenceText(evidence.name) : evidence.name) : '';
+  const credits = codexCreditDeclaration(name);
+  if (credits) return { kind: 'other', identity: credits, rules: ['explicit_codex_credits'] };
   evidence = saleEvidenceView(evidence, format);
   if (TIME_EXTENSION_CARD.test(evidenceText({ name: evidence.name, spec: evidence.spec })))
     return { kind: 'other', rules: ['non_account_product', 'time_extension_card'] };
@@ -536,18 +589,20 @@ export function assessProductEvidence(evidence: Record<string, unknown>, format:
   if (plans.size > 1) return ambiguous('Multiple account plans are offered without a selected plan', [...rules, 'conflicting_plans']);
   let tier = [...plans][0]!;
   const chatgptTeam = product === 'chatgpt' && tier === 'team';
+  const premiumSeat = (value: string) => TEAM_PREMIUM_PLAN.test(value) || (product === 'claude' && ADVANCED_SEAT.test(value));
   const selectedTeamText = evidenceText({ spec: evidence.spec });
-  const selectedTeamPremium = TEAM_PREMIUM_PLAN.test(selectedTeamText);
-  if (tier === 'team' && TEAM_STANDARD_PLAN.test(selectedTeamText) && !/高级席位/u.test(selectedTeamText) && !selectedTeamPremium
-    && bodyClauses.some(clause => TEAM_DELIVERY_ASSERTION.test(clause) && TEAM_PREMIUM_PLAN.test(clause)))
+  const selectedTeamPremium = premiumSeat(selectedTeamText);
+  if (tier === 'team' && TEAM_STANDARD_PLAN.test(selectedTeamText) && !ADVANCED_SEAT.test(selectedTeamText) && !selectedTeamPremium
+    && bodyClauses.some(clause => TEAM_DELIVERY_ASSERTION.test(clause) && premiumSeat(clause)))
     return ambiguous('The selected standard seats conflict with explicitly delivered Team Premium', [...rules, 'conflicting_plans']);
-  if (tier === 'team' && TEAM_PREMIUM_PLAN.test(title)
+  if (tier === 'team' && premiumSeat(title)
     && bodyClauses.some(clause => TEAM_DELIVERY_ASSERTION.test(clause) && TEAM_STANDARD_PLAN.test(clause)))
     return ambiguous('The Team Premium title conflicts with explicitly delivered standard seats', [...rules, 'conflicting_plans']);
-  if (chatgptTeam && TEAM_STANDARD_PLAN.test(planText) && TEAM_PREMIUM_PLAN.test(planText) && !selectedTeamPremium)
+  if (tier === 'team' && TEAM_STANDARD_PLAN.test(planText) && premiumSeat(planText) && !selectedTeamPremium)
     return ambiguous('Standard and Premium seats are offered without a selected plan', [...rules, 'conflicting_plans']);
-  const teamPremium = tier === 'team' && /(?<![a-z])premium(?![a-z])/u.test(planText);
-  if (chatgptTeam && /高级席位/u.test(planText) && !teamPremium && !TEAM_PREMIUM_PLAN.test(planText))
+  const teamPremium = tier === 'team' && (/(?<![a-z])premium(?![a-z])/u.test(planText)
+    || (product === 'claude' && ADVANCED_SEAT.test(planText)));
+  if (chatgptTeam && ADVANCED_SEAT.test(planText) && !teamPremium && !TEAM_PREMIUM_PLAN.test(planText))
     return ambiguous('The Team premium label needs explicit tier evidence', [...rules, 'missing_multiplier']);
   let multipliers = quotaMultipliers(planText);
   // An anchored Pro/Max/Ultra title may leave its required multiplier to the description.
@@ -555,36 +610,107 @@ export function assessProductEvidence(evidence: Record<string, unknown>, format:
     const described = quotaMultipliers(product === 'claude' ? claudePlanText(withoutUpgrades(text)) : withoutUpgrades(text));
     if (described.size === 1 || (product === 'chatgpt' && tier === 'pro' && described.size)) multipliers = described;
   }
+  if (chatgptTeam) {
+    // Promotional quota is not a seat tier; recognized plan multipliers remain authoritative.
+    const quotaUsage = /(?<![\d.])(\d+(?:\.\d+)?)\s*[x×倍]\s*(?:双倍|加倍)?(?:用量|额度|配额)|(?:用量|额度|配额)\s*(?:为|提升至|增加至|[:：])?\s*(\d+(?:\.\d+)?)\s*[x×倍]/giu;
+    const promotions = new Set(evidenceStrings(evidence).flatMap(value => value.split(/[\n。;；]/u))
+      .filter(clause => /活动|限时|临时/u.test(clause) && /用量|额度|配额/u.test(clause)
+        && !/(?:不是|并非|没有|不含|不参加|不享受)[^。;；\n]{0,12}(?:活动|限时|临时)/u.test(clause))
+      .flatMap(clause => [...clause.matchAll(quotaUsage)]
+        .map(match => match[1] ?? match[2]!)));
+    const formalQuota = (value: string) => /正式(?:套餐|档位)|用量档|(?:套餐|档位)\s*(?:为|是)/u.test(value)
+      ? value : value.replace(quotaUsage, '');
+    const asserted = new Set([...quotaMultipliers(formalQuota(selectedTeamText)), ...evidenceStrings(evidence)
+      .flatMap(value => value.split(/[\n。;；,，]/u))
+      .filter(clause => /正式(?:套餐|档位)|(?:套餐|档位)\s*(?:为|是)|实际(?:仅|只)?(?:交付|提供|出售|售)|^(?:交付|提供)/u.test(clause))
+      .flatMap(clause => [...quotaMultipliers(formalQuota(clause))])]);
+    multipliers = new Set([...multipliers].filter(value => ['5', '10', '20'].includes(value) || asserted.has(value) || !promotions.has(value)));
+  }
   const chatgptPro = product === 'chatgpt' && tier === 'pro';
   const multiplierTiers = new Set([...multipliers].map(multiplier => CHATGPT_PRO_MULTIPLIERS[multiplier]));
   const chatgptTeamMultiplier = chatgptTeam && multipliers.size > 0 && [...multipliers].every(multiplier => ['5', '10'].includes(multiplier));
+  const claudeTeamMultiplier = product === 'claude' && teamPremium && multipliers.size > 0
+    && [...multipliers].every(multiplier => ['5', '6.25'].includes(multiplier));
   // Sep–Oct 2026 transitional Pro 200 cohort: an explicit $200 amount keeps
   // listings that still carry the cut-window 10x label (with or without 20x) on Pro 200.
   const transitionPro200 = chatgptPro && dollarTier === 'pro_20x' && multipliers.size > 0
     && [...multipliers].every(multiplier => CHATGPT_PRO_MULTIPLIERS[multiplier] === 'pro_20x' || multiplier === '10');
-  if (multipliers.size > 1 && !chatgptTeamMultiplier && (!chatgptPro || (multiplierTiers.size > 1 && !transitionPro200))) return ambiguous('Multiple quota multipliers are offered without a selected plan', [...rules, 'conflicting_multipliers']);
+  if (multipliers.size > 1 && !chatgptTeamMultiplier && !claudeTeamMultiplier && (!chatgptPro || (multiplierTiers.size > 1 && !transitionPro200))) return ambiguous('Multiple quota multipliers are offered without a selected plan', [...rules, 'conflicting_multipliers']);
   const multiplier = [...multipliers][0];
   const chatgptMultiplierTier = chatgptPro ? (transitionPro200 ? 'pro_20x' : CHATGPT_PRO_MULTIPLIERS[multiplier ?? '']) : undefined;
-  if (multiplier && !chatgptMultiplierTier && !chatgptTeamMultiplier && ((product === 'chatgpt' && tier === 'pro') || (multiplier !== '5' && multiplier !== '20')))
+  if (multiplier && !chatgptMultiplierTier && !chatgptTeamMultiplier && !claudeTeamMultiplier && ((product === 'chatgpt' && tier === 'pro') || (multiplier !== '5' && multiplier !== '20')))
     return ambiguous('The quota multiplier is not supported by an official account plan', [...rules, 'unsupported_multiplier']);
   if (chatgptPro && (dollarTiers.size > 1 || (dollarTier && chatgptMultiplierTier && dollarTier !== chatgptMultiplierTier)))
     return ambiguous('The official amount tiers or quota multipliers conflict', [...rules, 'conflicting_multipliers']);
-  if (teamPremium && multiplier && !(chatgptTeam ? chatgptTeamMultiplier : multiplier === '5')) return ambiguous('Team Premium conflicts with the stated quota multiplier', [...rules, 'conflicting_multipliers']);
+  if (teamPremium && multiplier && !(chatgptTeam ? chatgptTeamMultiplier : claudeTeamMultiplier)) return ambiguous('Team Premium conflicts with the stated quota multiplier', [...rules, 'conflicting_multipliers']);
   const requiresMultiplier = (product === 'chatgpt' && tier === 'pro') || (product === 'claude' && tier === 'max') || (product === 'gemini' && tier === 'ultra');
   if (requiresMultiplier && !multiplier && !dollarTier) return ambiguous('The account plan requires an explicit official plan amount or multiplier', [...rules, 'missing_multiplier']);
   if (product === 'chatgpt' && tier === 'pro' && (chatgptMultiplierTier || dollarTier)) tier = chatgptMultiplierTier ?? dollarTier!;
   else if (requiresMultiplier) tier = `${tier}_${multiplier}x`;
   else if (tier === 'team' && (multiplier === '5' || chatgptTeamMultiplier || teamPremium)) tier = 'team_5x';
   else if (multiplier) return ambiguous('The quota multiplier does not match an official account plan', [...rules, 'unsupported_multiplier']);
+  if (tier === 'team_5x' && TEAM_STANDARD_PLAN.test(planText) && !selectedTeamPremium)
+    return ambiguous('Standard and Premium seats are offered without a selected plan', [...rules, 'conflicting_plans']);
   const identity = product === 'gemini' && tier === 'free' ? { family: 'google', product: 'email', tier: 'standard' }
     : { family: FAMILIES[product]!, product, tier };
   if (!isValidCatalogIdentity(identity)) return ambiguous('The stated plan is not an official tier for this account product', [...rules, 'unsupported_plan']);
   return { kind: 'account', identity, rules };
 }
 
+function explicitSubscriptionTitle(evidence: Record<string, unknown>, format: 'raw' | 'text'): ProductEvidenceAssessment | null {
+  const title = { name: evidence.name };
+  const assessment = assessProductEvidence(title, format);
+  return assessment.rules.some(rule => rule === 'explicit_brand' || rule === 'conflicting_brands' || rule === 'explicit_codex_credits') ? assessment : null;
+}
+
+/** A complete title claim cannot be replaced by lower-priority offer fields. */
+export function identityEvidenceByPriority(evidence: Record<string, unknown>, format: 'raw' | 'text' = 'raw'): Record<string, unknown> {
+  return explicitSubscriptionTitle(evidence, format)?.identity
+    ? { name: evidence.name } : evidence;
+}
+
+/** Only an explicit sold identity constrains AI; brandless defaults remain model work. */
+export function explicitIdentityConflict(input: Identity, evidence: Record<string, unknown>, format: 'raw' | 'text' = 'raw'): string | null {
+  const constraint = titleIdentityConstraint(normalizeIdentity(input), evidence, format);
+  if (constraint) return constraint;
+  const title = explicitSubscriptionTitle(evidence, format);
+  if (title?.identity) return identityEvidenceConflict(input, { name: evidence.name }, format);
+  if (title?.rules.includes('explicit_brand')) {
+    const text = evidenceText(saleEvidenceView({ name: evidence.name }, format));
+    const brands = Object.entries(BRAND_MARKERS).filter(([, pattern]) => pattern.test(text)).map(([product]) => product);
+    if (brands.length === 1 && (input.product !== brands[0] || input.family !== FAMILIES[brands[0]!]))
+      return 'The identity conflicts with the explicit account brand or product';
+    const full = assessProductEvidence(evidence, format);
+    if (brands.length === 1 && full.identity && full.identity.product !== brands[0]) return null;
+  }
+  const full = assessProductEvidence(evidence, format);
+  if (title?.rules.some(rule => ['conflicting_brands', 'conflicting_plans', 'conflicting_multipliers'].includes(rule))
+    || full.identity && full.rules.includes('explicit_brand')) return identityEvidenceConflict(input, evidence, format);
+  return null;
+}
+
+function titleIdentityConstraint(identity: Identity, evidence: Record<string, unknown>, format: 'raw' | 'text'): string | null {
+  const rawTitle = typeof evidence.name === 'string' ? (format === 'raw' ? visibleEvidenceText(evidence.name) : evidence.name) : '';
+  const title = rawTitle.normalize('NFKC').toLowerCase();
+  if (identity.family === 'openai' && identity.product === 'chatgpt' && identity.tier.startsWith('pro_')) {
+    if (readProPlanAmounts(title).invalid)
+      return 'The named Pro amount is not a supported single plan amount';
+  }
+  if (identity.family === 'microsoft' && identity.product === 'outlook' && hasMicrosoftSubscriptionMarker(rawTitle))
+    return 'The title does not establish a standalone mailbox independently of Microsoft 365';
+  if (identity.family === 'openai' && identity.product === 'codex') {
+    const quantities = [...title.matchAll(/(?<![a-z])codex\s*([+-]?\d+(?:[.,]\d+)*)\s*(?:点数?|额度|积分)/giu)];
+    if (quantities.some(match => !Number.isFinite(Number(match[1])) || Number(match[1]) <= 0))
+      return 'Zero or invalid Codex credits do not establish a positive credit delivery';
+  }
+  return null;
+}
+
 export function identityEvidenceConflict(input: Identity, evidence: Record<string, unknown>, format: 'raw' | 'text' = 'raw'): string | null {
   if (!isValidCatalogIdentity(input)) return 'The identity does not use a valid catalog product and tier';
   const identity = normalizeIdentity(input);
+  const constraint = titleIdentityConstraint(identity, evidence, format);
+  if (constraint) return constraint;
   if (!FINITE_CATALOG[`${identity.family}/${identity.product}`] && !(identity.product === 'claude' && identity.tier === 'tutorial')) {
     const sale = saleEvidenceView(evidence, format);
     const title = evidenceText({ name: sale.name, spec: sale.spec });

@@ -12,7 +12,7 @@ const platformPatterns = [/(?<![a-z])(?:chat\s*gpt|open\s*ai|codex)(?![a-z])/giu
   /(?<![a-z])(?:google|gemini)(?![a-z])|谷歌/giu];
 const platformsIn = (value: string) => platformPatterns.filter(pattern => [...value.matchAll(pattern)].length);
 const descriptionKeys = new Set(['evidence', 'description', 'descriptions', 'detail', 'details', 'intro']);
-const explicitSale = /实际(?:仅|只)?(?:交付|出售|提供|售)|(?:只|仅)售(?!后)|(?:本|此)(?:商品|产品)(?:为|是)|(?:商品|产品)内容\s*[:：]|(?:成品|商品|产品)(?:拆成|拆分为|分为)|^(?:交付|出售|提供|发货)/u;
+export const EXPLICIT_SALE = /实际(?:仅|只)?(?:交付|出售|提供|售)|(?:只|仅)(?:售|交付|提供)(?!后)|(?:本|此)(?:商品|产品)(?:为|是)|(?:商品|产品)内容\s*[:：]|(?:成品|商品|产品)(?:拆成|拆分为|分为)|^\s*(?:交付|出售|提供|发货)/u;
 const accountClaim = /(?<![a-z])(?:(?:chat\s*gpt|open\s*ai|codex|claude|gemini|grok)[\s_-]*)?(?:free|go|plus|pro|max|ultra|team|business|premium|super|heavy)(?![a-z])[^,，。;；\n]*(?:账号|账户|成品|订阅|会员|席位)/iu;
 const ancillaryClause = /教程|教学|请勿|勿下|禁止|不能充|无法升级|充值要求|账号限制|账号现有|如果|如若|若显示|首次登录|第一次登录|不保证|不担保|售后|质保|使用规范|使用说明|推荐|建议|浏览器|网络|支付渠道|登录方式|登录方法|验证码|进阶操作|(?:^|[^a-z])ip(?:[^a-z]|$)|(?:同样|也)(?:可能|会).*(?:波动|不稳定)|(?:必须|需要).*免费版|账号必须|原\s*(?:plus|pro|team).*订阅|加入\s*team.*(?:退出|切换)|不是.*(?:账号|套餐)|(?:额度|用量).*是.*(?:额度|用量)|额外购买|升级需要|(?:与|和).*(?:并存|共存)|不想升级|如介意.*(?:去买|购买)/iu;
 const prerequisiteOrComparison = /(?:账号|账户)(?:目前没有|需为|现有|必须)|(?:仅限|只限)(?:当前|目前)?没有|只能充值|不能充|无法升级|原\s*(?:plus|pro|team).*订阅|加入\s*team.*(?:退出|切换)|如需|复制|点(?:击|一下)|查看.*(?:是否|显示)|必须先退出|不是给|并不是固定|就去玩|不包.*可开|不要(?:再)?(?:去)?开通|plantype.*(?:改成|改为|提交)|普通.*(?:的|约为).*\d.*倍|(?:额度|用量).*约为|免费账号本身/iu;
@@ -31,7 +31,7 @@ function cleanAssertion(value: string, description = false): string {
     .replace(/([:：,，。;；!！?？])\s*(?=交付|出售|提供|发货)/gu, '$1\n')
     .replace(/https?:\/\/[^\s<>，。；;]+/giu, ' ')
     .replace(/(?:不附带|不包含|无法提供|不能提供|不提供)[^,，。;；\n]*(?:接[码马]|短信验证)[^,，。;；\n]*/gu, ' ')
-    .replace(/(?:不保证|不担保)[^。;；\n]*(?=。|;|；|\n|$)/gu, clause => explicitSale.test(clause) || accountClaim.test(clause) ? clause : ' ')
+    .replace(/(?:不保证|不担保)[^。;；\n]*(?=。|;|；|\n|$)/gu, clause => EXPLICIT_SALE.test(clause) || accountClaim.test(clause) ? clause : ' ')
     .replace(/(?:已开通[^。;；\n]*的账号|账号现有)[^。;；\n]*(?:禁止|请勿)(?:提交|下单|购买)[^。;；\n]*/gu, ' ');
   // Split clauses, not entire paragraphs: a warranty/IP note must not erase
   // the delivered plan in the adjacent clause of the same sentence.
@@ -43,20 +43,20 @@ function cleanAssertion(value: string, description = false): string {
     let exclusionList = false;
     text = text.replace(/(?=[•●])/gu, '\n').split('\n').filter(line => {
       const claim = line.replace(/^\s*[•●*-]\s*/u, '').trim();
-      if (explicitSale.test(claim) || accountClaim.test(claim)) { exclusionList = false; return true; }
+      if (EXPLICIT_SALE.test(claim) || accountClaim.test(claim)) { exclusionList = false; return true; }
       if (exclusionHeading.test(line)) { exclusionList = true; return false; }
       if (exclusionList && (/^\s*[•●*-]/u.test(line) || /^\s*(?:因|例如|比如)/u.test(line))) return false;
       if (line.trim()) exclusionList = false;
       return true;
     }).join('\n').split(/[\n。;；]/u)
-      .filter(sentence => !policySentence.test(sentence) || explicitSale.test(sentence) || accountClaim.test(sentence)).join('\n');
+      .filter(sentence => !policySentence.test(sentence) || EXPLICIT_SALE.test(sentence) || accountClaim.test(sentence)).join('\n');
     text = text.split(/[\n。;；!！?？]/u).map(sentence => {
       // A conditional recommendation continues across commas, not across an
       // independent delivery claim or a new sentence.
       let conditional = false;
       return sentence.split(/[,，]/u).filter(clause => {
         const claim = clause.trim();
-        if (explicitSale.test(claim)) { conditional = false; return true; }
+        if (EXPLICIT_SALE.test(claim)) { conditional = false; return true; }
         if (conditionalInstruction.test(claim)) conditional = true;
         if (conditional && /^(?:可以|可|或者|或是|也可|建议|不妨)/u.test(claim) && /去买|购买|选购|选择/u.test(claim)) return false;
         return !conditionalInstruction.test(claim) && !prerequisiteOrComparison.test(claim) && (accountClaim.test(claim) || !ancillaryClause.test(claim));
@@ -113,6 +113,15 @@ export function saleEvidenceView(evidence: Record<string, unknown>, format: 'raw
     return result;
   };
   const result = walk(evidence) as Record<string, unknown>;
+  // A separately advertised owner is context when the selected item is a single seat.
+  const selection = strings({ name: result.name, spec: result.spec }).join(' ')
+    .replace(/(?:非|不是|不含|不提供|不卖|不售|不需要|无)\s*(?:单席位|子号席位)/gu, '');
+  const ownerDelivery = strings(result).some(value =>
+    /实际(?:仅|只)?(?:交付|提供|出售|售)[^,，。;；\n]{0,40}(?:车头|母号|管理员账号)/u.test(
+      value.replace(/(?:非|不是|并非|不含|不提供|不交付|没有)(?:一个|任何)?\s*(?:(?:车头|母号|管理员账号|账号|账户)\s*)+/gu, '')));
+  if (typeof result.name === 'string' && /单席位|子号席位/u.test(selection) && !ownerDelivery) {
+    result.name = result.name.replace(/(^|[|｜])\s*\d+(?:\.\d+)?\s*[x×倍]\s*(?:真|正版|官方)?车头\s*(?=[|｜])/giu, '$1');
+  }
   let selected = strings(result.spec).join(' ').toLowerCase();
   const teamMenu = strings(result).join('\n');
   if (/(?<![a-z])standard(?![a-z])/u.test(selected) && !/premium|高级席位/u.test(selected)
@@ -126,7 +135,7 @@ export function saleEvidenceView(evidence: Record<string, unknown>, format: 'raw
     const mappedPlan = teamMenu.match(/高级席位\s*(?:=|为|是|[:：])\s*([^。;；\n]+)/iu);
     if (!advanced || mappedPlan) {
       const selectedView = (value: unknown): unknown => typeof value === 'string'
-        ? value.split(/[\n。;；]/u).filter(clause => explicitSale.test(clause) || (!/可选|套餐选择/u.test(clause)
+        ? value.split(/[\n。;；]/u).filter(clause => EXPLICIT_SALE.test(clause) || (!/可选|套餐选择/u.test(clause)
           && !/^\s*高级席位\s*(?:=|为|是|[:：])/u.test(clause))).join('\n')
         : value && typeof value === 'object' ? Array.isArray(value) ? value.map(selectedView)
           : Object.fromEntries(Object.entries(value).map(([key, item]) => [key, selectedView(item)])) : value;
@@ -143,7 +152,7 @@ export function saleEvidenceView(evidence: Record<string, unknown>, format: 'raw
     const stripMenu = (value: unknown): unknown => {
       if (typeof value === 'string') {
         const plans = new Set([...value.matchAll(plan)].map(match => match[0].toLowerCase()));
-        if (/可选|任选|套餐选择|\/|或|\bor\b/iu.test(value) && !explicitSale.test(value)) {
+        if (/可选|任选|套餐选择|\/|或|\bor\b/iu.test(value) && !EXPLICIT_SALE.test(value)) {
           let text = value;
           if (selectedPlans.size === 1 && plans.size > 1) text = text.replace(plan, '').replace(/(?<![\d.])\d+(?:\.\d+)?\s*(?:x|倍)(?![a-z\d])/giu, '');
           if (selectedPlatforms.length === 1 && platformsIn(value).length > 1) for (const pattern of platformPatterns) text = text.replace(pattern, '');

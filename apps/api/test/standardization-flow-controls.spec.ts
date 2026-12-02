@@ -18,9 +18,14 @@ for (const control of standardizationFlowControls) {
   test('current public-safe flow control: ' + control.id, async () => {
     const evaluate = await loadFlow();
     const row = evaluate([control], standardizationFlowCatalog).controls[0];
-    const { proposal, ...feedback } = row.mockMatchReview;
-    assert.deepEqual(feedback, control.mockMatchReview);
-    assert.equal(proposal.nullReason, control.proposalIdentity ? null : control.proposalNullReason);
+    if (row.validationReasonCode) {
+      assert.equal(row.validationReasonCode, 'identity_conflict');
+      assert.equal(row.mockMatchReview, null, 'a locally rejected proposal never reaches mock review');
+    } else {
+      const { proposal, ...feedback } = row.mockMatchReview;
+      assert.deepEqual(feedback, control.mockMatchReview);
+      assert.equal(proposal.nullReason, control.proposalIdentity ? null : control.proposalNullReason);
+    }
     assert.equal(row.protocolReasonCode, control.proposalIdentity ? null : control.proposalNullReason);
     assert.deepEqual(row.finalEvidence, [{ path: 'name', quote: control.name.normalize('NFKC') }], 'review retains literal frozen evidence');
     assert.equal(row.finalDisposition, control.expectedDisposition, 'actual final validator disposition');

@@ -53,7 +53,7 @@ export const standardizationFlowControls: readonly StandardizationFlowControl[] 
       evidence: [{ path: 'sourceData.evidence', quote: '提供标准席位,也不是5Xteam。' }] },
     name: 'ChatGPT Team标准席位', body: '提供标准席位，也不是5Xteam。',
     soldObject: 'Standard Team seat wrongly proposed as 5X', expectedIdentity: team, proposalIdentity: team5x,
-    expectedDisposition: 'review', expectedReasonCode: 'review_rejected',
+    expectedDisposition: 'review', expectedReasonCode: 'identity_conflict',
   },
   {
     id: 'team-comparison-multiplier', mockMatchReview: { approved: true, code: null, evidence: [] }, name: 'Team标准席位', body: '交付Team账号，额度是Plus的1.25倍。',
@@ -130,7 +130,7 @@ export const standardizationFlowControls: readonly StandardizationFlowControl[] 
     name: 'ChatGPT Pro25x账号', body: '交付Pro25x订阅账号。',
     soldObject: 'Pro 25x market alias for Pro 500', expectedIdentity: pro500,
     proposalIdentity: { family: 'openai', product: 'chatgpt', tier: 'pro_20x' },
-    expectedDisposition: 'review', expectedReasonCode: 'review_rejected',
+    expectedDisposition: 'review', expectedReasonCode: 'identity_conflict',
   },
   {
     id: 'pro-200-equivalent-multipliers', mockMatchReview: { approved: true, code: null, evidence: [] }, name: 'ChatGPT Pro 200 10x（原20x）账号',
@@ -151,7 +151,7 @@ export const standardizationFlowControls: readonly StandardizationFlowControl[] 
     body: '两档套餐可选，当前未选定套餐。',
     soldObject: 'Unselected menu of different Pro subscription tiers',
     expectedIdentity: null, proposalIdentity: pro500, expectedDisposition: 'review',
-    expectedReasonCode: 'review_rejected',
+    expectedReasonCode: 'identity_conflict',
   },
   {
     id: 'pro-price-not-tier', mockMatchReview: { approved: true, code: null, evidence: [] }, name: 'ChatGPT Pro 200账号 售价500美元',
@@ -167,7 +167,7 @@ export const standardizationFlowControls: readonly StandardizationFlowControl[] 
     body: '实际交付Pro 200订阅账号。',
     soldObject: 'Pro 200 subscription incorrectly proposed as Pro 500 from the price',
     expectedIdentity: pro200, proposalIdentity: pro500, expectedDisposition: 'review',
-    expectedReasonCode: 'review_rejected',
+    expectedReasonCode: 'identity_conflict',
   },
   {
     id: 'rt-no-credentials', mockMatchReview: { approved: true, code: null, evidence: [] }, name: 'ChatGPT Free RT',

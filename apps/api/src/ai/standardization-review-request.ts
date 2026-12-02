@@ -1,13 +1,13 @@
 import { assertStandardizationCheckpoint, parseStandardizationReviewFeedback, standardizationProposal, StandardizationValidationError,
   STANDARDIZATION_REVIEW_REASONS, type StandardizationReviewFeedback,
   type ParsedStandardizationResponse, type StandardizationDecision } from './ai.schemas.js';
-import { aliasStandardizationContent, estimateStandardizationRequest, type StandardizationRequest, type StandardizationRequestLimits } from './standardization-request.js';
+import { aliasStandardizationContent, estimateStandardizationRequest, SOLD_IDENTITY_EVIDENCE_POLICY, type StandardizationRequest, type StandardizationRequestLimits } from './standardization-request.js';
 import { OFFER_EVIDENCE_POLICY } from './offer-evidence-policy.js';
 import { projectSemanticEvidence } from './evidence-projection.js';
 import type { JsonValue } from '../database/types.js';
 import { validateStandardizationEvidence } from './standardization-evidence.js';
 
-export const STANDARDIZATION_REVIEW_PROMPT_VERSION = 'standardization-match-review-20261123-v3';
+export const STANDARDIZATION_REVIEW_PROMPT_VERSION = 'standardization-match-review-20261203-v5';
 
 export function isReviewableStandardizationDecision(item: StandardizationDecision): boolean {
   return item.status === 'classified' || item.reasonCode === 'candidate_unavailable' || item.reasonCode === 'insufficient_source';
@@ -24,6 +24,7 @@ proposals.items contains only id, standardProductId, nullReason and evidence. Ju
 
 # Judging criteria
 ${OFFER_EVIDENCE_POLICY}
+${SOLD_IDENTITY_EVIDENCE_POLICY}
 - Read the full current source, including uncited text, the selected specification, negations, conditions and product conflicts. A matching name or literal quote alone does not prove that the proposed definition fits the actual sold product and plan.
 - A non-null standardProductId must be in that product's frozen candidateStandardProductIds and match the candidate definition and applicability boundaries.
 - Null with candidate_unavailable means the source identifies what is sold but no allowed candidate fits. Null with insufficient_source means the source cannot establish the sold product or plan. Preserve legitimate unknowns: do not demand invented reasoning or proof of absent facts. Do not approve null merely because it is conservative. Missing optional attributes alone does not prevent a supported match.

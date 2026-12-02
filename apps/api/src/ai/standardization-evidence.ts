@@ -1,6 +1,7 @@
 import type { JsonValue } from '../database/types.js';
 import { projectSemanticEvidence } from './evidence-projection.js';
 import type { CandidateDocument } from '../standardization/candidate-index.js';
+import { explicitIdentityConflict } from '../standardization/identity-policy.js';
 import { assertStandardizationCheckpoint, StandardizationValidationError, type EvidenceCitation,
   type ParsedStandardizationResponse, type StandardizationResponseInput } from './ai.schemas.js';
 
@@ -31,7 +32,7 @@ export function validateTagCitations(citations: readonly EvidenceCitation[], pay
   validateCitations(citations, payload);
 }
 
-/** Check frozen boundaries only; the model and binary reviewer judge the mapping semantics. */
+/** Validate frozen boundaries and explicit identity constraints; ambiguous mappings remain model work. */
 export function validateStandardizationEvidence(
   response: ParsedStandardizationResponse,
   inputs: readonly (StandardizationResponseInput & { payload: JsonValue })[],
@@ -74,6 +75,10 @@ export function validateStandardizationEvidence(
       if (error instanceof StandardizationValidationError) error.diagnostic.itemId = item.id;
       throw error;
     }
+    const target = item.identity && candidates.find(candidate => candidate.id === item.identity!.standardProductId);
+    const conflict = target && explicitIdentityConflict(target, input.payload as Record<string, JsonValue>, 'text');
+    if (conflict) throw new StandardizationValidationError(conflict, 'identity_conflict',
+      { stage: 'identity', code: 'explicit_identity_conflict', itemId: item.id, standardProductId: target.id });
   }
   return response;
 }

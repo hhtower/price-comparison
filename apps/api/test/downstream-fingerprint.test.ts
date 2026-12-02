@@ -4,7 +4,6 @@ import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQue
 import { AiRepository, productFingerprint } from '../src/ai/ai.repository.js';
 import { createMembershipFeatureJob, createTagJob, previewTagJob } from '../src/ai/tag-extraction-jobs.js';
 import { recordManualDecisions } from '../src/standardization/decision-history.js';
-import { reconcileNameConsensus } from '../src/standardization/name-consensus-repair.js';
 import type { DatabaseSchema, JsonValue } from '../src/database/types.js';
 import { captureRatingText } from '../src/platforms/source-evidence.js';
 import { productContentFingerprint } from '../src/standardization/fingerprint.js';
@@ -25,7 +24,7 @@ const product = (id: bigint, overrides: Partial<typeof source> = {}) => ({
   shop_url: 'https://shop.invalid', shop_protocol: 'test', shop_platform: 'test',
 });
 
-function fixture(products = [product(1n)], manual: unknown[] = [], consensus: unknown[] = []) {
+function fixture(products = [product(1n)], manual: unknown[] = []) {
   const queries: CompiledQuery[] = [];
   const inserts = new Map<string, Record<string, unknown>[]>();
   const job = { id: 11n, total: BigInt(products.length), status: 'queued', pipeline_versions: {} };
@@ -48,7 +47,6 @@ function fixture(products = [product(1n)], manual: unknown[] = [], consensus: un
           if (query.sql.includes('from ai_job_progress p')) return { rows: [{ job_id: job.id, updated_at: new Date() }] };
           if (query.sql.includes('from "product_standardization_decisions"')) return { rows: manual };
           if (query.sql.includes('from "ai_jobs"')) return { rows: [job] };
-          if (query.sql.includes('inner join "standard_products" as "sp"')) return { rows: consensus };
           if (query.sql.includes('from "products"')) return { rows: products };
         }
         return { rows: [], numAffectedRows: 1n };
@@ -107,7 +105,7 @@ for (const kind of ['identity', 'membership_features', 'tag_extraction'] as cons
     assert.deepEqual(members.map(row => row.input_id), [1n, 1n, 3n, 4n, 5n, 6n, 7n, 8n]);
     for (const member of members) assert.equal(member.fingerprint, products.find(p => p.id === member.product_id)!.content_fingerprint);
     if (kind === 'identity') {
-      assert.ok(f.queries.find(query => query.sql.includes('for key share'))!.sql.includes('"products"."content_fingerprint"'));
+      assert.ok(f.queries.find(query => query.sql.includes('for update of "products"'))?.sql.includes('"products"."content_fingerprint"'));
       assert.deepEqual(f.inserts.get('ai_standardization_executions')!.map(row => row.fingerprint), products.map(p => p.content_fingerprint));
     }
   });
@@ -231,19 +229,4 @@ test('tag preview and persistence count oversized members through their payload 
   assert.deepEqual(f.inserts.get('ai_job_input_members')?.map(row => [row.input_id, row.status]), [
     [1n, 'queued'], [2n, 'unclassified'], [2n, 'unclassified'],
   ]);
-});
-
-test('consensus repair protects manual decisions with the stored hash for assigned and unassigned products', async () => {
-  const reviewed = { id: 1n, product_id: 1n, content_version: 1n, content_fingerprint: product(1n).content_fingerprint, evidence_known: true };
-  const p = { ...product(1n), name: 'ChatGPT free' };
-  const member = { ...p, canonical_family: 'openai', canonical_product: 'chatgpt', canonical_tier: 'free', assignment_source: 'ai' };
-  const winner = { ...member, id: 2n, standard_product_id: 10n };
-  const assigned = fixture([], [reviewed], [member, winner, { ...winner, id: 3n }]);
-  const plan = await reconcileNameConsensus(assigned.db);
-  assert.equal(plan.protectedProducts, 1);
-  assert.deepEqual(plan.changes, []);
-  const unassigned = fixture([p], [reviewed]);
-  const other = await reconcileNameConsensus(unassigned.db);
-  assert.equal(other.protectedProducts, 1);
-  assert.deepEqual(other.changes, []);
 });

@@ -8,7 +8,6 @@ import { recoverStaleAiJobs } from '../ai/ai-stale-jobs.js';
 import { hasUsableOffer } from '../ai/offer-eligibility.js';
 import { hasPublishedAssignment } from '../ai/product-standardization-state.js';
 import { cancelDeletedProductOutbox } from '../products/product-name-deletion.js';
-import { reconcileNameConsensus } from './name-consensus-repair.js';
 import { readSourceChangeReusedProducts } from './decision-history.js';
 
 export type StandardizationOutboxRow = Selectable<StandardizationOutboxTable>;
@@ -27,17 +26,6 @@ export class StandardizationRepository {
     const abandoned = await recoverAbandonedStandardizationBatches(this.database, limit);
     const finalized = await recoverStandardizationFinalization(this.database, limit);
     return stale + abandoned + finalized;
-  }
-
-  /** Same-name majority repair without model calls; skipped while live writers hold the tables. */
-  async reconcileNameConsensus(): Promise<number> {
-    try {
-      return (await reconcileNameConsensus(this.database, { apply: true, beforeApply: async () => undefined })).changes.length;
-    } catch (error) {
-      // 55P03 lock_not_available, 40001 serialization_failure: retry on the next idle sweep.
-      if (['55P03', '40001'].includes((error as { code?: string }).code ?? '')) return 0;
-      throw error;
-    }
   }
 
   async claimOutbox(workerId: string): Promise<StandardizationOutboxRow[]> {

@@ -22,6 +22,7 @@ export async function seedUsableOffers(db: Kysely<DatabaseSchema>, productIds: r
 export async function seedMatchOnlyReviewFixture(
   db: Kysely<DatabaseSchema>,
   names = ['ChatGPT Plus', 'Claude Pro'],
+  descriptions: string[] = [],
 ) {
   const standards = await db.insertInto('standard_products').values([
     { name: 'ChatGPT Plus', canonical_family: 'openai', canonical_product: 'chatgpt', canonical_tier: 'plus', verification_state: 'verified',
@@ -34,8 +35,8 @@ export async function seedMatchOnlyReviewFixture(
   }).returning('id').executeTakeFirstOrThrow();
   const products = await db.insertInto('products').values(names.map((name, index) => ({
     shop_id: shop.id, external_id: String(index), name, spec: '', source_category: '',
-    source_data: jsonb({}), normalized_key: `review-${index}`, url: 'https://test.invalid/p',
-    content_version: 1n, content_fingerprint: productContentFingerprint({ name, spec: '', sourceCategory: '', sourceData: {} }),
+    source_description: descriptions[index] ?? '', source_data: jsonb({}), normalized_key: `review-${index}`, url: 'https://test.invalid/p',
+    content_version: 1n, content_fingerprint: productContentFingerprint({ name, description: descriptions[index], spec: '', sourceCategory: '', sourceData: {} }),
   }))).returningAll().execute();
   await seedUsableOffers(db, products.map(product => product.id));
   const job = await db.insertInto('ai_jobs').values({
@@ -44,7 +45,8 @@ export async function seedMatchOnlyReviewFixture(
     pipeline_versions: jsonb(pipelineVersionSnapshot('mock')),
   }).returning('id').executeTakeFirstOrThrow();
   for (const product of products) {
-    const payload = buildExtractionPayload({ id: String(product.id), name: product.name, spec: '', sourceData: {} });
+    const payload = buildExtractionPayload({ id: String(product.id), name: product.name,
+      description: product.source_description || undefined, spec: '', sourceData: {} });
     await db.insertInto('ai_job_inputs').values({
       job_id: job.id, input_id: product.id, payload: jsonb(payload), fingerprint: product.content_fingerprint,
       content_version: 1n, input_bytes: 100n, estimated_tokens: 100n, status: 'queued',

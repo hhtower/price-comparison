@@ -57,8 +57,9 @@ async function repairs(jobId: bigint) {
 }
 
 test('a rejected identity supplements candidates, corrects once and publishes only after independent review', async () => {
-  const f = await seedMatchOnlyReviewFixture(db, ['Claude Pro', 'ChatGPT Plus']);
-  // The original snapshot missed Claude entirely and the generator chose ChatGPT.
+  const f = await seedMatchOnlyReviewFixture(db, ['Pro subscription account', 'ChatGPT Plus'], ['C家 Pro 账号，可使用 Claude Code 工具。']);
+  // Brand shorthand needs review; the original snapshot missed Claude and the generator chose ChatGPT.
+  await db.updateTable('standard_products').set({ aliases: ['C家 Pro'] }).where('id', '=', f.standards[1]!.id).execute();
   const original = { ...(f.batch.reference_snapshot as any), candidates: [f.candidates[0]],
     inputs: f.inputs.map(input => ({ ...input, candidateStandardProductIds: [String(f.standards[0]!.id)] })) };
   await db.updateTable('ai_job_batches').set({ reference_snapshot: jsonb(original) }).where('id', '=', f.batch.id).execute();
@@ -70,7 +71,7 @@ test('a rejected identity supplements candidates, corrects once and publishes on
   const request = await requestBatch(f.repo, firstReview.id);
   const feedback = parseStandardizationReviewResponse(JSON.stringify({ items: request.proposals!.items.map((item, i) => ({
     id: item.id, approved: i !== 0, code: i === 0 ? 'identity_mismatch' : null,
-    evidence: i === 0 ? [{ path: 'name', quote: 'Claude Pro' }] : [],
+    evidence: i === 0 ? [{ path: 'sourceData.evidence', quote: 'C家 Pro 账号' }] : [],
   })) }), request.proposals!, request);
   await f.repo.persistBatchDecision(f.job.id, firstReview.id, feedback, {}, claim);
   const children = await repairs(f.job.id);
@@ -96,7 +97,7 @@ test('a rejected identity supplements candidates, corrects once and publishes on
   assert.equal(body.feedback[0].proposal.standardProductId, String(f.standards[0]!.id));
   const corrected = parseStandardizationProtocolResponse({ items: [{
     id: String(f.products[0]!.id), standardProductId: String(f.standards[1]!.id), nullReason: null,
-    evidence: [{ path: 'name', quote: 'Claude Pro' }],
+    evidence: [{ path: 'sourceData.evidence', quote: 'C家 Pro 账号' }],
   }] }, correctionRequest.inputs.map(input => ({ id: String(input.productId), candidateStandardProductIds: input.candidateStandardProductIds })));
   await restarted.persistBatchDecision(f.job.id, repair.id, corrected, {}, claim);
   const secondReview = await reviewChild(f.job.id, repair.id);

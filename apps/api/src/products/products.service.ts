@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { DomainNotFoundError, DomainValidationError } from '../common/errors.js';
 import { validateProductTags } from './product-tags.js';
+import type { ProductAssignmentCorrectionDto } from './product-assignment-correction.dto.js';
 import {
   ProductsRepository,
   type Product,
@@ -68,8 +69,8 @@ export class ProductsService {
     return this.products.replaceTags(id, validateProductTags(tags));
   }
 
-  assignStandardProduct(id: bigint, standardProductId: bigint | null, confirmEvidenceConflict = false): Promise<void> {
-    return this.products.assignStandardProduct(id, standardProductId, undefined, confirmEvidenceConflict);
+  assignStandardProduct(id: bigint, standardProductId: bigint | null, confirmEvidenceConflict = false, correction?: ProductAssignmentCorrectionDto) {
+    return this.products.assignStandardProduct(id, standardProductId, undefined, confirmEvidenceConflict, correction);
   }
 
 }

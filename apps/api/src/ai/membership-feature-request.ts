@@ -3,8 +3,8 @@ import { MEMBERSHIP_KINDS, type MembershipKind } from '@price-comparison/catalog
 import { OFFER_EVIDENCE_POLICY } from './offer-evidence-policy.js';
 import type { TagExtractionDecision } from './tag-extraction-result.js';
 
-export const MEMBERSHIP_FEATURE_PROMPT_VERSION = 'membership-features-20261128-v14';
-export const MEMBERSHIP_FEATURE_REVIEW_PROMPT_VERSION = 'membership-feature-review-20261128-v14';
+export const MEMBERSHIP_FEATURE_PROMPT_VERSION = 'membership-features-20261201-v15';
+export const MEMBERSHIP_FEATURE_REVIEW_PROMPT_VERSION = 'membership-feature-review-20261201-v15';
 export const MEMBERSHIP_FEATURE_MAX_ITEMS = 3;
 const REQUEST_OPTIONS = { temperature: 0.2, maxOutputTokens: 8192 } as const;
 const policy = `# Classification policy
@@ -16,15 +16,16 @@ ${OFFER_EVIDENCE_POLICY}
 - Otherwise, require protection for the purchased subscription/order or at least 25 days of explicit subscription or continued-use protection. General warranty counts. Subscription-only and continued-use protection are independent: either qualifying layer suffices.
 - Interpret promises such as "质保订阅", full-cycle warranty and unused-period compensation as protection for this order. Numeric days need not be repeated. Recognize the promise without inventing a 30-day duration. Apply any explicit limit to the relevant layer; a short limit on one layer does not cancel qualifying protection on the other.
 - A subscription lifespan alone or first-login-only coverage is insufficient. Refund procedures, ordinary cancellation restrictions and ban exclusions do not by themselves cancel a subscription warranty.
+- Eligibility-only delivery without an included subscription does not pass this step, even if the eligibility/account is warranted.
 - If neither layer qualifies, or a decisive protection conflict remains unresolved under the evidence policy, choose short_term.
 
 ## 2. Account interaction
 For offers that pass step 1, identify whose account is used and how:
 - Recharge, renewal or invitation on the buyer's own account/email: continue to step 3.
 - Rented, shared or reclaimed seller login: rental.
-- Seller-provided account without those rental conditions: account.
+- Seller-provided account without those rental conditions: account, including a bundle with a voucher that activates the purchased subscription on that account.
 - Unknown or unselected account interaction: short_term.
-Infer the interaction from the offer, not from role names or delivery formats such as CDK. Separate buyer accounts in a workspace are not a shared seller login.
+Infer the interaction from the offer, not from role names or delivery formats such as CDK. Buyer-supplied credentials or Session used for recharge remain buyer-account interaction. Separate buyer accounts in a workspace are not a shared seller login.
 
 ## 3. Recharge eligibility
 - top_up_half_price: the selected recharge requires the buyer's account to have a half-price subscription entitlement, supported by the title or applicable terms.

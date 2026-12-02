@@ -17,6 +17,8 @@ import { recordCandidateCatalogChanges } from '../src/catalog/catalog-version.re
 import { readAiConcurrency } from '../src/ai/ai-concurrency.js';
 import { STANDARDIZATION_PROMPT_VERSION } from '../src/ai/standardization-request.js';
 import { PIPELINE_VERSIONS, STANDARDIZATION_POLICY_VERSION, taskResultVersions } from '../src/ai/pipeline-versions.js';
+import { buildExtractionPayload, estimateInputSize } from '../src/ai/adaptive-batching.js';
+import { projectSemanticEvidence } from '../src/ai/evidence-projection.js';
 
 type QueryResult = { rows?: unknown[]; numAffectedRows?: bigint };
 
@@ -510,11 +512,26 @@ test('oversized inputs get an explicit terminal result without a provider reques
   process.env.AI_BATCH_MAX_INPUT_BYTES = '1';
   const product = {
     id: 11n, name: 'ChatGPT Plus', spec: 'monthly', source_category: 'account', source_data: {},
-    standardization_revision: 0n, content_version: 2n,
+    standardization_revision: 0n, content_version: 2n, content_fingerprint: 'oversized-fingerprint',
   };
+  const payload = buildExtractionPayload({ id: String(product.id), name: product.name,
+    spec: product.spec, category: product.source_category, sourceData: product.source_data });
+  const size = estimateInputSize(projectSemanticEvidence(payload));
+  const member = { job_id: 3n, input_id: product.id, product_id: product.id,
+    content_version: product.content_version, fingerprint: product.content_fingerprint,
+    standardization_revision: product.standardization_revision, payload, status: 'queued' };
   const job = { ...activeJob, total: 1n, model: 'mock', phase: 'standardizing' };
   const f = fixture((query) => {
     if (query.sql.includes('from "products"') && query.sql.includes('inner join "shops"')) return { rows: [product] };
+    if (query.sql.includes('from "products" as "p"') && query.sql.includes('for no key update')) return { rows: [product] };
+    if (query.sql.startsWith('select * from "ai_job_inputs"')) return { rows: [{
+      input_id: product.id, payload, status: 'queued',
+      input_bytes: BigInt(size.inputBytes), estimated_tokens: BigInt(size.estimatedTokens),
+    }] };
+    if (query.sql.startsWith('select * from "ai_job_input_members"')) return { rows: [member] };
+    if (query.sql.includes('from "ai_standardization_executions"')) return { rows: [{
+      ...member, id: 21n, snapshot: payload, status: 'registered',
+    }] };
     if (query.sql.startsWith('insert into "ai_jobs"')) return { rows: [job] };
     if (query.sql.includes('from ai_job_progress p')) return { rows: [{ job_id: 3n, version: 1n, phase: 'standardizing', status: 'queued', total: 1n }] };
     if (query.sql.startsWith('select') && query.sql.includes('from "ai_jobs"')) return { rows: [job] };
@@ -526,6 +543,19 @@ test('oversized inputs get an explicit terminal result without a provider reques
     assert.ok(result);
     assert.ok(result.parameters.includes('input_too_large'));
     assert.equal(f.queries.some(query => query.sql.startsWith('insert into "ai_job_batches"')), false);
+    assert.ok(f.queries.some(query => query.sql.startsWith('update "ai_job_inputs"')
+      && query.parameters.includes('failed') && query.parameters.includes('input_too_large')));
+    assert.ok(f.queries.some(query => query.sql.startsWith('update "ai_job_input_members"')
+      && query.parameters.includes('unclassified') && query.parameters.includes('input_too_large')));
+    assert.ok(f.queries.some(query => query.sql.startsWith('update "ai_standardization_executions"')
+      && query.parameters.includes('completed')));
+    assert.ok(f.queries.some(query => query.sql.startsWith('update "ai_jobs"')
+      && query.parameters.includes('ready_with_errors')));
+    const progress = f.queries.filter(query => query.sql.trimStart().startsWith('insert into ai_job_progress'));
+    assert.deepEqual(progress.map(query => query.parameters), [
+      [3n, 3n, 1n, 0n, 0n, 0n, 0n],
+      [3n, 3n, -1n, 0n, 0n, 0n, 1n],
+    ]);
   } finally {
     if (previousLimit === undefined) delete process.env.AI_BATCH_MAX_INPUT_BYTES;
     else process.env.AI_BATCH_MAX_INPUT_BYTES = previousLimit;
@@ -631,6 +661,7 @@ test('attribute finalization locks the job and finishes failed inputs without mi
 
 test('match-only finalization never schedules a missing-ID retry and completes unmatched work', async () => {
   const f = fixture((query) => {
+    if (query.sql.startsWith('select count(*) as "count" from "ai_job_input_members" as "m"')) return { rows: [{ count: 0n }] };
     if (query.sql.includes('from "ai_jobs"') && query.sql.includes('for update')) return { rows: [activeJob] };
     if (query.sql.includes('from "ai_jobs"')) return { rows: [{ ...activeJob, job_type: 'manual_full', total: 1n }] };
     if (query.sql.includes('from "ai_job_batches"') && query.sql.includes('"status" in')) return { rows: [] };
@@ -647,6 +678,9 @@ test('match-only finalization never schedules a missing-ID retry and completes u
   assert.ok(completion);
   assert.ok(completion.parameters.includes('succeeded'));
   assert.ok(completion.parameters.includes('completed'));
+  const progress = f.queries.find(query => query.sql.startsWith('update "ai_job_progress"'));
+  assert.ok(progress);
+  assert.deepEqual(progress.parameters, [0n, 0n, 1n, 1n, 0n, 3n]);
   await f.db.destroy();
 });
 
@@ -667,6 +701,8 @@ test('paused and cancelled jobs cannot finalize or change inputs', async () => {
 test('terminal batch failure records provider_error for every unresolved member and finalizes', async () => {
   const batch = runningBatch({ request_budget_used: 1, confirmed_requests: 1 });
   const f = fixture((query) => {
+    if (query.sql.startsWith('select count(*) as "count" from "ai_job_input_members" as "m"')) return { rows: [{ count: 1n }] };
+    if (query.sql.startsWith('select "input_id" from "ai_job_inputs"')) return { rows: [{ input_id: 11n }] };
     if (query.sql.startsWith('select "job_id" from "ai_job_batches"')) return { rows: [{ job_id: 3n }] };
     if (query.sql.includes('from "ai_jobs"') && query.sql.includes('for update')) return { rows: [activeJob] };
     if (query.sql.includes('from "ai_jobs"')) return { rows: [{ ...activeJob, job_type: 'manual_full', total: 1n }] };
@@ -689,7 +725,12 @@ test('terminal batch failure records provider_error for every unresolved member 
   assert.ok(result);
   assert.ok(result.parameters.includes('provider_error'));
   assert.ok(f.queries.some(query => query.sql.startsWith('update "ai_standardization_executions"')));
-  assert.ok(f.queries.some(query => query.sql.startsWith('update "ai_jobs"')));
+  assert.ok(f.queries.some(query => query.sql.startsWith('update "ai_jobs"')
+    && query.parameters.includes('ready_with_errors') && query.parameters.includes('completed')));
+  assert.equal(f.queries.some(query => query.sql.startsWith('insert into "ai_job_batches"')), false);
+  const progress = f.queries.find(query => query.sql.startsWith('update "ai_job_progress"'));
+  assert.ok(progress);
+  assert.deepEqual(progress.parameters, [0n, 0n, 1n, 0n, 1n, 3n]);
   await f.db.destroy();
 });
 
@@ -711,6 +752,7 @@ test('cancelling a job marks members and executions terminal', async () => {
 test('recovery scans only active standardization jobs with no live batches', async () => {
   let jobScan = true;
   const f = fixture((query) => {
+    if (query.sql.startsWith('select count(*) as "count" from "ai_job_input_members" as "m"')) return { rows: [{ count: 0n }] };
     if (jobScan && query.sql.includes('from "ai_jobs" as "j"')) {
       jobScan = false;
       return { rows: [{ id: 3n }] };
@@ -719,7 +761,7 @@ test('recovery scans only active standardization jobs with no live batches', asy
     if (query.sql.includes('from "ai_jobs"')) return { rows: [{ ...activeJob, job_type: 'manual_full', total: 1n }] };
     if (query.sql.includes('from "ai_job_batches"') && query.sql.includes('"status" in')) return { rows: [] };
     if (query.sql.includes('from "ai_job_input_members"') && query.sql.includes('"reason_code"')) return { rows: [] };
-    if (query.sql.includes('from "ai_standardization_results"')) return { rows: [] };
+    if (query.sql.includes('from "ai_standardization_results"')) return { rows: [{ status: 'unclassified', count: 1 }] };
     return {};
   });
 
@@ -731,6 +773,9 @@ test('recovery scans only active standardization jobs with no live batches', asy
   assert.ok(scan.parameters.includes('standardizing'));
   assert.ok(scan.parameters.includes(7));
   assert.ok(f.queries.some(query => query.sql.startsWith('update "ai_jobs"') && query.parameters.includes('succeeded')));
+  const progress = f.queries.find(query => query.sql.startsWith('update "ai_job_progress"'));
+  assert.ok(progress);
+  assert.deepEqual(progress.parameters, [0n, 0n, 1n, 1n, 0n, 3n]);
   await f.db.destroy();
 });
 

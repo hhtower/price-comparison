@@ -1,6 +1,6 @@
 import type { JsonValue } from '../database/types.js';
 import { normalizeProductEvidence, productContentEvidence, productContentKey } from '../standardization/fingerprint.js';
-import { assessProductEvidence } from '../standardization/identity-policy.js';
+import { assessProductEvidence, identityEvidenceByPriority } from '../standardization/identity-policy.js';
 import { buildCanonicalStandardKey } from '../standardization/canonical-key.js';
 import type { CandidateSearchQuery } from '../standardization/candidate-index.js';
 import { projectShopText } from '../shops/shop-text-review.js';
@@ -56,7 +56,7 @@ export function extractionContextKey(payload: ExtractionPayload): string {
 
 /** Search facts rather than JSON field names and prioritize a supported identity. */
 export function buildCandidateSearchQuery(payload: JsonValue): CandidateSearchQuery {
-  const input = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+  const input = identityEvidenceByPriority(payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {}, 'text');
   const normalized = normalizeProductEvidence({
     name: typeof input.name === 'string' ? input.name : '',
     spec: typeof input.spec === 'string' ? input.spec : '',

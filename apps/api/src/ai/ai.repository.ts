@@ -25,7 +25,7 @@ import { extractionProgressDelta, getJobProgress, incrementJobProgress, type Pro
 import { readLatestManualDecisions, isManualDecisionForCurrentEvidence, suppressManualDecisionTrigger, readSourceChangeReusedProducts } from '../standardization/decision-history.js';
 import { loadCatalogAliases } from '../standardization/catalog-aliases.js';
 import { canonicalizeMatchText } from '../standardization/canonical-key.js';
-import { IDENTITY_POLICY_VERSION } from '../standardization/identity-policy.js';
+import { IDENTITY_POLICY_VERSION, explicitIdentityConflict, identityEvidenceByPriority } from '../standardization/identity-policy.js';
 import { API_RELAY_EXCLUSION_CODE, API_RELAY_EXCLUSION_REASON, isExcludedApiRelay } from '../standardization/catalog-exclusion.js';
 import { assertCurrentPipeline, currentExecutionPipeline, pipelineVersionSnapshot, STANDARDIZATION_POLICY_VERSION, taskResultVersions } from './pipeline-versions.js';
 import { STANDARDIZATION_PROMPT_VERSION, buildStandardizationRequest, readStandardizationRequestLimits, assertStandardizationRequestFits, type StandardizationRequest } from './standardization-request.js';
@@ -231,11 +231,11 @@ export class AiRepository {
         const decision = manualDecisions.get(product.id);
         return decision?.action !== 'exclude' || !isManualDecisionForCurrentEvidence(decision, { content_version: product.content_version, content_fingerprint: productFingerprint(product) });
       });
-      const relayIds = new Set(products.filter(product => isExcludedApiRelay(buildExtractionPayload({
+      const relayIds = new Set(products.filter(product => isExcludedApiRelay(identityEvidenceByPriority(buildExtractionPayload({
         id: String(product.id), name: product.name, sourceName: product.source_name,
         description: product.source_description || undefined, spec: product.spec,
         category: product.source_category, sourceData: product.source_data,
-      }), 'text')).map(product => product.id));
+      }), 'text'), 'text')).map(product => product.id));
       const groups = new Map<string, typeof products>();
       for (const p of products) {
         const payload = buildExtractionPayload({ id: p.id.toString(), name: p.name, sourceName: p.source_name,
@@ -1417,11 +1417,17 @@ export class AiRepository {
           || isManualDecisionForCurrentEvidence(manualDecisions.get(member.product_id), { content_version: product.content_version, content_fingerprint: productFingerprint(product) })) {
           status = 'unclassified'; reasonCode = 'manual_decision_preserved'; reason = '保留持续锁定或当前证据版本的人工决定';
         } else if (status === 'classified' && decision.identity) {
-          standardProductId = await this.resolvePublishedIdentity(tx, decision,
-            candidatesByInput.get(member.input_id.toString()) ?? new Set(), proposedIdentity);
-          if (standardProductId === null) {
-            status = 'unclassified'; reasonCode = 'publication_blocked'; reason = '标准商品身份不可发布';
-            publicationFailure = 'candidate_unavailable';
+          const conflict = proposedIdentity && explicitIdentityConflict(proposedIdentity, member.payload as Record<string, JsonValue>, 'text');
+          if (conflict) {
+            status = 'unclassified'; reasonCode = 'identity_conflict'; reason = conflict;
+            publicationFailure = 'explicit_identity_conflict';
+          } else {
+            standardProductId = await this.resolvePublishedIdentity(tx, decision,
+              candidatesByInput.get(member.input_id.toString()) ?? new Set(), proposedIdentity);
+            if (standardProductId === null) {
+              status = 'unclassified'; reasonCode = 'publication_blocked'; reason = '标准商品身份不可发布';
+              publicationFailure = 'candidate_unavailable';
+            }
           }
         }
 

@@ -470,11 +470,10 @@ describe('AI identity standardization publication', () => {
     await database.insertInto('standard_product_members').values({ standard_product_id: standard.id, product_id: source.id, publication_state: 'published' }).execute();
     const products = [];
     for (const id of [1, 2]) {
-      const product = await addProduct(shop.id, 'gro普号(库存)', '');
-      await database.updateTable('products').set({ source_data: jsonb({
+      const product = await addProduct(shop.id, 'gro普号(库存) 账号现货', '', {
         category: { id, name: 'gro' }, create_time: id, user: { nickname: `店铺${id}` },
         evidence: '清库存，有一些可用build，有的只能console和web',
-      }) }).where('id', '=', product.id).execute();
+      });
       products.push(product.id);
     }
     const prepared = await createPreparedJob(products);

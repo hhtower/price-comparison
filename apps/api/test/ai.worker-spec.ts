@@ -324,16 +324,30 @@ test('rejects fabricated, borrowed, absent and incorrectly located evidence befo
   }
 });
 
-test('generation leaves the semantics of a cited candidate match to independent review', async () => {
-  const frozen = { ...request, candidates: [{ ...request.candidates[0]!, family: 'google', product: 'gemini', tier: 'pro' }] };
+for (const [name, blocked] of [['ChatGPT Plus monthly', true], ['Subscription account monthly', false]] as const) {
+test(`generation ${blocked ? 'blocks an explicit title conflict' : 'leaves an uncertain identity to independent review'}`, async () => {
+  const frozen = { ...request, candidates: [{ ...request.candidates[0]!, family: 'google', product: 'gemini', tier: 'pro' }],
+    inputs: request.inputs.map((input, index) => index === 0 ? { ...input, payload: { ...input.payload, name } } : input) };
+  const response = structuredClone(validResponse);
+  response.items[0]!.evidence = [citation(name)];
   const call = createOpenAiModelCall({ getBatchRequest: async () => frozen } as never, {
     AI_BASE_URL: 'https://model.invalid/v1', AI_API_KEY: 'mock', AI_MODEL: 'mock',
-  }, async () => new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(validResponse) }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`));
+  }, async () => new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(response) }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`));
+  if (blocked) {
+    await assert.rejects(call(claimed(), new AbortController().signal), (error: any) => {
+      assert.equal(error.retryClass, 'invalid_response');
+      assert.equal(error.requestOutcome, 'confirmed');
+      assert.equal(error.responseMetadata.responseDiagnostic.code, 'explicit_identity_conflict');
+      return true;
+    });
+    return;
+  }
   const result = await call(claimed(), new AbortController().signal);
   assert.equal(result.items[0]?.status, 'classified');
   assert.equal(result.reviewStage, 'generate');
   assert.deepEqual(result.items[0]?.identity, { kind: 'existing', standardProductId: '91' });
 });
+}
 
 test('a candidate ID borrowed from another item fails the entire response', async () => {
   const response = structuredClone(validResponse);

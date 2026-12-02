@@ -6,6 +6,106 @@ import { buildCanonicalStandardKey } from '../src/standardization/canonical-key.
 import { buildExtractionPayload } from '../src/ai/adaptive-batching.js';
 import { identityGuardRegressions } from './fixtures/identity-guard-regressions.js';
 
+for (const format of ['raw', 'text'] as const) test('reviewed Team offers keep mailbox credentials and quota roles separate: ' + format, () => {
+  for (const [name, evidence, family, product, tier] of [
+    ['Team 5x真首车 |22:00踢|2fa-G邮箱|质保空间不炸', '格式：账号密码2FA。质保下单后1小时，空间失效不售后。', 'openai', 'chatgpt', 'team_5x'],
+    ['非轮转不踢人|Team 5x|谷歌邮箱|发账密+2FA登录|质保1h', '发货为GPT账号，不能用谷歌授权登录。', 'openai', 'chatgpt', 'team_5x'],
+    ['10X 真车头 | 2X Team 单席位(个人账号 / 官方正版车位)质保25天',
+      '本商品为Team标准席位。2X双倍用量为限时活动；1.5倍速免费升级。提供自己的邮箱加入Team空间，质保25天。', 'openai', 'chatgpt', 'team'],
+    ['Claude 6.25X【质保订阅】封号不保 席位成品号',
+      'Claude Team成品高级席位，额度是Pro的6.25倍。交付的是成品号，不是拉买家自己的账号。', 'anthropic', 'claude', 'team_5x'],
+  ]) {
+    const raw = { id: 'reviewed-team', name: name!, spec: '', sourceData: { evidence: evidence! } };
+    const input = format === 'raw' ? raw : buildExtractionPayload(raw);
+    const identity = { family: family!, product: product!, tier: tier! };
+    assert.deepEqual(policy.assessProductEvidence(input, format).identity, identity, name);
+    assert.equal(policy.identityEvidenceConflict(identity, input, format), null, name);
+  }
+});
+
+test('quota context never erases a sold owner account, conflicting seat tier or an unrelated mailbox', () => {
+  for (const raw of [
+    { name: '10X Team母号账号', sourceData: { evidence: '实际交付Team 10x母号，附带2x活动。' } },
+    { name: '10X 真车头 | 2X Team 单席位', sourceData: { evidence: '实际交付Premium席位。2X双倍用量为活动权益。' } },
+    { name: 'Team 2x 席位', sourceData: { evidence: '套餐档位2x；没有活动信息。' } },
+    { name: 'Team 2x 正式套餐', sourceData: { evidence: '2x是正式套餐，活动赠送10x用量。' } },
+    { name: 'Team 2x 席位', sourceData: { evidence: '不参加2x用量活动。' } },
+    { name: 'Team 5x首车用 Gmail 邮箱', sourceData: { evidence: '仅出售邮箱账号，不提供任何Team订阅。' } },
+    { name: 'Claude Max 6.25X账号' },
+    { name: 'Claude 6.25X账号', sourceData: { evidence: '没有说明套餐类型。' } },
+  ]) for (const format of ['raw', 'text'] as const) {
+    const input = format === 'raw' ? raw : buildExtractionPayload({ id: 'quota-counterexample', spec: '', ...raw });
+    assert.ok(policy.identityEvidenceConflict({ family: 'openai', product: 'chatgpt', tier: 'team' }, input, format), raw.name);
+    assert.ok(policy.identityEvidenceConflict({ family: 'anthropic', product: 'claude', tier: 'team_5x' }, input, format), raw.name);
+  }
+});
+
+test('a promotional allowance cannot relabel an explicitly different numeric seat plan', () => {
+  for (const format of ['raw', 'text'] as const) {
+    const raw = { name: 'ChatGPT Team 2x 正式套餐账号', spec: '', sourceData: { evidence: '2x是正式套餐，活动赠送10x用量。' } };
+    const input = format === 'raw' ? raw : buildExtractionPayload({ id: 'promotion-not-plan', ...raw });
+    assert.equal(policy.assessProductEvidence(input, format).kind, 'ambiguous');
+  }
+});
+
+for (const format of ['raw', 'text'] as const) test('reviewed quota boundaries preserve formal-plan assertions and negated seat selection: ' + format, () => {
+  const cases = [
+    {
+      raw: { name: 'ChatGPT Team 2x 正式套餐账号', spec: '',
+        sourceData: { evidence: '实际交付Team 2x正式套餐账号。限时活动赠送2x用量。' } },
+      expectedKind: 'ambiguous', rejected: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    },
+    {
+      raw: { name: '10X 真车头 | ChatGPT Team账号', spec: '整车母号（非单席位）',
+        sourceData: { evidence: '实际交付车头账号，管理员可自行管理成员。' } },
+      expectedKind: 'account', expectedTier: 'team_5x', rejected: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    },
+    {
+      raw: { name: 'Claude Team 高级席位 6.25X账号', spec: '标准席位',
+        sourceData: { evidence: '实际交付Team标准席位账号。' } },
+      expectedKind: 'ambiguous', rejected: { family: 'anthropic', product: 'claude', tier: 'team_5x' },
+    },
+  ];
+  for (const { raw, expectedKind, expectedTier, rejected } of cases) {
+    const input = format === 'raw' ? raw : buildExtractionPayload({ id: 'review-boundary', ...raw });
+    const assessment = policy.assessProductEvidence(input, format);
+    assert.equal(assessment.kind, expectedKind, raw.name);
+    if (expectedTier) assert.equal(assessment.identity?.tier, expectedTier);
+    assert.ok(policy.identityEvidenceConflict(rejected, input, format), raw.name);
+  }
+});
+
+for (const [label, raw, identity] of [
+  ['negated owner delivery',
+    { name: '10X 真车头 | 2X Team 单席位', spec: '',
+      sourceData: { evidence: '实际交付的不是车头账号，而是标准单席位。2X用量为限时活动。' } },
+    { family: 'openai', product: 'chatgpt', tier: 'team' }],
+  ['negated advanced seat selection',
+    { name: 'Claude Team标准席位账号', spec: '标准席位（非高级席位）', sourceData: {} },
+    { family: 'anthropic', product: 'claude', tier: 'team' }],
+  ['promotional quota in selected spec',
+    { name: 'ChatGPT Team 标准席位账号', spec: '限时活动2x用量',
+      sourceData: { evidence: '实际交付Team标准席位账号。' } },
+    { family: 'openai', product: 'chatgpt', tier: 'team' }],
+  ['negated compound owner delivery',
+    { name: '10X 真车头 | 2X Team 单席位', spec: '',
+      sourceData: { evidence: '实际交付的不是车头母号，而是标准单席位。2X用量为限时活动。' } },
+    { family: 'openai', product: 'chatgpt', tier: 'team' }],
+] as const) for (const format of ['raw', 'text'] as const) test(`${label} respects its local scope: ${format}`, () => {
+  const input = format === 'raw' ? raw : buildExtractionPayload({ id: 'local-quota-scope', ...raw });
+  assert.deepEqual(policy.assessProductEvidence(input, format).identity, identity);
+  assert.equal(policy.identityEvidenceConflict(identity, input, format), null);
+});
+
+test('an explicit formal quota tier stays unknown even when a promotion repeats its number', () => {
+  const raw = { name: 'ChatGPT Team账号', spec: '正式套餐为2x用量档',
+    sourceData: { evidence: '实际交付Team 2x用量档账号。限时活动赠送2x用量。' } };
+  for (const format of ['raw', 'text'] as const) {
+    const input = format === 'raw' ? raw : buildExtractionPayload({ id: 'formal-quota', ...raw });
+    assert.equal(policy.assessProductEvidence(input, format).kind, 'ambiguous');
+  }
+});
+
 test('Claude renamed plans retain existing catalog keys', () => {
   for (const [tier, expected] of [
     ['Ultra', 'max_20x'], ['Claude Ultra', 'max_20x'], ['Ultra 10x', 'max_20x'],
@@ -602,6 +702,15 @@ test('account evidence recognizes official plans and business aliases', () => {
     const result = policy.assessProductEvidence({ name });
     assert.equal(result.kind, 'account', name);
     assert.deepEqual(result.identity, expected, name);
+  }
+});
+
+test('standard and premium Team tiers conflict regardless of token order', () => {
+  for (const name of ['Claude Team Standard 5x 席位', 'Claude Team 5x Standard 席位',
+    'ChatGPT Team 标准席位 5x', 'ChatGPT Team 5x 标准席位']) {
+    for (const format of ['raw', 'text'] as const) {
+      assert.equal(policy.assessProductEvidence({ name }, format).kind, 'ambiguous', name);
+    }
   }
 });
 

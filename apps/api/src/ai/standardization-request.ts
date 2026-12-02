@@ -6,7 +6,11 @@ import { buildModelRequestOptions, readModelRequestOptions, type ModelRequestOpt
 import { OFFER_EVIDENCE_POLICY } from './offer-evidence-policy.js';
 import { projectSemanticEvidence } from './evidence-projection.js';
 
-export const STANDARDIZATION_PROMPT_VERSION = 'standardization-match-prompt-20261123-v3';
+export const STANDARDIZATION_PROMPT_VERSION = 'standardization-match-prompt-20261203-v5';
+export const SOLD_IDENTITY_EVIDENCE_POLICY = `Establish the sold object's role before comparing candidate names. An email provider used to register or sign in to a subscription account, and passwords or 2FA used to access it, are delivery facts; they do not establish a separately sold mailbox. Conversely, a mailbox merely usable to register a subscription is not an activated subscription.
+Apply the title-first evidence policy before comparing plan claims. Apply plan names and multipliers to the sold account or seat named by the title. An organizer/owner account's tier, promotional usage boost, speed multiplier or comparison to another plan does not establish the purchased seat's tier. Keep unresolved conflicts within the title unresolved; lower-priority claims must not replace an explicit title identity.
+Catalog convention: when a subscription offer names a plan such as Plus, Pro, Team, Business or Team Premium but does not declare the sold subscription's brand, default the brand to OpenAI ChatGPT. Thus unbranded Plus means ChatGPT Plus, and unbranded Team means ChatGPT Team, not Gemini Plus or Claude Team. An explicit sold-brand claim such as Gemini/Google AI or Claude/Anthropic takes precedence over this default under the title-first evidence policy. A Google/Gmail login mailbox is not a Gemini subscription claim; supported models, comparisons and candidate availability do not declare the sold brand. If the product and plan are established but no allowed ChatGPT candidate fits, return candidate_unavailable rather than choosing another brand. This convention resolves only an omitted brand: it does not invent a missing plan or multiplier, resolve conflicting sold-brand claims, or turn a mailbox, tool or eligibility-only offer into a subscription.
+Cite the source establishing the sold product and applicable plan. A matching provider word or multiplier in a credential, prerequisite or other party's benefits is not sufficient evidence for that mapping.`;
 export interface StandardizationRequest {
   readonly model: string;
   readonly candidates: readonly CandidateDocument[];
@@ -106,6 +110,7 @@ ${request.repairFeedback ? `This is one correction attempt after a completed ind
 ${alias ? `The opaque catalog name token ${alias} represents one exact source name segment. Preserve it verbatim in citation paths and quotes; do not translate, shorten or infer its meaning. Matching tokens in items and candidates refer to the same name segment.\n` : ''}
 # Matching
 ${OFFER_EVIDENCE_POLICY}
+${SOLD_IDENTITY_EVIDENCE_POLICY}
 Read the full current source, including the selected specification, negations, conditions and conflicting product claims. Select an existing definition only when it describes the actual sold product and plan. Unknown or ambiguous product identity means null.
 Spelling variants and genuine synonyms can describe the same product. Regions, subscription terms, channels, seat counts, delivery formats, credentials and warranty terms are attributes; they do not create standard products. Missing optional attributes alone does not prevent a match. Delivery as JSON or account credentials does not by itself change the underlying product.
 Distinguish buyer prerequisites from sold products: a buyer supplying a Free account for the seller to activate Plus is buying Plus. A delivered activated subscription is different from an eligibility or checkout link that excludes subscription fees.

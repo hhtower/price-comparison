@@ -16,6 +16,7 @@ import { AuthGuard } from '../auth/auth.guard.js';
 import type { JsonValue } from '../database/types.js';
 import { parsePositiveBigint } from '../common/pagination.js';
 import { ProductsService } from './products.service.js';
+import { ProductAssignmentCorrectionDto } from './product-assignment-correction.dto.js';
 import { productMapKey, type Product, type ProductUpsert } from './products.repository.js';
 
 class ProductUpsertDto {
@@ -106,7 +107,13 @@ class ProductPatchDto {
 
 class ProductTagDto { @IsString() name!: string; @Allow() value!: unknown }
 class ProductTagsDto { @IsArray() @ValidateNested({ each: true }) @Type(() => ProductTagDto) items!: ProductTagDto[] }
-class StandardProductAssignmentDto { @IsOptional() @IsString() standardProductId?: string | null; @IsOptional() @IsBoolean() confirmEvidenceConflict?: boolean }
+class StandardProductAssignmentDto {
+  @IsOptional() @IsString() standardProductId?: string | null;
+  @IsOptional() @IsBoolean() confirmEvidenceConflict?: boolean;
+  @ValidateIf((_, value) => value !== undefined)
+  @IsObject() @ValidateNested() @Type(() => ProductAssignmentCorrectionDto)
+  correction?: ProductAssignmentCorrectionDto;
+}
 
 @Controller({ path: 'admin/products', version: '1' })
 @UseGuards(AuthGuard)
@@ -171,8 +178,8 @@ export class ProductsController {
   @Put(':id/standard-product')
   async assignStandardProduct(@Param('id') id: string, @Body(new ValidationPipe({ expectedType: StandardProductAssignmentDto, transform: true, whitelist: true, forbidNonWhitelisted: true })) body: StandardProductAssignmentDto) {
     const standardProductId = body.standardProductId == null ? null : parsePositiveBigint(body.standardProductId, 'standardProductId');
-    await this.service.assignStandardProduct(parsePositiveBigint(id), standardProductId, body.confirmEvidenceConflict ?? false);
-    return { ok: true };
+    const result = await this.service.assignStandardProduct(parsePositiveBigint(id), standardProductId, body.confirmEvidenceConflict ?? false, body.correction);
+    return result ?? { ok: true };
   }
 
 }

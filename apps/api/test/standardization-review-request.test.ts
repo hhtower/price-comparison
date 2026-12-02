@@ -5,6 +5,7 @@ import { parseStandardizationProtocolResponse, standardizationProposal, STANDARD
 import { buildStandardizationReviewRequest, parseStandardizationReviewResponse, planStandardizationReviewRequests,
   isReviewableStandardizationDecision } from '../src/ai/standardization-review-request.js';
 import { estimateStandardizationRequest } from '../src/ai/standardization-request.js';
+import { buildStandardizationRequest, SOLD_IDENTITY_EVIDENCE_POLICY } from '../src/ai/standardization-request.js';
 
 const request = { model: 'mock', candidates: [
   { id: '91', family: 'openai', product: 'chatgpt', tier: 'plus', aliases: [] },
@@ -26,6 +27,16 @@ const votes = (approved = true) => ({ items: wire.items.map(item => ({
   id: item.id, approved, code: approved ? null : 'source_conflict', evidence: approved ? [] : item.evidence,
 })) });
 const limits = { maxRequestBytes: 1_000_000, maxContextTokens: 1_000_000, outputReserveTokens: 1024 };
+
+test('generation and independent review share title-first sale evidence without losing source context', () => {
+  const generated = buildStandardizationRequest(request);
+  const reviewed = buildStandardizationReviewRequest(request, proposals());
+  for (const built of [generated, reviewed]) {
+    assert.ok(built.messages[0]!.content.includes(SOLD_IDENTITY_EVIDENCE_POLICY));
+    assert.match(built.messages[0]!.content, /title-first evidence policy/);
+    assert.match(built.messages[1]!.content, /Full current evidence/);
+  }
+});
 
 test('review sends only exact proposed mappings, approved candidates and complete current source', () => {
   const source = proposals();

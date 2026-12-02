@@ -228,12 +228,27 @@ test('independent regression labels and case bank never enter model messages', (
   assert.ok(membershipFeatureCases.length >= 29);
   for (const fixture of membershipFeatureCases) {
     const input = { id: fixture.id, name: fixture.name, spec: fixture.spec };
-    const request = buildMembershipFeatureRequest([input], 'mock');
-    assert.equal(request.messages[0]!.content, canonical);
-    assert.ok(!canonical.includes(JSON.stringify(fixture.name)), `Evaluation case leaked: ${fixture.id}`);
-    const data = JSON.parse(request.messages[1]!.content);
-    assert.deepEqual(data, { inputs: [{ ...encodeMembershipFeatureInput(input), id: '1' }], requiredIds: ['1'] });
-    assert.doesNotMatch(request.messages[1]!.content, /expectedKind|proposedKind|reviewCode|"reason"/u);
+    const proposal = { id: input.id, membershipKind: fixture.proposedKind, refs: [0, 1] };
+    const requests = [
+      buildMembershipFeatureRequest([input], 'mock'),
+      buildMembershipFeatureReviewRequest([input], { items: [proposal] }, 'mock'),
+    ];
+    if (fixture.reviewCode) requests.push(buildMembershipFeatureRequest([input], 'mock', [{
+      productId: BigInt(input.id), membershipKind: fixture.proposedKind, membershipRefs: [0, 1],
+      tags: [], rejectedTags: [], reviewed: true, classificationReviewed: false,
+      membershipReview: { classificationDecision: false, code: fixture.reviewCode, refs: [0, 1] },
+    }]));
+    assert.equal(requests[0]!.messages[0]!.content, canonical);
+    for (const request of requests) {
+      assert.ok(!request.messages[0]!.content.includes(JSON.stringify(fixture.name)), `Evaluation case leaked: ${fixture.id}`);
+      const data = JSON.parse(request.messages[1]!.content);
+      assert.deepEqual(data.inputs, [{ id: '1', name: fixture.name, lines: [
+        { n: 0, path: 'name', text: fixture.name }, { n: 1, path: 'spec', text: fixture.spec },
+      ] }]);
+      assert.deepEqual(data.requiredIds, ['1']);
+      assert.doesNotMatch(request.messages[1]!.content, /expectedKind|proposedKind|reviewCode|"reason"/u);
+    }
+    assert.deepEqual(JSON.parse(requests[1]!.messages[1]!.content).proposals.items, [{ ...proposal, id: '1' }]);
   }
 });
 
