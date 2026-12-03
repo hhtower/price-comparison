@@ -15,10 +15,17 @@ const standardProductId = process.argv[2];
 const scenarios: { name: string; facets?: boolean; query: CatalogQuery }[] = standardProductId ? [
   { name: 'short-term offers', query: { standardProductId, search: '长效', membershipKinds: ['short_term'], detailKind: 'offers', detailPageSize: 12, tags: [], limit: 1 } },
   { name: 'top-up shops', query: { standardProductId, search: '长效', membershipKinds: ['top_up'], detailKind: 'shops', detailPageSize: 12, tags: [], limit: 1 } },
+  { name: 'sales offers', query: { standardProductId, offerSort: 'sales', detailKind: 'offers', detailPageSize: 12, tags: [], limit: 1 } },
+  { name: 'sales shops', query: { standardProductId, offerSort: 'sales', detailKind: 'shops', detailPageSize: 12, tags: [], limit: 1 } },
 ] : [
   { name: 'home', query: { tags: [], limit: 20 } },
   { name: 'openai', query: { platform: 'openai', tags: [], limit: 20 } },
   { name: 'newcomer', query: { newcomer: true, tags: [], limit: 20 } },
+  { name: 'sales home', query: { offerSort: 'sales', tags: [], limit: 20 } },
+  { name: 'sales openai', query: { offerSort: 'sales', platform: 'openai', tags: [], limit: 20 } },
+  { name: 'sales newcomer', query: { offerSort: 'sales', newcomer: true, tags: [], limit: 20 } },
+  { name: 'sales price filter', query: { offerSort: 'sales', priceMax: '100', tags: [], limit: 20 } },
+  { name: 'sales duration filter', query: { offerSort: 'sales', tags: [{ name: 'duration', value: 30 }], limit: 20 } },
   { name: 'facets', facets: true, query: { tags: [], limit: 20 } },
   { name: 'newcomer facets', facets: true, query: { newcomer: true, tags: [], limit: 20 } },
 ];
@@ -37,7 +44,8 @@ try {
     }
     const samples: { planning: number; execution: number; total: number }[] = [];
     for (let run = 0; run <= 20; run += 1) {
-      const plan = await (scenario.facets ? repository.explainFacets(scenario.query) : repository.explain(scenario.query)) as
+      // Keep statement timings without charging the benchmark for a clock read at every plan node.
+      const plan = await (scenario.facets ? repository.explainFacets(scenario.query, false) : repository.explain(scenario.query, false)) as
         { 'Planning Time': number; 'Execution Time': number }[];
       const planning = plan[0]?.['Planning Time'], execution = plan[0]?.['Execution Time'];
       assert.ok(Number.isFinite(planning) && Number.isFinite(execution), 'EXPLAIN must return database timings');

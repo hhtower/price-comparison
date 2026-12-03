@@ -15,14 +15,17 @@ export async function publishNextCatalogChange(database: Kysely<DatabaseSchema>,
     let change = (await sql<{ shop_id: bigint | null; standard_product_id: bigint | null }>`
       select shop_id, standard_product_id from catalog_projection_changes
       order by (shop_id is not null), id limit 1`.execute(tx)).rows[0];
-    if (!change) {
+    if (!change || change.standard_product_id === null) {
       const missing = (await sql<{ standard_product_id: bigint }>`select standard_product_id
         from catalog_read_shop_totals where membership_policy_version is distinct from ${membershipGroupingVersion()}
+          or sales_winner_id is null
         limit 1`.execute(tx)).rows[0];
-      if (!missing) return false;
-      await sql`insert into catalog_projection_changes (standard_product_id) values (${missing.standard_product_id})`.execute(tx);
-      change = { shop_id: null, standard_product_id: missing.standard_product_id };
+      if (missing) {
+        await sql`insert into catalog_projection_changes (standard_product_id) values (${missing.standard_product_id})`.execute(tx);
+        change = { shop_id: null, standard_product_id: missing.standard_product_id };
+      }
     }
+    if (!change) return false;
     const predicate = change.shop_id !== null ? sql`shop_id = ${change.shop_id}`
       : change.standard_product_id !== null ? sql`standard_product_id = ${change.standard_product_id}` : sql`coverage`;
     // Only acknowledge events visible to this snapshot, including out-of-order commits.
@@ -61,19 +64,26 @@ export async function publishNextCatalogChange(database: Kysely<DatabaseSchema>,
       const id = change.standard_product_id!;
       await sql`delete from catalog_read_shop_totals where standard_product_id = ${id}`.execute(tx);
       await sql`insert into catalog_read_shop_totals
-          (standard_product_id, shop_id, currency, min_price, latest_captured_at, product_count, winner_id, membership_policy_version)
+          (standard_product_id, shop_id, currency, min_price, latest_captured_at, product_count, winner_id,
+            membership_policy_version, sales_winner_id, sales_count, sales_price)
         select standard_product_id, shop_id, currency, min(price), max(captured_at), count(*)::int,
-          (array_agg(product_id order by price, product_id))[1], ${membershipGroupingVersion()}
+          (array_agg(product_id order by price, product_id))[1], ${membershipGroupingVersion()},
+          (array_agg(product_id order by sold_count desc nulls last, price, product_id))[1],
+          (array_agg(sold_count order by sold_count desc nulls last, price, product_id))[1],
+          (array_agg(price order by sold_count desc nulls last, price, product_id))[1]
         from catalog_read_offer_prices where standard_product_id = ${id} and available
         group by standard_product_id, shop_id, currency`.execute(tx);
       await sql`delete from catalog_read_membership_totals where standard_product_id = ${id}`.execute(tx);
       await sql`insert into catalog_read_membership_totals
           (standard_product_id, shop_id, currency, membership_kind, min_price, max_price,
-            latest_captured_at, product_count, winner_id)
+            latest_captured_at, product_count, winner_id, sales_winner_id, sales_count, sales_price)
         select r.standard_product_id, r.shop_id, r.currency, coalesce(grouped.kind, 'unclassified'),
           min(r.price), max(r.price), max(r.captured_at), count(*)::int,
           (array_agg(r.product_id order by r.price nulls last,
-            case when r.price is null then r.captured_at end desc, r.product_id))[1]
+            case when r.price is null then r.captured_at end desc, r.product_id))[1],
+          (array_agg(r.product_id order by r.sold_count desc nulls last, r.price, r.product_id))[1],
+          (array_agg(r.sold_count order by r.sold_count desc nulls last, r.price, r.product_id))[1],
+          (array_agg(r.price order by r.sold_count desc nulls last, r.price, r.product_id))[1]
         from catalog_read_offer_prices r
         join standard_products sp on sp.id = r.standard_product_id
         left join catalog_membership_kinds mk on mk.product_id = r.product_id

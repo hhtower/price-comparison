@@ -22,6 +22,7 @@ import { publishNextCatalogChange } from '../src/catalog/catalog-projection.js';
 import { TEXT_REVIEW_VERSION } from '../src/shops/shop-text-review.js';
 import { AdminRepository } from '../src/admin/admin.repository.js';
 import { up as addSoldCount, down as removeSoldCount } from '../src/database/migrations/072_offer_sold_count_20261203.js';
+import { up as addSalesRanking, down as removeSalesRanking } from '../src/database/migrations/074_catalog_sales_ranking_20261203.js';
 
 const quotePolicy = { now: () => Date.now(), ttlMs: 3 * 3_600_000 };
 
@@ -198,9 +199,11 @@ describe('catalog SQL read model', () => {
       from unnest(array['refresh_catalog_read_offers(bigint[])', 'catalog_read_offers_offers_changed()']) signature
       order by signature`.execute(database)).rows;
     const original = await definitions();
+    await removeSalesRanking(database as Kysely<unknown>);
     await removeSoldCount(database as Kysely<unknown>);
     await database.updateTable('offers').set({ stock_quantity: 17 }).where('idempotency_key', '=', 'one-new').execute();
     await addSoldCount(database as Kysely<unknown>);
+    await addSalesRanking(database as Kysely<unknown>);
     assert.deepEqual(await definitions(), original);
     const item = (await readPublished({ tags: [], limit: 20, standardProductId: String(standardOne) })).items[0]!;
     assert.equal(item.offers[0]?.stockQuantity, 17);
@@ -259,6 +262,82 @@ describe('catalog SQL read model', () => {
         assert.equal(detailOffers(next)[0]?.productId, String(productOne));
       }
     }
+  });
+
+  test('published sales previews fetch full quote payloads only after selecting winners and the minimum', async () => {
+    for (let merchant = 0; merchant < 3; merchant++) {
+      const shop = await database.insertInto('shops').values({ name: `Sales plan ${merchant}`, platform: 'alpha',
+        url: `https://sales-plan-${merchant}.invalid` }).returning('id').executeTakeFirstOrThrow();
+      for (let sku = 0; sku < 8; sku++) {
+        const id = await addSku(shop.id, `plan-${merchant}-${sku}`, String(20 + merchant * 8 + sku));
+        await database.updateTable('offers').set({ sold_count: sku }).where('product_id', '=', id).execute();
+      }
+    }
+    await publishChanges();
+    const query = { standardProductId: String(standardOne), offerSort: 'sales', tags: [], limit: 1 } as const;
+    const item = (await repository.search(query)).items[0]!;
+    assert.equal(item.offers.length, 4);
+    assert.equal(item.minOffer?.productId, String(productOne));
+    const plan: any = await repository.explain(query);
+    let payloadRows = 0;
+    const walk = (node: any) => {
+      if (node['Relation Name'] === 'catalog_read_offers') {
+        payloadRows += node['Actual Rows'] * node['Actual Loops'];
+      }
+      for (const child of node.Plans ?? []) walk(child);
+    };
+    walk(plan[0].Plan);
+    assert.ok(payloadRows <= 5, `four preview quotes and one minimum need at most five payloads, read ${payloadRows}`);
+  });
+
+  test('sales winners remain current before publication and while new summaries await backfill', async () => {
+    await database.updateTable('offers').set({ sold_count: 10 }).where('idempotency_key', '=', 'one-new').execute();
+    await database.updateTable('offers').set({ stock_available: true, price: '30', settlement_price: '30',
+      settlement_total_amount: '30', sold_count: 100 }).where('idempotency_key', '=', 'three-out').execute();
+    const query = { standardProductId: String(standardOne), offerSort: 'sales', tags: [], limit: 1 } as const;
+    assert.equal((await readPublished(query)).items[0]?.offers[0]?.productId, String(productThree));
+    await database.updateTable('offers').set({ sold_count: 200 }).where('idempotency_key', '=', 'one-new').execute();
+    const unpublished = await repository.search(query);
+    assert.equal(unpublished.items[0]?.offers[0]?.productId, String(productOne));
+    assert.deepEqual(await readPublished(query), unpublished);
+    await removeSalesRanking(database as Kysely<unknown>);
+    await addSalesRanking(database as Kysely<unknown>);
+    assert.deepEqual(await repository.search(query), unpublished);
+    assert.deepEqual(await readPublished(query), unpublished);
+  });
+
+  test('live sales selection keeps zero, exact prices and bigint identity tie-breaks', async () => {
+    await publishChanges();
+    const lower = 9007199254740992n, higher = lower + 1n;
+    for (const id of [higher, lower]) {
+      await database.insertInto('products').values({ id, shop_id: shopOne, external_id: `large-${id}`,
+        name: 'Exact sales tie', normalized_key: `large-${id}`, url: `https://catalog-shop.invalid/${id}` }).execute();
+      await database.insertInto('standard_product_members').values({ standard_product_id: standardOne,
+        product_id: id, publication_state: 'published', assignment_source: 'ai' }).execute();
+      await database.insertInto('offers').values({ product_id: id, idempotency_key: `large-${id}`,
+        price: '10.01', currency: 'CNY', captured_at: new Date(), stock_available: true, sold_count: 0 }).execute();
+    }
+    const query = { standardProductId: String(standardOne), offerSort: 'sales', tags: [], limit: 1 } as const;
+    assert.equal((await repository.search(query)).items[0]?.offers[0]?.productId, String(lower));
+    assert.equal((await readPublished(query)).items[0]?.offers[0]?.productId, String(lower));
+    await database.updateTable('offers').set({ price: '10.02' }).where('product_id', '=', lower).execute();
+    const changed = (await repository.search(query)).items[0]!;
+    assert.equal(changed.offers[0]?.productId, String(higher));
+    assert.equal(changed.offers[0]?.price, '10.01');
+    assert.equal(changed.minOffer?.productId, String(productOne));
+  });
+
+  test('pending sales rankings include a newly published shop before summary refresh', async () => {
+    await publishChanges();
+    const shop = await database.insertInto('shops').values({ name: 'New sales leader', platform: 'alpha',
+      url: 'https://new-sales-leader.invalid' }).returning('id').executeTakeFirstOrThrow();
+    const product = await addSku(shop.id, 'new-sales-leader', '1');
+    await database.updateTable('offers').set({ sold_count: 500 }).where('product_id', '=', product).execute();
+    const query = { standardProductId: String(standardOne), offerSort: 'sales', tags: [], limit: 1 } as const;
+    const pending = (await repository.search(query)).items[0]!;
+    assert.equal(pending.offers[0]?.productId, String(product));
+    assert.equal(pending.minOffer?.productId, String(product));
+    assert.deepEqual((await readPublished(query)).items[0]?.offers, pending.offers);
   });
 
   test('global search matches Plus by standard identity, not merchant text or shop names', async () => {
