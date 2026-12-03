@@ -11,14 +11,14 @@ vi.mock('react-virtuoso', () => ({ Virtuoso: ({ data, itemContent, endReached, t
 } }));
 
 const quote = id => ({ productId: String(id), shopId: String(id), shop: '商铺' + id, name: '报价' + id,
-  shopScore: id === 0 ? '0.00' : id === 1 || id === 3 ? '33.75' : id === 4 ? 0 : id === 5 ? '12.50' : id === 6 ? '20.00' : null,
+  shopScore: id === 0 ? '0.00' : id === 1 || id === 3 ? '23.75' : id === 4 ? 0 : id === 5 ? '12.50' : id === 6 ? '20.00' : null,
   shopScoreDetails: id === 0 ? { deposit: { amountMinor: 0, currency: 'CNY', contribution: '0.00' }, volume: null }
-    : id === 1 ? { deposit: { amountMinor: 10000, currency: 'CNY', contribution: '18.75' }, volume: { count: 1000, unit: 'people', contribution: '15.00' } }
+    : id === 1 ? { deposit: { amountMinor: 10000, currency: 'CNY', contribution: '18.75' }, volume: { count: 1000, unit: 'people', contribution: '5.00' } }
       : id === 5 ? { deposit: null, volume: null, text: { reviewed: 2, total: 4, disclosureContribution: '11.50', consistencyContribution: '1.00' } } : null,
   shopScoreExpiresAt: id === 3 ? '2000-01-01T00:00:00Z' : null,
   price: id + 10, currency: 'CNY', priceStatus: 'verified', priceExpiresAt: '2099-01-01T00:00:00Z', tags: [] });
 const item = { id: '42', name: '商品', platform: 'openai', productCount: 25, shopCount: 25, offers: [quote(0)] };
-function mockApi({ failNext = false, empty = false } = {}) {
+function mockApi({ failNext = false, empty = false, quoteOverrides = {} } = {}) {
   const calls = [];
   vi.stubGlobal('fetch', vi.fn(async (input, options) => {
     const url = new URL(input, 'http://localhost');
@@ -28,7 +28,9 @@ function mockApi({ failNext = false, empty = false } = {}) {
     if (failNext && page === 1) { failNext = false; return new Response(null, { status: 503 }); }
     const total = empty ? 0 : url.searchParams.get('q') || url.searchParams.get('shopId') ? 2 : 25;
     const size = Number(url.searchParams.get('detailPageSize'));
-    const offers = Array.from({ length: Math.max(0, Math.min(size, total - page * size)) }, (_, index) => quote(page * size + index));
+    const offers = Array.from({ length: Math.max(0, Math.min(size, total - page * size)) }, (_, index) => ({
+      ...quote(page * size + index), ...quoteOverrides[page * size + index],
+    }));
     const entries = url.searchParams.get('detailKind') === 'shops' ? offers.map(offer => ({ key: offer.shopId, name: offer.shop, count: 2, offer })) : offers;
     return Response.json({ items: [{ ...item, detail: { kind: url.searchParams.get('detailKind'), page, pageSize: size, total, entries } }] });
   }));
@@ -66,10 +68,10 @@ test.each(['offers', 'shops'])('empty paginated %s show the server count without
 
 test.each(['offers', 'shops'])('%s label shop scores and omit absent scores without a placeholder', async kind => {
   mockApi(); const modal = await open(kind);
-  expect([...modal.querySelectorAll('.shop-score')].map(node => node.textContent)).toEqual(['评分 0', '评分 33.75', '评分 33.75', '评分 0', '评分 12.5', '评分 20']);
+  expect([...modal.querySelectorAll('.shop-score')].map(node => node.textContent)).toEqual(['评分 0', '评分 23.75', '评分 23.75', '评分 0', '评分 12.5', '评分 20']);
   expect(modal.querySelector('.shop-score')).not.toHaveAttribute('title');
   expect(within(modal).getByText('商铺2').closest(kind === 'shops' ? 'strong' : '.offer-shop-identity').querySelector('.shop-score')).toBeNull();
-  expect(within(modal).getByText('商铺3').closest(kind === 'shops' ? 'strong' : '.offer-shop-identity').querySelector('.shop-score')).toHaveTextContent('评分 33.75');
+  expect(within(modal).getByText('商铺3').closest(kind === 'shops' ? 'strong' : '.offer-shop-identity').querySelector('.shop-score')).toHaveTextContent('评分 23.75');
   expect(within(modal).queryByText(/商铺评分|暂无评分|\/100/)).not.toBeInTheDocument();
 });
 
@@ -91,7 +93,9 @@ test.each(['offers', 'shops'])('%s score badges explain the score without openin
   let explanation = screen.getByRole('dialog', { name: '商铺评分说明' });
   expect(within(explanation).getByText('0 / 100')).toBeInTheDocument();
   expect(within(explanation).getByRole('row', { name: '押金 0 元 0 分' })).toBeInTheDocument();
-  expect(within(explanation).getByRole('row', { name: '公示销量 未取得 —' })).toBeInTheDocument();
+  expect(within(explanation).getByRole('row', { name: '全店销量 未取得 —' })).toBeInTheDocument();
+  expect(within(explanation).getByRole('row', { name: '商品销量 未取得 —' })).toBeInTheDocument();
+  expect(within(explanation).queryByText(/销售数据未经/)).not.toBeInTheDocument();
   expect(within(explanation).getByRole('row', { name: '信息披露 未取得 —' })).toBeInTheDocument();
   expect(within(explanation).getByRole('row', { name: '描述一致性 未取得 —' })).toBeInTheDocument();
   expect(within(explanation).queryByText(/商品说明披露|履约保证|分数越高/)).not.toBeInTheDocument();
@@ -108,14 +112,46 @@ test.each(['offers', 'shops'])('%s score badges explain the score without openin
     expect(score).toHaveFocus();
   }
   expect(score).toHaveTextContent(/^评分 0$/);
-  fireEvent.click(within(modal).getAllByRole('button', { name: '商铺评分 33.75' })[0]);
+  fireEvent.click(within(modal).getAllByRole('button', { name: '商铺评分 23.75' })[0]);
   explanation = screen.getByRole('dialog', { name: '商铺评分说明' });
   expect(within(explanation).getByRole('row', { name: '押金 100 元 18.75 分' })).toBeInTheDocument();
-  expect(within(explanation).getByRole('row', { name: '公示销量 1,000 15 分' })).toBeInTheDocument();
-  expect(within(explanation).queryByText(/人付款/)).not.toBeInTheDocument();
+  expect(within(explanation).getByRole('row', { name: '全店销量 1,000 人 5 分' })).toBeInTheDocument();
+  expect(within(explanation).getByText('销售数据未经真实性核验。')).toBeInTheDocument();
   fireEvent.click(within(explanation).getByRole('button', { name: '关闭评分说明' }));
   expect(calls).toHaveLength(requests);
   expect(within(modal).queryByText(/商铺评分|暂无评分|\/100/)).not.toBeInTheDocument();
+});
+
+test.each([
+  { label: 'observed product evidence', productSales: { total: 4, observed: 2, contribution: '5.00' },
+    row: '商品销量 已取得 2 / 4 件商品 5 分', note: true },
+  { label: 'observed zero sales', productSales: { total: 1, observed: 1, contribution: '0.00' },
+    row: '商品销量 已取得 1 / 1 件商品 0 分', note: true },
+  { label: 'no usable product evidence', productSales: { total: 4, observed: 0, contribution: '0.00' },
+    row: '商品销量 已取得 0 / 4 件商品 0 分', note: false },
+  { label: 'empty product snapshot', productSales: { total: 0, observed: 0, contribution: '0.00' },
+    row: '商品销量 已取得 0 / 0 件商品 0 分', note: false },
+  { label: 'absent product summary', productSales: undefined,
+    row: '商品销量 未取得 —', note: false },
+])('score dialog distinguishes $label', async ({ productSales, row, note }) => {
+  mockApi({ quoteOverrides: { 0: { shopScore: productSales?.contribution ?? '0.00',
+    shopScoreDetails: { deposit: null, volume: null, ...(productSales ? { productSales } : {}) } } } });
+  const modal = await open();
+  fireEvent.click(modal.querySelector('.shop-score'));
+  const dialog = screen.getByRole('dialog', { name: '商铺评分说明' });
+  expect(within(dialog).getByRole('row', { name: row })).toBeInTheDocument();
+  expect(within(dialog).getByRole('row', { name: '全店销量 未取得 —' })).toBeInTheDocument();
+  expect(Boolean(within(dialog).queryByText('销售数据未经真实性核验。'))).toBe(note);
+});
+
+test.each([0, 1000])('shop count %s retains its source metric without inventing units', async count => {
+  mockApi({ quoteOverrides: { 0: { shopScore: count ? '5.00' : '0.00',
+    shopScoreDetails: { deposit: null, volume: { count, unit: 'count', contribution: count ? '5.00' : '0.00' } } } } });
+  const modal = await open('shops');
+  fireEvent.click(modal.querySelector('.shop-score'));
+  const dialog = screen.getByRole('dialog', { name: '商铺评分说明' });
+  expect(within(dialog).getByRole('row', { name: count ? '全店销量 1,000（公示计数） 5 分' : '全店销量 0（公示计数） 0 分' })).toBeInTheDocument();
+  expect(within(dialog).getByText('销售数据未经真实性核验。')).toBeInTheDocument();
 });
 
 test.each(['offers', 'shops'])('modal %s append batches inside its own scroll container and stop at the end', async kind => {

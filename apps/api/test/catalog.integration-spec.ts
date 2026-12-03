@@ -16,7 +16,8 @@ import { assertCatalogPlan } from './fixtures/catalog-plan.js';
 import { isFilterableProductTag } from '@price-comparison/catalog/product-tag-policy';
 import { tagValueKey, type PurchaseTag, PURCHASE_ATTRIBUTE_DEFINITIONS } from '@price-comparison/catalog/purchase-attributes';
 import { defaultQuotePolicy } from '../src/catalog/quote-policy.js';
-import { mergeShopObservation } from '../src/shops/shop-rating.js';
+import { mergeShopObservation, summarizeProductSales } from '../src/shops/shop-rating.js';
+import { up as upgradeShopSalesRating, down as downgradeShopSalesRating } from '../src/database/migrations/073_shop_product_sales_rating_20261203.js';
 import { publishNextCatalogChange } from '../src/catalog/catalog-projection.js';
 import { TEXT_REVIEW_VERSION } from '../src/shops/shop-text-review.js';
 import { AdminRepository } from '../src/admin/admin.repository.js';
@@ -388,7 +389,7 @@ describe('catalog SQL read model', () => {
         return args.result;
       } });
     await assert.rejects(publishNextCatalogChange(broken), failure);
-    assert.equal((await repository.search({ tags: [], limit: 1 })).items[0]?.offers[0]?.shopScore, '15.00');
+    assert.equal((await repository.search({ tags: [], limit: 1 })).items[0]?.offers[0]?.shopScore, '5.00');
     assert.ok((await sql`select id from catalog_projection_changes`.execute(database)).rows.length);
     await publishChanges();
     assert.equal((await repository.search({ tags: [], limit: 1 })).items[0]?.offers[0]?.shopScore, '0.00');
@@ -513,11 +514,33 @@ describe('catalog SQL read model', () => {
     });
   });
 
+  test('shop rating migration retains observed facts and rebuilds one score per shop', async () => {
+    const source = { url: 'https://catalog-shop.invalid', protocol: 'dujiaoka' };
+    const state = mergeShopObservation(null, source, { deposit: { amountMinor: 10000, currency: 'CNY', purpose: null },
+      volume: 1000, counterDefinition: 'public_display_count', observedAt: new Date().toISOString() }, Date.now(),
+    summarizeProductSales('dujiaoka', [{ externalId: 'parent', price: '100', soldCount: 100 }]));
+    await database.updateTable('shops').set({ shop_rating: jsonb(state) }).where('id', '=', shopOne).execute();
+    await publishChanges();
+    await downgradeShopSalesRating(database as Kysely<unknown>);
+    const old = (await database.selectFrom('shops').select('shop_rating').where('id', '=', shopOne).executeTakeFirstOrThrow()).shop_rating;
+    assert.deepEqual(old, { policyId: 'shop-public-information-score-v2', sourceUrl: state.sourceUrl,
+      sourceProtocol: state.sourceProtocol, deposit: state.deposit, volume: state.volume });
+    assert.equal((await sql`select * from catalog_shop_ratings`.execute(database)).rows.length, 0);
+    await upgradeShopSalesRating(database as Kysely<unknown>);
+    const upgraded = (await database.selectFrom('shops').select('shop_rating').where('id', '=', shopOne).executeTakeFirstOrThrow()).shop_rating;
+    assert.deepEqual(upgraded, { ...state, productSales: null });
+    const pending = await sql<{ count: number }>`select count(*)::int count from catalog_projection_changes where shop_id = ${shopOne}`.execute(database);
+    assert.ok(pending.rows[0]!.count >= 1, 'append-only publication events retain both policy transitions');
+    const item = (await readPublished({ standardProductId: String(standardOne), tags: [], limit: 10 })).items[0]!;
+    assert.equal(item.offers[0]?.shopScore, '23.75');
+  });
+
   test('published shop scores stay identical across time and catalog shapes without exposing observations', async () => {
     const source = { url: 'https://catalog-shop.invalid', protocol: 'dujiaoka' };
     const now = Date.now();
     const state = mergeShopObservation(null, source, { deposit: { amountMinor: 10000, currency: 'CNY', purpose: null },
-      volume: 1000, counterDefinition: 'public_display_count', observedAt: new Date(now - 86_370_000).toISOString() }, now);
+      volume: 1000, counterDefinition: 'public_display_count', observedAt: new Date(now - 86_370_000).toISOString() }, now,
+    summarizeProductSales('dujiaoka', [{ externalId: 'rated-product', price: '100', soldCount: 100 }]));
     await database.updateTable('shops').set({ shop_rating: jsonb(state) }).where('id', '=', shopOne).execute();
     for (const input of [{}, { search: 'Widget' }, {},
       { standardProductId: String(standardOne), detailKind: 'offers' as const },
@@ -526,17 +549,18 @@ describe('catalog SQL read model', () => {
       const offers = page.items.flatMap(item => [...item.offers,
         ...(item.detail?.entries ?? []).map(entry => 'offer' in entry ? entry.offer : entry)]);
       assert.ok(offers.length > 0);
-      assert.ok(offers.every(offer => offer.shopScore === '33.75'));
+      assert.ok(offers.every(offer => offer.shopScore === '30.42'));
       for (const offer of offers) assert.deepEqual(offer.shopScoreDetails, {
         deposit: { amountMinor: 10000, currency: 'CNY', contribution: '18.75' },
-        volume: { count: 1000, unit: 'count', contribution: '15.00' },
+        volume: { count: 1000, unit: 'count', contribution: '5.00' },
+        productSales: { total: 1, observed: 1, contribution: '6.67' },
       });
       assert.equal(page.nextExpiryAt, null);
       assert.ok(!JSON.stringify(page).includes('_shopRating'));
       assert.ok(!JSON.stringify(page).includes('public_display_unverified'));
     }
     const later = new CatalogRepository(database, { ...quotePolicy, now: () => now + 30000 });
-    assert.ok((await later.search({ tags: [], limit: 10 })).items.every(item => item.offers.every(offer => offer.shopScore === '33.75' && offer.shopScoreExpiresAt === null)));
+    assert.ok((await later.search({ tags: [], limit: 10 })).items.every(item => item.offers.every(offer => offer.shopScore === '30.42' && offer.shopScoreExpiresAt === null)));
     await database.updateTable('shops').set({ name: 'Renamed' }).where('id', '=', shopOne).execute();
     assert.notEqual((await database.selectFrom('shops').select('shop_rating').where('id', '=', shopOne).executeTakeFirstOrThrow()).shop_rating, null);
     await database.updateTable('shops').set({ protocol: '16688' }).where('id', '=', shopOne).execute();

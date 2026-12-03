@@ -1,20 +1,24 @@
 import assert from 'node:assert/strict';
 import type { JsonValue } from '../database/types.js';
+import type { CrawlProduct } from '../platforms/index.js';
+import { sourceListingId } from '../platforms/source-evidence.js';
 
-export const SHOP_RATING_POLICY_ID = 'shop-public-information-score-v2';
+export const SHOP_RATING_POLICY_ID = 'shop-public-information-score-v3';
 const DOMAINS = [['L1', 'L2', 'L3'], ['R1', 'R2', 'R3'], ['A1', 'A2']];
 const QUESTIONS = DOMAINS.flat();
 const GROUPS = ['C1', 'C2', 'C3', 'C4', 'C5', 'C6'];
 type Deposit = { amountMinor: number | null; currency: string | null; purpose: string | null };
 type Answers = Record<string, boolean | null>;
 type Listing = { unitId: string; answers: Answers | null; consistency: Answers | null };
-export type RatingInput = { deposit: Deposit; volume: number | null; listings: Listing[] | null };
+export type ProductSalesSummary = { total: number; observed: number; score: number };
+export type RatingInput = { deposit: Deposit; volume: number | null; productSales: ProductSalesSummary | null; listings: Listing[] | null };
 type Source = { url: string; protocol: string | null };
 export type ShopObservation = { deposit: Deposit | null; volume: number | null; counterDefinition: string; observedAt: string };
 type RatingState = {
   policyId: string; sourceUrl: string; sourceProtocol: string | null;
   deposit: { value: Deposit; observedAt: number } | null;
   volume: { value: number; observedAt: number; definition: string; evidence: string } | null;
+  productSales: { value: ProductSalesSummary; observedAt: number } | null;
 };
 
 const integer = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -36,11 +40,45 @@ function hill(value: number, half: number): number {
   return z >= 0 ? 100 / (1 + Math.exp(-z)) : 100 * Math.exp(z) / (1 + Math.exp(z));
 }
 
-// Keep the adopted fixed budgets; parity tests bind this buildable implementation to the archived scorer.
+function checkProductSales(value: unknown): asserts value is ProductSalesSummary {
+  assert(exact(value, ['total', 'observed', 'score']));
+  assert(integer(value.total) && value.total > 0 && integer(value.observed) && value.observed <= value.total);
+  assert(typeof value.score === 'number' && Number.isFinite(value.score) && value.score >= 0
+    && value.score <= 100 * value.observed / value.total + 1e-9);
+  assert(value.observed !== 0 || value.score === 0);
+}
+
+/** Crawl prices are CNY; a shared counter is weighted by its cheapest captured SKU. */
+export function summarizeProductSales(protocol: string,
+  products: readonly Pick<CrawlProduct, 'externalId' | 'price' | 'soldCount'>[]): ProductSalesSummary | null {
+  const units = new Map<string, { price: number | null; count: number | null }>();
+  for (const product of products) {
+    const id = sourceListingId(protocol, product.externalId);
+    assert(id.trim(), 'product sales require a source listing ID');
+    const text = String(product.price).replace(/,/g, '').trim();
+    const price = /^\d+(?:\.\d+)?$/.test(text) && Number.isFinite(Number(text)) ? Number(text) : null;
+    const count = integer(product.soldCount) ? product.soldCount : null;
+    const old = units.get(id);
+    units.set(id, old ? {
+      price: old.price === null || price === null ? null : Math.min(old.price, price),
+      count: old.count === null || count === null ? null : Math.min(old.count, count),
+    } : { price, count });
+  }
+  if (!units.size) return null;
+  let observed = 0, score = 0;
+  for (const [, unit] of [...units].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+    if (unit.price === null || unit.count === null) continue;
+    observed++;
+    score += hill(unit.count, 100) * hill(unit.price, 50) / 100;
+  }
+  return { total: units.size, observed, score: score / units.size };
+}
+
 export function scoreShopRating(input: RatingInput): number {
-  assert(exact(input, ['deposit', 'volume', 'listings']));
+  assert(exact(input, ['deposit', 'volume', 'productSales', 'listings']));
   checkDeposit(input.deposit);
   assert(input.volume === null || integer(input.volume));
+  if (input.productSales !== null) checkProductSales(input.productSales);
   assert(input.listings === null || Array.isArray(input.listings));
   const units = new Map<string, Listing>();
   for (const unit of input.listings ?? []) {
@@ -60,12 +98,12 @@ export function scoreShopRating(input: RatingInput): number {
     total + 100 * questions.filter(key => unit.answers?.[key] === true).length / questions.length, 0) / 3, 0) / listings.length;
   const c = !listings.length ? 0 : 100 * listings.reduce((sum, unit) => sum
     + GROUPS.filter(key => unit.consistency?.[key] === false).length, 0) / (6 * listings.length);
-  return p * 50 / 100 + v * 30 / 100 + i * 18 / 100 + c * 2 / 100;
+  return p * 50 / 100 + v * 10 / 100 + (input.productSales?.score ?? 0) * 20 / 100 + i * 18 / 100 + c * 2 / 100;
 }
 
 function storedState(value: JsonValue | null, source: Source): RatingState | null {
   try {
-    assert(exact(value, ['policyId', 'sourceUrl', 'sourceProtocol', 'deposit', 'volume']));
+    assert(exact(value, ['policyId', 'sourceUrl', 'sourceProtocol', 'deposit', 'volume', 'productSales']));
     assert(value.policyId === SHOP_RATING_POLICY_ID && value.sourceUrl === source.url && value.sourceProtocol === source.protocol);
     if (value.deposit !== null) {
       assert(exact(value.deposit, ['value', 'observedAt']) && integer(value.deposit.observedAt));
@@ -78,28 +116,40 @@ function storedState(value: JsonValue | null, source: Source): RatingState | nul
       assert(typeof value.volume.definition === 'string' && value.volume.definition.trim());
       assert(value.volume.evidence === 'public_display_unverified');
     }
+    if (value.productSales !== null) {
+      assert(exact(value.productSales, ['value', 'observedAt']) && integer(value.productSales.observedAt));
+      checkProductSales(value.productSales.value);
+    }
     return value as RatingState;
   } catch { return null; }
 }
 
-export function mergeShopObservation(previous: JsonValue | null, source: Source, observation: ShopObservation, now: number): RatingState {
-  const observedAt = Date.parse(observation.observedAt);
+export function mergeShopObservation(previous: JsonValue | null, source: Source, observation: ShopObservation | null, now: number,
+  productSales?: ProductSalesSummary | null): RatingState {
+  assert(integer(now), 'invalid observation time');
+  const observedAt = observation ? Date.parse(observation.observedAt) : now;
   assert(integer(observedAt) && observedAt <= now, 'invalid observation time');
-  assert(typeof observation.counterDefinition === 'string' && observation.counterDefinition.trim());
-  assert(observation.volume === null || integer(observation.volume));
-  if (observation.deposit !== null) checkDeposit(observation.deposit);
+  if (observation) {
+    assert(typeof observation.counterDefinition === 'string' && observation.counterDefinition.trim());
+    assert(observation.volume === null || integer(observation.volume));
+    if (observation.deposit !== null) checkDeposit(observation.deposit);
+  }
+  if (productSales != null) checkProductSales(productSales);
   const old = storedState(previous, source);
   return {
     policyId: SHOP_RATING_POLICY_ID, sourceUrl: source.url, sourceProtocol: source.protocol,
-    deposit: observation.deposit?.amountMinor != null ? { value: observation.deposit, observedAt } : old?.deposit ?? null,
-    volume: observation.volume !== null ? { value: observation.volume, observedAt,
+    deposit: observation?.deposit?.amountMinor != null ? { value: observation.deposit, observedAt } : old?.deposit ?? null,
+    volume: observation?.volume != null ? { value: observation.volume, observedAt,
       definition: observation.counterDefinition, evidence: 'public_display_unverified' } : old?.volume ?? null,
+    productSales: productSales === undefined ? old?.productSales ?? null
+      : productSales === null ? null : { value: productSales, observedAt: now },
   };
 }
 
 export type ShopRatingDetails = {
   deposit: { amountMinor: number | null; currency: string | null; contribution: string } | null;
   volume: { count: number; unit: 'people' | 'count'; contribution: string } | null;
+  productSales?: { total: number; observed: number; contribution: string };
   text?: { total: number; reviewed: number; disclosureContribution: string; consistencyContribution: string };
 };
 
@@ -109,23 +159,26 @@ export function readShopRating(value: JsonValue | null, source: Source, now: num
   const observed = (field: { observedAt: number } | null | undefined) => field != null && field.observedAt <= now;
   const deposit = observed(state?.deposit) ? state!.deposit! : null;
   const volume = observed(state?.volume) ? state!.volume! : null;
+  const productSales = observed(state?.productSales) ? state!.productSales!.value : null;
   const currentText = text?.listings.length ? text : null;
-  if (!deposit && !volume && !currentText) return { score: null, nextExpiryAt: null, details: null };
+  if (!deposit && !volume && !currentText && !productSales?.observed) return { score: null, nextExpiryAt: null, details: null };
   const input: RatingInput = {
     deposit: deposit?.value ?? { amountMinor: null, currency: null, purpose: null }, volume: volume?.value ?? null,
-    listings: currentText?.listings ?? null,
+    productSales, listings: currentText?.listings ?? null,
   };
   const noDeposit = { amountMinor: null, currency: null, purpose: null };
   return { score: scoreShopRating(input).toFixed(2), nextExpiryAt: null, details: {
     deposit: deposit ? { amountMinor: deposit.value.amountMinor, currency: deposit.value.currency,
-      contribution: scoreShopRating({ ...input, volume: null, listings: null }).toFixed(2) } : null,
+      contribution: scoreShopRating({ ...input, volume: null, productSales: null, listings: null }).toFixed(2) } : null,
     volume: volume ? { count: volume.value,
       unit: volume.definition.startsWith('merchant_sales_count_text_person_payment_display_unverified;') ? 'people' : 'count',
-      contribution: scoreShopRating({ ...input, deposit: noDeposit, listings: null }).toFixed(2) } : null,
+      contribution: scoreShopRating({ ...input, deposit: noDeposit, productSales: null, listings: null }).toFixed(2) } : null,
+    ...(productSales ? { productSales: { total: productSales.total, observed: productSales.observed,
+      contribution: scoreShopRating({ deposit: noDeposit, volume: null, productSales, listings: null }).toFixed(2) } } : {}),
     ...(currentText ? { text: { total: currentText.listings.length, reviewed: currentText.reviewed,
-      disclosureContribution: scoreShopRating({ deposit: noDeposit, volume: null,
+      disclosureContribution: scoreShopRating({ deposit: noDeposit, volume: null, productSales: null,
         listings: currentText.listings.map(unit => ({ ...unit, consistency: null })) }).toFixed(2),
-      consistencyContribution: scoreShopRating({ deposit: noDeposit, volume: null,
+      consistencyContribution: scoreShopRating({ deposit: noDeposit, volume: null, productSales: null,
         listings: currentText.listings.map(unit => ({ ...unit, answers: null })) }).toFixed(2) } } : {}),
   } };
 }

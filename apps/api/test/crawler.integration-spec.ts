@@ -151,7 +151,7 @@ describe('complete shop snapshot synchronization', () => {
     await handler(run);
     const savedShop = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
     assert.equal(savedShop.url, originalShop.url);
-    assert.equal(readShopRating(savedShop.shop_rating, savedShop, Date.now()).score, '33.75');
+    assert.equal(readShopRating(savedShop.shop_rating, savedShop, Date.now()).score, '23.75');
     const savedProducts = await database.selectFrom('products').selectAll().where('shop_id', '=', s.id).execute();
     assert.equal(savedProducts.length, 1);
     assert.equal(savedProducts[0].id, product.id);
@@ -234,12 +234,14 @@ describe('complete shop snapshot synchronization', () => {
       platform: 'orion-key', protocol: 'orion-key', url: 'https://gpt.ybkjs.top/', name: 'sales fixture', enabled: true,
     }).returning('id').executeTakeFirstOrThrow();
     let sales: number | undefined = 1234;
+    let price = 10, empty = false, fail = false;
     const fetchImpl: typeof fetch = async input => {
+      if (fail) throw new Error('sales source failed');
       const item = { id: 'sales-fixture', title: 'ChatGPT Plus', description: 'monthly', detail_md: '',
-        base_price: 10, currency: 'CNY', has_specs: false, spec_enabled: false, specs: [],
+        base_price: price, currency: 'CNY', has_specs: false, spec_enabled: false, specs: [],
         stock_available: 10, sales_count: sales, initial_sales: 0 };
       return Response.json({ code: 0, data: new URL(String(input)).pathname === '/api/products'
-        ? { list: [item], pagination: { page: 1, page_size: 100, total: 1 } } : item });
+        ? { list: empty ? [] : [item], pagination: { page: 1, page_size: 100, total: empty ? 0 : 1 } } : item });
     };
     const handler = createCrawlerHandler(database, new ProductsRepository(database), {
       fetchFactory: () => fetchImpl,
@@ -256,7 +258,29 @@ describe('complete shop snapshot synchronization', () => {
       await publishChanges();
       const page = await new CatalogRepository(database).search({ shopId: String(s.id), tags: [], limit: 10 });
       assert.equal(page.items[0]?.offers[0]?.soldCount, sales ?? null);
+      assert.equal(page.items[0]?.offers[0]?.shopScore, sales === 1234 ? '3.08' : sales === 12 ? '0.36' : '0.00');
+      assert.equal(page.items[0]?.offers[0]?.shopScoreDetails?.productSales?.observed, sales === undefined ? 0 : 1);
     }
+    sales = 100;
+    price = 100;
+    await handler(await claim(s.id), new AbortController().signal);
+    const rated = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
+    assert.equal(readShopRating(rated.shop_rating, rated, Date.now()).score, '6.67');
+    assert.equal((await database.selectFrom('products').select('content_version').where('id', '=', original.id).executeTakeFirstOrThrow()).content_version,
+      original.content_version);
+    fail = true;
+    const failedRun = await claim(s.id);
+    await assert.rejects(handler(failedRun, new AbortController().signal), /sales source failed/);
+    assert(typeof failedRun.row.claim_token === 'string');
+    await new JobsRepository(database).fail('fetch_run', failedRun.id, failedRun.claimed_by, 'sales source failed',
+      { claimToken: failedRun.row.claim_token });
+    assert.deepEqual((await database.selectFrom('shops').select('shop_rating').where('id', '=', s.id).executeTakeFirstOrThrow()).shop_rating,
+      rated.shop_rating);
+    fail = false;
+    empty = true;
+    await handler(await claim(s.id), new AbortController().signal);
+    const cleared = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
+    assert.equal(readShopRating(cleared.shop_rating, cleared, Date.now()).score, null);
   });
 
   test('successful crawls atomically persist source-bound ratings and accept lower counts', async () => {
@@ -268,10 +292,10 @@ describe('complete shop snapshot synchronization', () => {
     const handler = createCrawlerHandler(database, new ProductsRepository(database), { fetchFactory });
     await handler(await claim(s.id));
     let saved = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
-    assert.equal(readShopRating(saved.shop_rating, saved, Date.now()).score, '33.75');
+    assert.equal(readShopRating(saved.shop_rating, saved, Date.now()).score, '23.75');
     await publish(s.id, 'rated');
     await publishChanges();
-    assert.equal((await new CatalogRepository(database).search({ shopId: String(s.id), tags: [], limit: 10 })).items[0]?.offers[0]?.shopScore, '33.75');
+    assert.equal((await new CatalogRepository(database).search({ shopId: String(s.id), tags: [], limit: 10 })).items[0]?.offers[0]?.shopScore, '23.75');
     volume = 0;
     await handler(await claim(s.id));
     saved = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
@@ -839,7 +863,7 @@ describe('complete shop snapshot synchronization', () => {
       if (url.pathname.endsWith('/commodity')) return Response.json({ code: 200, total: 1, data: [{ id: 220, name: 'Plus', status: 1 }] });
       if (url.pathname.endsWith('/commodityDetail')) return missing ? Response.json({ code: 0, msg: '商品不存在' })
         : json({ id: 220, name: 'Plus', status: 1, inventory_hidden: 0, minimum: 1, maximum: 0,
-          draft_status: 0, only_user: 0, purchase_count: 0, config: [] });
+          draft_status: 0, only_user: 0, purchase_count: 0, config: [], order_sold: 100 });
       if (url.pathname.endsWith('/stock')) return json({ stock: 1, stock_state: 1 });
       if (url.pathname.endsWith('/valuation')) return json({ price: '10.00' });
       if (url.pathname.endsWith('/pay')) return missingAtPayment && url.searchParams.has('itemId')
@@ -868,6 +892,9 @@ describe('complete shop snapshot synchronization', () => {
     await handler(await claim(s.id));
     assert.equal((await database.selectFrom('products').select('deleted_at').where('id', '=', product.id).executeTakeFirstOrThrow()).deleted_at, null);
     assert.ok((await visibleProducts()).includes(String(product.id)));
+    const beforePayment = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
+    const salesEvidence = readShopRating(beforePayment.shop_rating, beforePayment, Date.now()).details?.productSales;
+    assert.deepEqual(salesEvidence, { total: 1, observed: 1, contribution: '1.67' });
     missingAtPayment = true;
     await database.updateTable('offers').set({ settlement_price: '10.50', settlement_verified_at: new Date(0),
       settlement_payment_method: '支付宝 5% 手续费', settlement_quantity: 1, settlement_total_amount: '10.50' })
@@ -877,6 +904,9 @@ describe('complete shop snapshot synchronization', () => {
     assert.ok(removedDuringPayment.deleted_at);
     assert.equal(removedDuringPayment.deletion_source, 'crawler_missing');
     assert.ok(!(await visibleProducts()).includes(String(product.id)));
+    const afterPayment = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
+    assert.deepEqual(readShopRating(afterPayment.shop_rating, afterPayment, Date.now()).details?.productSales, salesEvidence,
+      'settlement filtering must not remove a collected source unit from the sales denominator');
   });
 
   test('incomplete ACG category pages cannot retire products from a previous complete snapshot', async () => {
@@ -900,7 +930,7 @@ describe('complete shop snapshot synchronization', () => {
       if (url.pathname.endsWith('/commodityDetail')) {
         const id = Number(url.searchParams.get('commodityId'));
         return json({ id, name: `Snapshot P${id}`, status: 1, inventory_hidden: 0, minimum: 1, maximum: 0,
-          draft_status: 0, only_user: 0, purchase_count: 0, config: {}, description: '' });
+          draft_status: 0, only_user: 0, purchase_count: 0, config: {}, description: '', order_sold: incomplete ? 100000 : 100 });
       }
       if (url.pathname.endsWith('/stock')) return json({ stock: 1, stock_state: 1 });
       if (url.pathname.endsWith('/valuation')) return json({ price: reportTotal ? '12.00' : '10.00' });
@@ -914,6 +944,8 @@ describe('complete shop snapshot synchronization', () => {
     await handler(await claim(s.id));
     const before = await database.selectFrom('products').selectAll().where('shop_id', '=', s.id).orderBy('id').execute();
     assert.equal(before.length, 30);
+    const ratingBefore = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
+    assert.equal(readShopRating(ratingBefore.shop_rating, ratingBefore, Date.now()).score, '1.67');
     incomplete = true;
     reportTotal = true;
     const job = await claim(s.id);
@@ -922,6 +954,8 @@ describe('complete shop snapshot synchronization', () => {
     assert.equal(run.status, 'succeeded');
     assert.equal(Number(run.item_count), 18);
     assert.equal((run.crawl_metrics as { list: { partial: boolean } }).list.partial, true);
+    assert.deepEqual((await database.selectFrom('shops').select('shop_rating').where('id', '=', s.id).executeTakeFirstOrThrow()).shop_rating,
+      ratingBefore.shop_rating);
     const offers = await database.selectFrom('products as p').innerJoin('offers as o', 'o.product_id', 'p.id')
       .select(['p.external_id', 'p.deleted_at', 'o.is_stale', 'o.price']).where('p.shop_id', '=', s.id).execute();
     assert.equal(offers.length, 30);

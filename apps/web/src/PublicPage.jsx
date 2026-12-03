@@ -435,13 +435,15 @@ function ShopScore({ offer }) {
             <tbody>
               <tr><th scope="row">押金</th><td>{details.deposit?.amountMinor != null
                 ? `${Number((details.deposit.amountMinor / 100).toFixed(2)).toLocaleString('zh-CN')} ${details.deposit.currency === 'CNY' ? '元' : details.deposit.currency || ''}` : '未取得'}</td><td>{details.deposit ? `${Number(details.deposit.contribution)} 分` : '—'}</td></tr>
-              <tr><th scope="row">公示销量</th><td>{details.volume
-                ? details.volume.count.toLocaleString('zh-CN') : '未取得'}</td><td>{details.volume ? `${Number(details.volume.contribution)} 分` : '—'}</td></tr>
+              <tr><th scope="row">全店销量</th><td>{details.volume
+                ? `${details.volume.count.toLocaleString('zh-CN')}${details.volume.unit === 'people' ? ' 人' : '（公示计数）'}` : '未取得'}</td><td>{details.volume ? `${Number(details.volume.contribution)} 分` : '—'}</td></tr>
+              <tr><th scope="row">商品销量</th><td>{details.productSales
+                ? `已取得 ${details.productSales.observed} / ${details.productSales.total} 件商品` : '未取得'}</td><td>{details.productSales ? `${Number(details.productSales.contribution)} 分` : '—'}</td></tr>
               <tr><th scope="row">信息披露</th><td>{details.text ? `已审核 ${details.text.reviewed} / ${details.text.total} 件商品` : '未取得'}</td><td>{details.text ? `${Number(details.text.disclosureContribution)} 分` : '—'}</td></tr>
               <tr><th scope="row">描述一致性</th><td>{details.text ? `已审核 ${details.text.reviewed} / ${details.text.total} 件商品` : '未取得'}</td><td>{details.text ? `${Number(details.text.consistencyContribution)} 分` : '—'}</td></tr>
             </tbody>
           </table> : <p>暂无评分明细</p>}
-          {details?.volume ? <p className="shop-score-note">销售数据未经真实性核验。</p> : null}
+          {details?.volume || details?.productSales?.observed > 0 ? <p className="shop-score-note">销售数据未经真实性核验。</p> : null}
         </ModalDialog>
       </div>, document.body)}</> : null;
 }

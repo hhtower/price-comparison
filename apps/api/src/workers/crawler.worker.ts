@@ -38,7 +38,7 @@ import { CrawlRunMetrics } from '../crawler/run-metrics.js';
 import type { CrawlerRequestEvent } from '../crawler/fetch-client.js';
 import { crawlClaim, enqueueSettlementRetry, runSettlementRetry, settlementReport, settlementError as describeSettlementError } from '../crawler/settlement-retry.js';
 import { enqueueDueSettlements } from '../crawler/settlement-scheduler.js';
-import { mergeShopObservation, type ShopObservation } from '../shops/shop-rating.js';
+import { mergeShopObservation, summarizeProductSales, type ShopObservation } from '../shops/shop-rating.js';
 
 type WorkerFactoryOptions = Omit<Partial<WorkerRuntimeOptions>, 'service' | 'kind'>;
 
@@ -239,7 +239,8 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
           .map(outcome => changes.productIds.get(`${shopId}:${outcome.externalId}`)!).filter(Boolean));
         await transaction.updateTable('shops').set({
           rating_manifest: jsonb(manifest),
-          ...(shopObservation ? { shop_rating: jsonb(mergeShopObservation(shop.shop_rating, shop, shopObservation, Date.now())) } : {}),
+          shop_rating: jsonb(mergeShopObservation(shop.shop_rating, shop, shopObservation ?? null, Date.now(),
+            partialList ? undefined : summarizeProductSales(adapter.id, completeList))),
         }).where('id', '=', shopId).execute();
         await shops.markFetchSucceeded(shopId, jitteredIntervalMs(deps.targetIntervalMs ?? DEFAULT_CRAWLER_TARGET_INTERVAL_MS, deps.minIntervalMs), transaction);
         signal.throwIfAborted();
