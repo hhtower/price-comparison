@@ -39,6 +39,7 @@ test('negated API and official claims do not bypass positive relay evidence', ()
     { name: 'Codex 非API额度；Claude API 中转充值' },
     { name: 'Claude API 号池充值；Codex 非API额度' },
     { name: 'Codex 非API额度', spec: 'Claude API 中转充值' },
+    { name: 'Claude API', spec: '100美元中转余额' },
     { name: 'Codex 非API额度', category: '模型 API 中转' },
     { name: 'Codex 非API额度', sourceData: { category: '额度兑换码' } },
     { name: '【官方充值】Codex 非API额度', sourceData: { evidence: '实际交付 Claude 中转 API 余额。' } },
@@ -90,6 +91,79 @@ test('model API relay risk disclaimers alone remain eligible for LLM review', as
   assert.equal(isExcludedApiRelay({
     name: '普通会员年卡', sourceData: { evidence: 'API中转属于违规使用，封号不在售后范围。' },
   }), false);
+});
+
+test('separate delivery and negated API clauses do not combine into a relay sale', () => {
+  for (const input of [
+    { name: 'Codex 250额度 非API', spec: '', sourceData: { evidence:
+      '本商品为 Codex 专用使用额度，不属于 OpenAI API 余额，也不是 API Credits，不能用于 API 接口调用。' } },
+    { name: 'Grok Premium 订阅月卡', spec: '', sourceData: { evidence:
+      '本商品包含 Grok、Cursor、X 订阅权益。\nAPI 不代表额外的独立余额。\n充值后获得订阅。' } },
+    { name: 'Gemini Ultra 20x 成品号', spec: '', sourceData: { evidence:
+      '发货格式：账号、密码、2FA。\n会员权益不等同于付费 Gemini API 额度。' } },
+    { name: 'Codex 官方点数', spec: '', sourceData: { evidence:
+      '实际交付非 OpenAI API 余额，而是 Codex 官方使用点数。' } },
+  ]) {
+    assert.equal(isExcludedApiRelay(input), false, input.name);
+    assert.equal(isExcludedApiRelay(buildExtractionPayload({ id: 'separate-claims', ...input }), 'text'), false, input.name);
+    const positive = { ...input, sourceData: { evidence: input.sourceData.evidence + '\n实际交付 Claude API 中转余额。' } };
+    assert.equal(isExcludedApiRelay(positive), true, 'an independent positive delivery still excludes the offer');
+  }
+});
+
+for (const [name, body, expected] of [
+  ['会员兑换卡', '实际交付不包含任何 Gemini API 余额。', false],
+  ['会员兑换卡', '实际交付不包含独立付费 Gemini API 余额。', false],
+  ['会员兑换卡', '实际交付不是额外的 Gemini API 余额。', false],
+  ['非官方 Claude API 中转充值100刀', '', true],
+  ['并非官方的 Claude API 中转充值100刀', '', true],
+  ['不是官方的Claude API中转充值100刀', '', true],
+  ['并不是官方的Claude API中转充值100刀', '', true],
+  ['不是独家渠道的Claude API中转充值100刀', '', true],
+  ['会员兑换卡', '实际交付的并不是官方渠道的Claude API中转余额。', true],
+  ['会员兑换卡', '并非实际交付Claude API余额。', false],
+  ['会员兑换卡', '实际交付并不是任何独立付费的Gemini API余额。', false],
+  ['会员兑换卡', '实际交付不包含官方Claude API余额。', false],
+  ['会员兑换卡', '实际交付非常稳定的Claude API中转余额。', true],
+  ['会员兑换卡', '并非实际交付 Claude API 中转余额。', false],
+  ['会员兑换卡', '发货为会员账号。\n不包含模型中转 API URL 和 API KEY。', false],
+  ['会员兑换卡', '实际交付不提供任何模型中转 API URL 和 API KEY。', false],
+  ['会员兑换卡', '实际交付会员账号，不包含额外的 API URL 和 API KEY，Claude 号池余额。', false],
+  ['Claude API 中转充值 100刀', '实际交付 Claude API 中转余额，不提供账号密码。', true],
+  ['Claude API 中转充值 100刀', '实际交付不包含任何账号密码。', true],
+  ['Claude API 中转充值 100刀', '发货为 API URL 和 API KEY，Claude 号池余额，不提供账号密码。', true],
+  ['Claude API 中转充值 100刀', '实际只交付 Codex 账号，充值到买家自己的账号。', false],
+  ['Claude API 中转充值 100刀', '实际交付会员账号。\n实际交付 Claude API 中转余额。', true],
+  ['会员兑换卡', '实际交付不包含任何 Gemini API 余额。\n实际交付 Claude API 中转余额。', true],
+  ['会员兑换卡', '发货为会员账号，不包含模型中转 API URL 和 API KEY。\n实际交付 API URL 和 API KEY，Claude 号池余额。', true],
+  ['充值卡密', '实际交付 Claude API，100美元中转余额。', true],
+  ['充值卡密', '实际交付 Claude API\n100美元中转余额。', true],
+  ['充值卡密', '实际交付 Claude API，余额100美元。', true],
+  ['充值卡密', '实际交付 Claude API，不含100美元中转余额。', false],
+  ['充值卡密', '实际交付 Claude API，另售100美元邮箱额度。', false],
+  ['充值卡密', '实际交付 Claude API，使用说明：100美元中转余额。', false],
+  ['充值卡密', '实际交付 Claude API，不含额外余额。\n100美元中转余额。', false],
+  ['充值卡密', '实际交付 Claude API，不含额外余额。\n实际交付 Gemini API 中转余额。', true],
+  ['模型工具服务', '实际交付 API URL，API KEY，Claude 号池余额。', true],
+  ['模型工具服务', '实际交付 API URL，不提供 API KEY，Claude 号池余额。', false],
+  ['模型工具服务', '实际交付 API URL 和 API KEY，不包含 Claude 号池余额。', false],
+] as const) {
+  for (const format of ['raw', 'text'] as const) test(`scoped relay delivery (${format}): ${body || name}`, () => {
+    const raw = { id: 'scoped-delivery', name, spec: '', sourceData: { evidence: body } };
+    assert.equal(isExcludedApiRelay(format === 'raw' ? raw : buildExtractionPayload(raw), format), expected);
+  });
+}
+
+test('relay delivery cannot borrow credentials or billing from another source field', () => {
+  for (const sourceData of [
+    { evidence: '实际交付会员账号。', description: '模型中转 API URL 和 API KEY，Claude 号池余额。' },
+    { evidence: '实际交付 Claude API。', description: '100美元中转余额。' },
+    { evidence: '实际交付 API URL 和 API KEY。', description: 'Claude 号池余额。' },
+  ]) {
+    const raw = { id: 'separate-fields', name: '会员兑换卡', spec: '', sourceData };
+    assert.equal(isExcludedApiRelay(raw), false);
+    assert.equal(isExcludedApiRelay(buildExtractionPayload(raw), 'text'), false);
+  }
 });
 
 test('incidental API, balance and policy-warning evidence stays eligible for LLM review', async () => {

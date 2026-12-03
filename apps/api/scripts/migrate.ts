@@ -5,6 +5,7 @@ import { Kysely, PostgresDialect } from 'kysely';
 import { FileMigrationProvider, Migrator } from 'kysely/migration';
 import '../src/config/env.js';
 import { createPostgresPool } from '../src/database/database.providers.js';
+import { prepareLegacyMembershipSource } from '../src/database/migrations/071_legacy_membership_source_20261203.js';
 import type { DatabaseSchema } from '../src/database/types.js';
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -18,10 +19,12 @@ export const migrationProvider = new FileMigrationProvider({
 });
 
 export async function migrateToLatest(database: Kysely<DatabaseSchema>): Promise<void> {
+  const schema = process.env.PG_SCHEMA?.trim() || 'public';
+  await prepareLegacyMembershipSource(database, schema);
   const migrator = new Migrator({
     db: database,
     provider: migrationProvider,
-    migrationTableSchema: process.env.PG_SCHEMA?.trim() || 'public',
+    migrationTableSchema: schema,
   });
   const { error, results } = await migrator.migrateToLatest();
 
@@ -48,8 +51,10 @@ async function main(): Promise<void> {
   const database = new Kysely<DatabaseSchema>({ dialect: new PostgresDialect({ pool }) });
   try {
     if (args.length) {
+      const schema = process.env.PG_SCHEMA?.trim() || 'public';
+      await prepareLegacyMembershipSource(database, schema);
       const { error, results } = await new Migrator({ db: database, provider: migrationProvider,
-        migrationTableSchema: process.env.PG_SCHEMA?.trim() || 'public' }).migrateTo(args[1]!);
+        migrationTableSchema: schema }).migrateTo(args[1]!);
       for (const result of results ?? []) console.info(`${result.status}: ${result.migrationName}`);
       if (error) throw error;
     } else await migrateToLatest(database);
