@@ -49,7 +49,7 @@ function membershipScope(input: Pick<CatalogQuery, 'newcomer' | 'membershipKinds
 
 export type CatalogTag = Pick<PurchaseTag, 'name' | 'value'>;
 export type CatalogSort = 'default' | 'price' | 'updated';
-export type CatalogOfferSort = 'price' | 'priceDesc' | 'updated';
+export type CatalogOfferSort = 'price' | 'priceDesc' | 'updated' | 'sales';
 export interface CatalogCursor { readonly sortOrder: bigint; readonly standardProductId: bigint; readonly sort?: Exclude<CatalogSort, 'default'>; readonly sortValue?: string }
 export interface CatalogQuery {
   readonly sort?: CatalogSort;
@@ -100,6 +100,7 @@ export interface CatalogOffer {
   readonly stale: boolean;
   readonly inStock: boolean;
   readonly stockQuantity?: number | null;
+  readonly soldCount?: number | null;
 }
 
 export interface CatalogMembershipGroup {
@@ -110,6 +111,7 @@ export interface CatalogMembershipGroup {
   readonly maxPrice: string | null;
   readonly latestCapturedAt: string;
   readonly offers: readonly CatalogOffer[];
+  readonly minOffer?: CatalogOffer;
 }
 
 export interface CatalogItem {
@@ -122,6 +124,7 @@ export interface CatalogItem {
   readonly shopCount: number;
   readonly productCount: number;
   readonly offers: readonly CatalogOffer[];
+  readonly minOffer?: CatalogOffer;
   readonly membershipGroups?: readonly CatalogMembershipGroup[];
   readonly detail?: CatalogDetail;
   readonly latestCapturedAt?: string;
@@ -194,7 +197,8 @@ function offerPayload(alias: string): RawBuilder<unknown> {
     'priceExpiresAt', ${offer}.price_expires_at, 'inventoryExpiresAt', ${offer}.inventory_expires_at,
     'paymentMethod', ${offer}.payment_method, 'settlementQuantity', ${offer}.settlement_quantity,
     'productUrl', ${offer}.product_url, 'spec', ${offer}.product_spec, 'tags', ${offer}.tags,
-    'capturedAt', ${offer}.captured_at, 'stale', false, 'inStock', true, 'stockQuantity', ${offer}.stock_quantity)`;
+    'capturedAt', ${offer}.captured_at, 'stale', false, 'inStock', true, 'stockQuantity', ${offer}.stock_quantity,
+    'soldCount', ${offer}.sold_count)`;
 }
 
 function tagConditions(tags: readonly CatalogTag[]): { name: string; condition: RawBuilder<unknown> }[] {
@@ -305,8 +309,11 @@ export class CatalogRepository {
       const detail = item.detail?.kind === 'shops' ? { ...item.detail, entries: item.detail.entries.map(entry => ({ ...entry, offer: withRating(entry.offer) })) }
         : item.detail ? { ...item.detail, entries: item.detail.entries.map(withRating) } : undefined;
       return { ...item, offers: item.offers.map(withRating),
-        ...(groups ? { membershipGroups: groups.map(group => ({ ...group, offers: group.offers.map(withRating) })) } : {}),
-        ...(detail ? { detail } : {}), name: standardProductDisplayName(item.name), standardProductId: item.id, minPrice: item.offers[0]!.price };
+        ...(item.minOffer ? { minOffer: withRating(item.minOffer) } : {}),
+        ...(groups ? { membershipGroups: groups.map(group => ({ ...group, offers: group.offers.map(withRating),
+          ...(group.minOffer ? { minOffer: withRating(group.minOffer) } : {}) })) } : {}),
+        ...(detail ? { detail } : {}), name: standardProductDisplayName(item.name), standardProductId: item.id,
+        minPrice: (item.minOffer ?? item.offers[0]!).price };
     });
     const last = visible.at(-1);
     return { items, nextExpiryAt: null, platformFacets: groupCatalogPlatforms(platformFacets), total: Number(total), offerTotal: Number(result.offer_total),
@@ -342,6 +349,7 @@ export class CatalogRepository {
       to_char(r.captured_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "capturedAt",
       null::text as "priceExpiresAt", r.is_stale as stale, r.stock_available as "inStock",
       r.stock_quantity::float8 as "stockQuantity",
+      r.sold_count::float8 as "soldCount",
       (sh.protocol is distinct from 'liandong' and sh.protocol is distinct from '16688') as "independentShop"
       from catalog_read_offers r
       join reference_standard sp on sp.id = r.standard_product_id
@@ -403,6 +411,8 @@ type FacetResult = { tag_facets: CatalogFacets['tagFacets']; next_expiry_at: str
 function buildCatalogQuery(input: CatalogQuery, policy: QuotePolicy, optionsOnly: true): RawBuilder<FacetResult>;
 function buildCatalogQuery(input: CatalogQuery, policy: QuotePolicy, optionsOnly?: false): RawBuilder<CatalogResult>;
 function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnly = false): RawBuilder<CatalogResult> | RawBuilder<FacetResult> {
+  const needsSales = input.offerSort === 'sales';
+  const customOfferSort = input.offerSort !== undefined && input.offerSort !== 'price';
   const scopedSearch = Boolean(input.standardProductId && input.search && (input.detailKind || input.searchOffers));
   const pricesOnly = !optionsOnly && !scopedSearch;
   const membershipFiltered = Boolean(input.newcomer || input.membershipKinds?.length || input.membershipSearch);
@@ -417,7 +427,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
   const price = pricesOnly ? sql`r.price` : sql`case when ${verified} then r.settlement_price else r.listed_price end`;
   const payloadFields = sql`r.product_name, r.product_url, r.product_spec, sh.name as shop_name,
     (sh.protocol is distinct from 'liandong' and sh.protocol is distinct from '16688') as independent_shop,
-    ${publicPurchaseTags(sql`r.tags`)} as tags, r.listed_price, r.currency, r.stock_quantity,
+    ${publicPurchaseTags(sql`r.tags`)} as tags, r.listed_price, r.currency, r.stock_quantity, r.sold_count,
     case when ${verified} and ${settlementVerified} then 'verified' else 'estimated' end as price_status,
     case when ${verified} and ${settlementVerified} then r.settlement_verified_at end as price_verified_at,
     null::timestamptz as price_expires_at, null::timestamptz as inventory_expires_at,
@@ -436,9 +446,14 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
   // Normalized detail requests target one standard product; cap rows before JSON construction.
   const detailPage = input.detailPage ?? 0;
   const detailPageSize = Math.min(Math.max(Math.trunc(input.detailPageSize ?? 4), 1), 50);
-  const detailOrder = sql`(d.price is null), ${input.offerSort === 'updated' ? sql`d.captured_at desc, d.price`
-    : input.offerSort === 'priceDesc' ? sql`d.price desc nulls last` : sql`d.price nulls last`},
-    case when d.price is null then d.captured_at end desc, d.shop_id, d.product_id`;
+  const quoteOrder = (alias: string) => {
+    const row = sql.table(alias);
+    return sql`(${row}.price is null), ${input.offerSort === 'sales' ? sql`${row}.sales_count_sort desc nulls last, ${row}.price`
+      : input.offerSort === 'updated' ? sql`${row}.captured_at desc, ${row}.price`
+      : input.offerSort === 'priceDesc' ? sql`${row}.price desc nulls last` : sql`${row}.price nulls last`},
+      case when ${row}.price is null then ${row}.captured_at end desc, ${row}.shop_id, ${row}.product_id`;
+  };
+  const detailOrder = quoteOrder('d');
   const platformGroup = catalogPlatformGroup();
   const requestedPlatform = input.platform ? normalizeCatalogPlatform(input.platform) : undefined;
   const isGroup = requestedPlatform === 'other' || CATALOG_PLATFORMS.some(group => group.id === requestedPlatform);
@@ -483,7 +498,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
     : sql`(${sortValue}, sort_order, standard_product_id) > (${cursor.sortValue}::numeric, ${cursor.sortOrder}, ${cursor.standardProductId})`;
   const preparedTotals = !scopedSearch && !tags.length && !input.detailKind && !input.membershipSearch
     && input.priceMin === undefined && input.priceMax === undefined;
-  const preparedMembership = !scopedSearch && !tags.length && input.priceMin === undefined && input.priceMax === undefined;
+  const preparedMembership = !customOfferSort && !scopedSearch && !tags.length && input.priceMin === undefined && input.priceMax === undefined;
   // Source changes use live rows until the worker publishes all totals in the same transaction.
   const membershipPublished = (id: RawBuilder<unknown>) => sql<boolean>`exists (
     select 1 from catalog_read_shop_totals ready where ready.standard_product_id = ${id}
@@ -534,28 +549,35 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
     ), visible_page as materialized (
       select * from page
       order by sort_value, sort_order, standard_product_id limit ${limit}
-    )${input.detailKind !== 'shops' ? sql`, preview_shop_totals as materialized (
+    )${input.detailKind !== 'shops' && !customOfferSort ? sql`, preview_shop_totals as materialized (
       select * from (
         select s.*, row_number() over (partition by s.standard_product_id order by s.min_price, s.shop_id) as shop_rank
         from shop_totals s join visible_page using (standard_product_id)
       ) ranked where shop_rank <= 4
     )` : sql``}, shop_winner_ids as (
-      ${preparedTotals ? sql`select winner_id as product_id from preview_shop_totals` : sql`
+      ${customOfferSort ? sql`
+      select distinct on (e.standard_product_id, e.shop_id) e.product_id
+        ${input.detailKind === 'shops' ? sql`, s.product_count as shop_product_count` : sql``}
+      from filtered_skus e join shop_totals s using (standard_product_id, shop_id)
+      join visible_page using (standard_product_id)
+      order by e.standard_product_id, e.shop_id, ${quoteOrder('e')}`
+        : preparedTotals ? sql`select winner_id as product_id from preview_shop_totals` : sql`
       select min(e.product_id) as product_id${input.detailKind === 'shops' ? sql`, max(s.product_count)::int as shop_product_count` : sql``}
       from filtered_skus e join ${sql.table(input.detailKind !== 'shops' ? 'preview_shop_totals' : 'shop_totals')} s using (standard_product_id, shop_id)
       join visible_page using (standard_product_id) where e.price = s.min_price
       group by e.standard_product_id, e.shop_id`}
     ), shop_winners as (
       select e.product_id, e.captured_at, e.standard_product_id, e.price, e.shop_id, e.membership_kind${input.detailKind === 'shops' ? sql`, w.shop_product_count` : sql``}
+        ${needsSales ? sql`, e.sales_count_sort` : sql``}
       from filtered_skus e join shop_winner_ids w using (product_id)
     ), ranked_shops as (
-      select w.*, row_number() over (partition by standard_product_id order by price nulls last, case when price is null then captured_at end desc, shop_id, product_id) as preview_rank
+      select w.*, row_number() over (partition by standard_product_id order by ${quoteOrder('w')}) as preview_rank
       from shop_winners w
     )`;
   const eligibleSkus = (source: string) => sql`
       select r.standard_product_id,
         ${optionsOnly ? sql`r.facet_tags` : sql`r.product_id, r.captured_at, ${kind} as membership_kind,
-          ${price} as price, r.shop_id`}
+          ${price} as price, r.shop_id${needsSales ? sql`, r.sold_count as sales_count_sort` : sql``}`}
       from ${sql.table(source)} r
       join catalog_standards cs on cs.id = r.standard_product_id
       join catalog_shops sh on sh.shop_id = r.shop_id
@@ -613,6 +635,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
     : sql`select standard_product_id from product_totals`;
   return sql<CatalogResult>`with ${eligibleCte}, ${tags.length ? sql`purchase_matches as materialized (
       select r.product_id${matchedPrices ? sql`, r.standard_product_id, r.shop_id, r.captured_at, r.available, r.currency,
+        ${needsSales ? sql`r.sold_count,` : sql``}
         case when ${verified} then r.settlement_price else r.listed_price end as price` : sql``}
       from catalog_read_offers r where ${filters}
     ),` : sql``} filtered_skus as ${!preparedTotals && (scopedSearch || requestedPlatform || tags.length || membershipFiltered) ? sql`materialized` : sql`not materialized`} (
@@ -644,7 +667,13 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
     )` : sql``}, catalog_items as (
       select page.sort_order, page.standard_product_id, page.standard_product_name, page.platform, page.is_ai_membership, page.sort_value,
         page.canonical_family, page.canonical_product, page.canonical_tier,
-        page.product_count, page.shop_count, page.latest_captured_at, json_agg(${offerPayload('w')} order by w.price nulls last, case when w.price is null then w.captured_at end desc, w.shop_id, w.product_id) as offers
+        page.product_count, page.shop_count, page.latest_captured_at, json_agg(${offerPayload('w')} order by w.preview_rank) as offers
+        ${customOfferSort ? sql`, (select ${offerPayload('lowest')} from (
+          select e.*, ${payloadFields} from filtered_skus e join catalog_read_offers r using (product_id)
+          join shops sh on sh.id = r.shop_id
+          where e.standard_product_id = page.standard_product_id
+          order by e.price nulls last, e.product_id limit 1
+        ) lowest) as min_offer` : sql``}
       from visible_page page join preview_skus w using (standard_product_id)
       group by page.sort_order, page.standard_product_id, page.standard_product_name, page.platform, page.is_ai_membership, page.sort_value,
         page.canonical_family, page.canonical_product, page.canonical_tier,
@@ -667,9 +696,8 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
     ), membership_shop_totals as materialized (
       select standard_product_id, membership_kind, shop_id, count(*)::int as product_count,
         min(price) as min_price, max(price) as max_price, max(captured_at) as latest_captured_at,
-        (array_agg(product_id order by price nulls last,
-          case when price is null then captured_at end desc, product_id))[1] as winner_id
-      from membership_skus group by standard_product_id, membership_kind, shop_id
+        (array_agg(product_id order by ${quoteOrder('e')}))[1] as winner_id
+      from membership_skus e group by standard_product_id, membership_kind, shop_id
       union all
       select t.standard_product_id, nullif(t.membership_kind, 'unclassified'), t.shop_id,
         t.product_count, t.min_price, t.max_price, t.latest_captured_at, t.winner_id
@@ -684,11 +712,13 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
         min(min_price)::text as min_price, max(max_price)::text as max_price, max(latest_captured_at) as latest_captured_at
       from membership_shop_totals group by standard_product_id, membership_kind
     ), membership_shop_winners as (
+      ${customOfferSort ? sql`select e.* from membership_shop_totals t join membership_skus e
+        on e.product_id = t.winner_id` : sql`
       select standard_product_id, membership_kind, shop_id, winner_id as product_id,
-        min_price as price, latest_captured_at as captured_at from membership_shop_totals
+        min_price as price, latest_captured_at as captured_at from membership_shop_totals`}
     ), membership_ranked as (
       select e.*, row_number() over (partition by standard_product_id, membership_kind
-        order by price nulls last, case when price is null then captured_at end desc, shop_id, product_id) as group_rank
+        order by ${quoteOrder('e')}) as group_rank
       from membership_shop_winners e
     ), membership_preview as materialized (
       select g.standard_product_id, g.membership_kind, g.shop_id, g.price, g.group_rank,
@@ -703,6 +733,12 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
         'kind', coalesce(c.membership_kind, 'unclassified'), 'shopCount', c.shop_count, 'productCount', c.product_count,
         'minPrice', c.min_price, 'maxPrice', c.max_price, 'latestCapturedAt', c.latest_captured_at,
         'offers', g.offers
+        ${customOfferSort ? sql`, 'minOffer', (select ${offerPayload('lowest')} from (
+          select e.*, ${payloadFields} from membership_skus e join catalog_read_offers r using (product_id)
+          join shops sh on sh.id = r.shop_id
+          where e.standard_product_id = c.standard_product_id and e.membership_kind is not distinct from c.membership_kind
+          order by e.price nulls last, e.product_id limit 1
+        ) lowest)` : sql``}
       ) order by array_position(${[...MEMBERSHIP_GROUPS]}::text[], coalesce(c.membership_kind, 'unclassified'))) as groups
       from membership_counts c left join membership_payloads g on g.standard_product_id = c.standard_product_id
         and g.membership_kind is not distinct from c.membership_kind
@@ -710,6 +746,10 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
     ), returned_shop_ids as materialized (
       select distinct shop_id from preview_skus
       union select shop_id from membership_preview
+      ${customOfferSort ? sql`
+      union select (min_offer->>'shopId')::bigint from catalog_items
+      union select (g.value->'minOffer'->>'shopId')::bigint
+        from membership_groups cross join lateral json_array_elements(groups) g` : sql``}
       ${input.detailKind ? sql`union select shop_id from detail_skus` : sql``}
     ), catalog_page as (
     select
@@ -718,6 +758,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
         'id', standard_product_id::text, 'name', standard_product_name, 'platform', platform, 'isAiMembership', is_ai_membership,
         'identity', json_build_object('family', canonical_family, 'product', canonical_product, 'tier', canonical_tier),
         'sortOrder', sort_order::text, 'sortValue', sort_value::text, 'offers', offers,
+        ${customOfferSort ? sql`'minOffer', min_offer,` : sql``}
         'shopCount', shop_count, 'productCount', product_count, 'latestCapturedAt', latest_captured_at
       )${input.detailKind ? sql` || jsonb_build_object('detail', jsonb_build_object(
         'kind', ${input.detailKind}::text, 'page', ${detailPage}::bigint, 'pageSize', ${detailPageSize}::int,

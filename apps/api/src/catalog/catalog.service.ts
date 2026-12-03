@@ -83,7 +83,7 @@ export function normalizeCatalogQuery(input: CatalogQueryInput): CatalogQuery {
     throw new DomainValidationError('INVALID_CURRENCY', '币种须为三位大写字母');
   }
   const offerSort = input.offerSort;
-  if (offerSort !== undefined && offerSort !== 'price' && offerSort !== 'priceDesc' && offerSort !== 'updated') {
+  if (offerSort !== undefined && offerSort !== 'price' && offerSort !== 'priceDesc' && offerSort !== 'updated' && offerSort !== 'sales') {
     throw new DomainValidationError('INVALID_OFFER_SORT', '报价排序方式无效');
   }
   const hasDetail = input.detailKind !== undefined || input.detailPage !== undefined || input.detailPageSize !== undefined;

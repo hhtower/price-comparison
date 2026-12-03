@@ -19,3 +19,4 @@ export function buildRatingManifest(
 } | null;
 export function buildSourceEvidence(item: Record<string, unknown>): Record<string, SourceEvidenceValue>;
 export function specificationText(value: unknown): string;
+export function publicSoldCount(value: unknown, initial?: unknown): number | null;

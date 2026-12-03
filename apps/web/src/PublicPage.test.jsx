@@ -201,7 +201,7 @@ test('mobile platform picker applies immediately, preserves search and sorting, 
   expect(trigger).toHaveAccessibleName('选择平台：Grok / X / Cursor');
   expect(trigger).toHaveAttribute('aria-expanded', 'false');
   expect(trigger).toHaveFocus();
-  await waitFor(() => expect(calls.some(url => url.pathname === '/api/catalog' && url.searchParams.get('platform') === 'xai' && url.searchParams.get('q') === 'Plus' && url.searchParams.get('sort') === 'price')).toBe(true));
+  await waitFor(() => expect(calls.some(url => url.pathname === '/api/catalog' && url.searchParams.get('platform') === 'xai' && url.searchParams.get('q') === 'Plus' && url.searchParams.get('offerSort') === 'price')).toBe(true));
   await user.click(trigger);
   expect(within(screen.getByRole('dialog', { name: '选择平台' })).getByRole('button', { name: 'Grok / X / Cursor', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await user.click(within(screen.getByRole('dialog', { name: '选择平台' })).getByRole('button', { name: '全部平台' }));
@@ -1054,48 +1054,38 @@ test('appends pages without requesting the same next cursor twice', async () => 
   expect(calls.filter(url => url.pathname === '/api/catalog')).toHaveLength(2);
 });
 
-test('requests globally sorted pages without downloading the full catalog', async () => {
+test.each(['price', 'updated', 'sales'])('sorting %s changes quotes without changing standard order or starting price', async sort => {
   const user = userEvent.setup();
   const calls = [];
-  const offer = (id, price) => ({ productId: id, shopId: id, shop: `商铺${id}`, name: `报价${id}`, price, currency: 'CNY', productUrl: `https://example.com/${id}`, capturedAt: '2026-09-09T08:00:00Z', tags: [] });
+  const quote = (id, price, soldCount) => ({ productId: id, shopId: id, shop: id, name: id,
+    price: String(price), currency: 'CNY', priceStatus: 'estimated', inStock: true, tags: [], soldCount });
+  const low = quote('低价报价', 10, 1), high = quote('高销量报价', 30, 100);
   vi.stubGlobal('fetch', vi.fn(async input => {
     const url = new URL(input, 'http://localhost');
-    if (url.pathname === '/api/analytics/collect') return new Response(null, { status: 204 });
+    if (url.pathname !== '/api/catalog') return jsonResponse({});
     calls.push(url);
-    if (url.searchParams.get('sort') === 'price') return jsonResponse({ total: 2, platformFacets: ['web'], tagFacets: [], items: [{ id: 'low', name: '低价商品', platform: 'web', offers: [offer('low', 10)] }], nextCursor: 'sorted-next-page' });
-    return jsonResponse({ total: 2, platformFacets: ['web'], tagFacets: [], items: [{ id: 'high', name: '高价商品', platform: 'web', offers: [offer('high', 20)] }], nextCursor: 'next-page' });
+    return jsonResponse({ total: 2, platformFacets: ['web'], items: [
+      { id: 'one', name: '标准商品一', platform: 'web', minPrice: '10', minOffer: low,
+        offers: url.searchParams.get('offerSort') === sort ? [high, low] : [low, high] },
+      { id: 'two', name: '标准商品二', platform: 'web', offers: [quote('其它报价', 5, 999)] },
+    ] });
   }));
   render(<PublicPage />);
-  expect(await screen.findByRole('heading', { name: /高价商品/ })).toBeInTheDocument();
-  await user.selectOptions(screen.getByRole('combobox', { name: '商品排序' }), 'price');
-  expect(await screen.findByRole('heading', { name: /低价商品/ })).toBeInTheDocument();
-  expect(calls.at(-1).searchParams.get('sort')).toBe('price');
+  const trigger = await screen.findByRole('button', { name: '标准商品一' });
+  await user.click(trigger);
+  await user.selectOptions(screen.getByRole('combobox', { name: '商品排序' }), sort);
+  await waitFor(() => expect(calls.at(-1).searchParams.get('offerSort')).toBe(sort));
+  expect(calls.at(-1).searchParams.has('sort')).toBe(false);
   expect(calls.at(-1).searchParams.get('limit')).toBe('20');
-  expect(calls.filter(url => url.pathname === '/api/catalog')).toHaveLength(2);
-});
-
-test('requests newest-offer sorting and preserves the server product order', async () => {
-  const user = userEvent.setup();
-  const offer = (id, price, capturedAt) => ({ productId: id, shopId: id, shop: `商铺${id}`, name: `报价${id}`, price, currency: 'CNY', productUrl: `https://example.com/${id}`, capturedAt, tags: [] });
-  const items = [
-    { id: 'old', name: '旧商品', platform: 'web', offers: [offer('old-low', 1, '2026-09-01T08:00:00Z')] },
-    { id: 'recent', name: '新商品', platform: 'web', offers: [offer('recent-low', 2, '2026-09-01T08:00:00Z')] },
-  ];
-  const calls = [];
-  vi.stubGlobal('fetch', vi.fn(async input => {
-    const url = new URL(input, 'http://localhost');
-    if (url.pathname === '/api/analytics/collect') return new Response(null, { status: 204 });
-    calls.push(url);
-    return jsonResponse({ total: 2, platformFacets: ['web'], tagFacets: [], items: url.searchParams.get('sort') === 'updated' ? [...items].reverse() : items });
-  }));
-  render(<PublicPage />);
-  await screen.findByRole('heading', { name: /旧商品/ });
-  await user.selectOptions(screen.getByRole('combobox', { name: '商品排序' }), 'updated');
-  await waitFor(() => {
-    const headings = screen.getAllByRole('heading').map((heading) => heading.textContent);
-    expect(headings.findIndex((heading) => heading.includes('新商品'))).toBeLessThan(headings.findIndex((heading) => heading.includes('旧商品')));
-  });
-  expect(calls.at(-1).searchParams.get('sort')).toBe('updated');
+  const card = trigger.closest('article');
+  await waitFor(() => expect(card.querySelector('.offer-name')).toHaveTextContent('高销量报价'));
+  expect(card.querySelector('.lowest-note')).toHaveTextContent('¥10');
+  expect(card.querySelector('.tile-price')).not.toHaveClass('best');
+  expect(screen.getAllByRole('heading').filter(node => node.textContent.includes('标准商品')).map(node => node.textContent))
+    .toEqual(['标准商品一', '标准商品二']);
+  expect(within(card).getByRole('link', { name: '更多报价：标准商品一' })).toHaveAttribute('href', expect.stringContaining(`offerSort=${sort}`));
+  await user.click(within(card).getByRole('button', { name: '2 条报价' }));
+  expect(within(screen.getByRole('dialog')).getByRole('combobox', { name: '报价排序' })).toHaveValue(sort);
 });
 
 test('keeps the previous list inert while a platform switch request is loading', async () => {

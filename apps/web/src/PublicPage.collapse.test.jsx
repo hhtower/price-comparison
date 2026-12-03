@@ -12,11 +12,11 @@ vi.mock('react-virtuoso', async importOriginal => {
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function mount(membership = false, latestCapturedAt, inStock = true, stockQuantity, priceStatus = 'estimated') {
+function mount(membership = false, latestCapturedAt, inStock = true, stockQuantity, priceStatus = 'estimated', soldCount) {
   const offers = Array.from({ length: 5 }, (_, index) => ({
     productId: String(index), shopId: String(index), shop: `商家${index}`, name: `报价${index}`,
     price: String(index + 10), priceStatus, currency: 'CNY',
-    productUrl: `https://example.com/${index}`, tags: [], inStock, stockQuantity,
+    productUrl: `https://example.com/${index}`, tags: [], inStock, stockQuantity, soldCount,
   }));
   const item = { id: '1', name: 'ChatGPT Plus', platform: 'openai', shopCount: 5, productCount: 9, offers, latestCapturedAt,
     identity: { family: 'openai', product: 'chatgpt', tier: 'plus' },
@@ -86,6 +86,30 @@ test.each([null, -1, 0, 1.5, '16', Number.MAX_SAFE_INTEGER + 1])('missing or inv
   const trigger = await screen.findByRole('button', { name: 'ChatGPT Plus' });
   fireEvent.click(trigger);
   expect(within(trigger.closest('article')).getAllByText('有货')).toHaveLength(4);
+});
+
+test.each([false, true])('product sales appear in previews and quote details (membership: %s)', async membership => {
+  mount(membership, undefined, true, 16, 'estimated', 1234);
+  const trigger = await screen.findByRole('button', { name: membership ? 'ChatGPT Plus · 代充 · 通用' : 'ChatGPT Plus' });
+  fireEvent.click(trigger);
+  const card = within(trigger.closest('article'));
+  expect(card.getAllByText('已售 1,234')).toHaveLength(4);
+  expect(card.getAllByText('已售 1,234')[0]).toHaveAttribute('title',
+    '商家公示商品总销量，仅供参考');
+  expect(card.getAllByText('已售 1,234')[0].parentElement).toContainElement(card.getAllByText('库存 16')[0]);
+  fireEvent.click(card.getByRole('button', { name: '9 条报价' }));
+  const dialog = await screen.findByRole('dialog', { name: membership ? 'ChatGPT Plus · 代充 · 通用 · 报价' : 'ChatGPT Plus · 报价' });
+  expect(await within(dialog).findAllByText('已售 1,234')).toHaveLength(5);
+});
+
+test.each([0, null, undefined, -1, 1.5, '16', Number.MAX_SAFE_INTEGER + 1])('sales distinguish zero from missing or invalid values: %s', async soldCount => {
+  mount(false, undefined, true, 16, 'estimated', soldCount);
+  const trigger = await screen.findByRole('button', { name: 'ChatGPT Plus' });
+  fireEvent.click(trigger);
+  const card = within(trigger.closest('article'));
+  if (soldCount === 0) expect(card.getAllByText('已售 0')).toHaveLength(4);
+  else expect(card.queryByText(/^已售/)).not.toBeInTheDocument();
+  expect(card.queryByText('销量未提供')).not.toBeInTheDocument();
 });
 
 test('all products start collapsed with prices and counts, then independently show at most four quotes', async () => {

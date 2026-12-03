@@ -152,6 +152,36 @@ describe('complete shop snapshot synchronization', () => {
     }
   });
 
+  test('product sales refresh with the quote without changing product identity and clear when absent', async () => {
+    const s = await database.insertInto('shops').values({
+      platform: 'orion-key', protocol: 'orion-key', url: 'https://gpt.ybkjs.top/', name: 'sales fixture', enabled: true,
+    }).returning('id').executeTakeFirstOrThrow();
+    let sales: number | undefined = 1234;
+    const fetchImpl: typeof fetch = async input => {
+      const item = { id: 'sales-fixture', title: 'ChatGPT Plus', description: 'monthly', detail_md: '',
+        base_price: 10, currency: 'CNY', has_specs: false, spec_enabled: false, specs: [],
+        stock_available: 10, sales_count: sales, initial_sales: 0 };
+      return Response.json({ code: 0, data: new URL(String(input)).pathname === '/api/products'
+        ? { list: [item], pagination: { page: 1, page_size: 100, total: 1 } } : item });
+    };
+    const handler = createCrawlerHandler(database, new ProductsRepository(database), {
+      fetchFactory: () => fetchImpl,
+      publicFetchFactory: async () => ({ fetch: fetchImpl, dial: async () => { throw new Error('Unexpected socket dial'); }, close: async () => {} }),
+    });
+    await handler(await claim(s.id), new AbortController().signal);
+    const original = await publish(s.id, 'sales-fixture');
+    for (sales of [1234, 12, 0, undefined]) {
+      await handler(await claim(s.id), new AbortController().signal);
+      const product = await database.selectFrom('products').selectAll().where('id', '=', original.id).executeTakeFirstOrThrow();
+      assert.equal(product.content_version, original.content_version);
+      const offer = await database.selectFrom('offers').select('sold_count').where('product_id', '=', original.id).executeTakeFirstOrThrow();
+      assert.equal(offer.sold_count, sales === undefined ? null : BigInt(sales));
+      await publishChanges();
+      const page = await new CatalogRepository(database).search({ shopId: String(s.id), tags: [], limit: 10 });
+      assert.equal(page.items[0]?.offers[0]?.soldCount, sales ?? null);
+    }
+  });
+
   test('successful crawls atomically persist source-bound ratings and accept lower counts', async () => {
     const s = await shop();
     let volume = 1000;

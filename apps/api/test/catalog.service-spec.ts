@@ -7,6 +7,11 @@ import { MEMBERSHIP_BRANCH_POLICIES } from '@price-comparison/catalog/membership
 
 const emptyPage = { items: [], platformFacets: [], total: 0 };
 
+test('accepts sales ranking only for offers', () => {
+  assert.throws(() => normalizeCatalogQuery({ sort: 'sales' }), { code: 'INVALID_SORT' });
+  assert.equal(normalizeCatalogQuery({ offerSort: 'sales' }).offerSort, 'sales');
+});
+
 test('branch rule changes invalidate page and facet caches without a manual version bump', async () => {
   let pages = 0, facets = 0;
   const cache = createCache();

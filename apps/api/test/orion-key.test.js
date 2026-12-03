@@ -40,6 +40,17 @@ test('Orion Key normalizes only the selected label', async () => {
   for (const key of ['sku', 'selectedOptions', 'specification', 'spec']) assert.equal(key in product.sourceData, false);
 });
 const page = (items, number = 1, size = 100, total = items.length) => ({ list: items, pagination: { page: number, page_size: size, total } });
+
+test('Orion sales match the public product total including initial sales, never SKU inventory', async () => {
+  const { crawl } = await import('../src/platforms/orion-key.js');
+  for (const [sales_count, initial_sales, expected] of [[4, 10, 14], ['4', '10', 14], [0, 0, 0],
+    [4, undefined, 4], [undefined, 10, null], [null, 0, null], [-1, 0, null], [4, -1, null],
+    [Number.MAX_SAFE_INTEGER, 1, null]]) {
+    const item = { ...detail(), sales_count, initial_sales };
+    const products = await crawl(null, shop, network(undefined, { [firstId]: item }).fetch);
+    assert.deepEqual(products.map(product => product.soldCount), [expected, expected]);
+  }
+});
 function network(pages = [page([listing()])], details = { [firstId]: detail() }, hook) {
   const calls = [];
   const fetch = async (url, init) => {

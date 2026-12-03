@@ -29,6 +29,16 @@ function api({ pages = [[listing()]], total = 1, product = detail(), stock = { s
 }
 const run = fetchImpl => crawl(null, shop, fetchImpl);
 
+test('ACG captures public product sales independently of inventory and identity', async () => {
+  const baseline = (await run(api()))[0];
+  for (const [value, expected] of [[91, 91], ['12', 12], [0, 0], [null, null], [undefined, null],
+    [-1, null], [1.5, null], [true, null], ['', null], ['1e3', null], [Number.MAX_SAFE_INTEGER + 1, null]]) {
+    const [product] = await run(api({ product: detail({ order_sold: value }) }));
+    assert.equal(product.soldCount, expected);
+    assert.deepEqual(normalizeProductEvidence(product), normalizeProductEvidence(baseline));
+  }
+});
+
 test('ACG converts storefront USD prices to CNY before adding estimated fees', async () => {
   const fetchImpl = api({ price: '17.12', intercept: url => url.pathname === '/'
     ? new Response('<html><script>setVar("CURRENCY",{"code":"USD","symbol":"$","rate":"6.66","decimals":2});</script></html>')

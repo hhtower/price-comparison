@@ -788,6 +788,25 @@ describe('membership catalog features share standard identities', { skip: !proce
     assert.equal(filtered.items[0]?.detail?.total, 6);
     assert.equal(filtered.items[0]?.detail?.entries.length, 2);
     assert.deepEqual(filtered.items[0]?.membershipGroups?.map(group => group.kind), ['top_up']);
+    await sql`update offers set sold_count = price::bigint where idempotency_key like '%/account%'
+      or idempotency_key like '%/top_up'`.execute(db);
+    while (await publishNextCatalogChange(db)) {}
+    for (const offerSort of ['priceDesc', 'sales'] as const) {
+      const sorted = (await repository.search({ standardProductId: ids.base, tags: [], limit: 1, offerSort })).items[0]!;
+      assert.equal(sorted.id, item.id);
+      assert.deepEqual(sorted.offers.map(offer => offer.price), ['204.00', '203.00', '202.00', '201.00']);
+      assert.equal(sorted.minPrice, item.minPrice);
+      const sortedAccount = sorted.membershipGroups!.find(group => group.kind === 'account')!;
+      const sortedTopUp = sorted.membershipGroups!.find(group => group.kind === 'top_up')!;
+      assert.deepEqual(sortedAccount.offers.map(offer => offer.price), ['204.00', '203.00', '202.00', '201.00']);
+      assert.deepEqual(sortedTopUp.offers.map(offer => offer.price), ['104.00', '103.00', '102.00', '101.00']);
+      assert.equal(sortedAccount.minOffer?.price, '10.00');
+      assert.equal(sortedTopUp.minOffer?.price, '50.00');
+      const cappedSorted = (await repository.search({ standardProductId: ids.base, membershipKinds: ['account'],
+        priceMax: '30', tags: [], limit: 1, offerSort })).items[0]!;
+      assert.ok(cappedSorted.offers.every(offer => Number(offer.price) <= 30));
+      assert.equal(cappedSorted.minPrice, '10.00');
+    }
   });
 
   test('HTTP feature scopes isolate offer and shop pages, prices, facets and cached reads for mixed merchants', async () => {

@@ -1,6 +1,16 @@
 import { createHash } from 'node:crypto';
 export { specificationText } from '../products/product-spec.js';
 
+/** Only explicit public counters qualify; missing or malformed values stay unknown. */
+export function publicSoldCount(value, initial = 0) {
+  const counts = [value, initial].map(part => {
+    if (!['string', 'number'].includes(typeof part) || !/^\d+$/.test(String(part).trim())) return NaN;
+    return Number(part);
+  });
+  const total = counts[0] + counts[1];
+  return counts.every(Number.isSafeInteger) && Number.isSafeInteger(total) ? total : null;
+}
+
 /** Source bytes for content change detection, before display/evidence processing. */
 export function rawProductContent(name, ...bodies) {
   if (typeof name !== 'string' || bodies.some(body => body != null && typeof body !== 'string')) {

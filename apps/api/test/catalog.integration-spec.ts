@@ -20,6 +20,7 @@ import { mergeShopObservation } from '../src/shops/shop-rating.js';
 import { publishNextCatalogChange } from '../src/catalog/catalog-projection.js';
 import { TEXT_REVIEW_VERSION } from '../src/shops/shop-text-review.js';
 import { AdminRepository } from '../src/admin/admin.repository.js';
+import { up as addSoldCount, down as removeSoldCount } from '../src/database/migrations/072_offer_sold_count_20261203.js';
 
 const quotePolicy = { now: () => Date.now(), ttlMs: 3 * 3_600_000 };
 
@@ -169,6 +170,94 @@ describe('catalog SQL read model', () => {
     assert.equal(references.find(offer => offer.productId === String(productOne))?.stockQuantity, 16);
     await database.updateTable('offers').set({ stock_quantity: null }).where('idempotency_key', '=', 'one-new').execute();
     assert.equal((await readPublished({ tags: [], limit: 20, standardProductId: String(standardOne) })).items[0]?.offers[0]?.stockQuantity, null);
+  });
+
+  test('product sales follow the latest quote and refresh on sales-only changes', async () => {
+    await database.updateTable('offers').set({ sold_count: 999 }).where('idempotency_key', '=', 'one-old').execute();
+    for (const count of [1234, 12, 0, null]) {
+      await database.updateTable('offers').set({ sold_count: count }).where('idempotency_key', '=', 'one-new').execute();
+      for (const detailKind of [undefined, 'offers', 'shops'] as const) {
+        const item = (await readPublished({ tags: [], limit: 20, standardProductId: String(standardOne), detailKind })).items[0]!;
+        assert.equal(item.offers[0]?.soldCount, count);
+        if (item.detail?.kind === 'offers') assert.equal(item.detail.entries[0]?.soldCount, count);
+        if (item.detail?.kind === 'shops') assert.equal(item.detail.entries[0]?.offer.soldCount, count);
+      }
+      const references = await repository.referenceOffers({ tags: [], limit: 20, standardProductId: String(standardOne) });
+      assert.equal(references.find(offer => offer.productId === String(productOne))?.soldCount, count);
+    }
+    for (const sold_count of [-1, Number.MAX_SAFE_INTEGER + 1]) {
+      await assert.rejects(database.updateTable('offers').set({ sold_count }).where('idempotency_key', '=', 'one-new').execute());
+    }
+  });
+
+  test('sales migration upgrades existing quotes and supports rollback without changing inventory', async () => {
+    await database.updateTable('offers').set({ stock_quantity: 16 }).where('idempotency_key', '=', 'one-new').execute();
+    const definitions = async () => (await sql<{ definition: string }>`
+      select pg_get_functiondef(signature::regprocedure) as definition
+      from unnest(array['refresh_catalog_read_offers(bigint[])', 'catalog_read_offers_offers_changed()']) signature
+      order by signature`.execute(database)).rows;
+    const original = await definitions();
+    await removeSoldCount(database as Kysely<unknown>);
+    await database.updateTable('offers').set({ stock_quantity: 17 }).where('idempotency_key', '=', 'one-new').execute();
+    await addSoldCount(database as Kysely<unknown>);
+    assert.deepEqual(await definitions(), original);
+    const item = (await readPublished({ tags: [], limit: 20, standardProductId: String(standardOne) })).items[0]!;
+    assert.equal(item.offers[0]?.stockQuantity, 17);
+    assert.equal(item.offers[0]?.soldCount, null);
+  });
+
+  test('quote sorting preserves standard order and independently retains the minimum price', async () => {
+    await database.updateTable('offers').set({ sold_count: 10 }).where('idempotency_key', '=', 'one-new').execute();
+    await database.updateTable('offers').set({ sold_count: 9999 }).where('idempotency_key', '=', 'two-visible').execute();
+    await database.updateTable('offers').set({ stock_available: true, price: '30', settlement_price: '30',
+      settlement_total_amount: '30', sold_count: 100, captured_at: new Date('2026-09-10T02:00:00Z') })
+      .where('idempotency_key', '=', 'three-out').execute();
+    for (const offerSort of ['price', 'priceDesc', 'updated', 'sales'] as const) {
+      const query = { offerSort, tags: [], limit: 1 };
+      const first = await readPublished(query);
+      assert.equal(first.items[0]?.id, String(standardOne));
+      assert.equal(first.items[0]?.offers[0]?.productId, String(offerSort === 'price' ? productOne : productThree));
+      assert.equal(first.items[0]?.minPrice, '10.00');
+      if (offerSort !== 'price') assert.equal(first.items[0]?.minOffer?.productId, String(productOne));
+      const next = await readPublished({ ...query, cursor: first.nextCursor });
+      assert.equal(next.items[0]?.id, String(standardTwo));
+      assert.equal(next.nextCursor, undefined);
+    }
+    const obsoleteCursor = Buffer.from(JSON.stringify({ v: 3, s: '1', sp: String(standardOne), order: 'sales', k: '-100' })).toString('base64url');
+    assert.throws(() => decodeCatalogCursor(obsoleteCursor), { code: 'INVALID_CURSOR' });
+  });
+
+  test('minimum quote retains its rating outside the sorted four-shop preview', async () => {
+    for (let index = 0; index < 4; index++) {
+      const shop = await database.insertInto('shops').values({ name: `Sales ${index}`, platform: 'alpha',
+        url: `https://sales-${index}.invalid` }).returning('id').executeTakeFirstOrThrow();
+      const product = await addSku(shop.id, `popular-${index}`, String(20 + index));
+      await database.updateTable('offers').set({ sold_count: 100 + index }).where('product_id', '=', product).execute();
+    }
+    await publishChanges();
+    await sql`update catalog_shop_ratings set score = 42 where shop_id = ${shopOne}`.execute(database);
+    const item = (await repository.search({ standardProductId: String(standardOne), offerSort: 'sales', tags: [], limit: 1 })).items[0]!;
+    assert.equal(item.offers.length, 4);
+    assert.ok(item.offers.every(offer => offer.shopId !== String(shopOne)));
+    assert.equal(item.minOffer?.productId, String(productOne));
+    assert.equal(Number(item.minOffer?.shopScore), 42);
+  });
+
+  test('sales ranking orders all quote details and picks each shop highest-selling product', async () => {
+    await database.updateTable('offers').set({ sold_count: 10 }).where('idempotency_key', '=', 'one-new').execute();
+    await database.updateTable('offers').set({ stock_available: true, price: '30', settlement_price: '30',
+      settlement_total_amount: '30', sold_count: 100 }).where('idempotency_key', '=', 'three-out').execute();
+    for (const detailKind of ['offers', 'shops'] as const) {
+      const query = { tags: [], limit: 20, standardProductId: String(standardOne), offerSort: 'sales', detailKind, detailPageSize: 1 } as const;
+      const item = (await readPublished(query)).items[0]!;
+      const entry = item.detail!.entries[0]!;
+      assert.equal(('offer' in entry ? entry.offer : entry).productId, String(productThree));
+      assert.equal(item.minPrice, '10.00');
+      if (detailKind === 'offers') {
+        const next = (await readPublished({ ...query, detailPage: 1 })).items[0]!;
+        assert.equal(detailOffers(next)[0]?.productId, String(productOne));
+      }
+    }
   });
 
   test('global search matches Plus by standard identity, not merchant text or shop names', async () => {
@@ -1185,7 +1274,7 @@ describe('catalog SQL read model', () => {
       shopQuery: '  ＳＨＯＰ％＿ ', priceMin: '9', priceMax: '10' };
     const expectations = {
       price: { offers: [second, tied, middle, productOne], shops: [second, middle] },
-      priceDesc: { offers: [productOne, middle, second, tied], shops: [middle, second] },
+      priceDesc: { offers: [productOne, middle, second, tied], shops: [productOne, second] },
       updated: { offers: [middle, productOne, second, tied], shops: [middle, second] },
     };
     for (const detailKind of ['offers', 'shops'] as const) for (const offerSort of ['price', 'priceDesc', 'updated'] as const) {
@@ -1199,7 +1288,7 @@ describe('catalog SQL read model', () => {
         assert.equal(item.productCount, 4);
         assert.equal(item.shopCount, 2);
         assert.equal(item.minPrice, '9.00');
-        assert.deepEqual(item.offers.map(offer => offer.productId), [second, middle].map(String));
+        assert.deepEqual(item.offers.map(offer => offer.productId), expectations[offerSort].shops.map(String));
         assert.equal(item.detail?.total, expected.length);
         const ids = item.detail!.entries.map(entry => 'offer' in entry ? entry.offer.productId : entry.productId);
         assert.deepEqual(ids, expected.slice(detailPage, detailPage + 1));

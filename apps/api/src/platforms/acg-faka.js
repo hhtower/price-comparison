@@ -1,4 +1,4 @@
-import { buildSourceEvidence, captureRatingText, rawProductContent } from './source-evidence.js';
+import { buildSourceEvidence, captureRatingText, rawProductContent, publicSoldCount } from './source-evidence.js';
 import { isDeepStrictEqual } from 'node:util';
 import { collectSettlements, minimumPurchaseQuantity, settlementJson, settlementCents, SettlementUnavailableError } from './settlement.js';
 import { normalizeProductEvidence } from '../standardization/fingerprint.js';
@@ -269,6 +269,7 @@ async function normalize(shop, listing, fetchImpl, options, preview = false, set
       imageUrl: image && ['http:', 'https:'].includes(image.protocol) ? image.href : null,
       inStock: (Number.isFinite(counted) ? counted : lower) >= minimum,
       stockQuantity: Number.isSafeInteger(counted) ? counted : null,
+      soldCount: publicSoldCount(item.order_sold),
     };
     result.push(product);
     freshProducts?.set(product, (item.only_user === 0 || item.only_user === 1 && guestEstimate) && item.purchase_count === 0

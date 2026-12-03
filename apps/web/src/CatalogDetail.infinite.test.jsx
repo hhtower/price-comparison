@@ -43,6 +43,15 @@ async function open(kind = 'offers') {
 }
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+test.each(['offers', 'shops'])('sales ranking resets %s detail pagination and keeps the selected option', async kind => {
+  const calls = mockApi();
+  const modal = await open(kind);
+  fireEvent.change(within(modal).getByRole('combobox', { name: '报价排序' }), { target: { value: 'sales' } });
+  await waitFor(() => expect(calls.at(-1).url.searchParams.get('offerSort')).toBe('sales'));
+  expect(calls.at(-1).url.searchParams.get('detailPage')).toBe('0');
+  expect(within(modal).getByRole('combobox', { name: '报价排序' })).toHaveValue('sales');
+});
+
 test.each(['offers', 'shops'])('empty paginated %s show the server count without preview entries', async kind => {
   const calls = mockApi({ empty: true });
   render(<PublicPage />);

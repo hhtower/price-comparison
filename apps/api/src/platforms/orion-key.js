@@ -1,4 +1,4 @@
-import { buildSourceEvidence, captureRatingText, rawProductContent } from './source-evidence.js';
+import { buildSourceEvidence, captureRatingText, rawProductContent, publicSoldCount } from './source-evidence.js';
 import { normalizeSpec } from '../products/product-spec.js';
 import { minimumPurchaseQuantity } from './settlement.js';
 
@@ -77,6 +77,7 @@ async function readDetail(shop, listing, fetchImpl, signal) {
       imageUrl: image && ['http:', 'https:'].includes(image.protocol) ? image.href : null,
       inStock: item.stock_available >= step && sku.stock_available >= step,
       stockQuantity: sku.stock_available,
+      soldCount: publicSoldCount(item.sales_count, item.initial_sales),
     };
   });
 }

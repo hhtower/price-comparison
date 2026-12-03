@@ -326,6 +326,13 @@
   min-width: 0;
 }
 
+.offer-availability {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .offer-stock {
   flex: 0 0 auto;
   padding: 2px 6px;
@@ -443,11 +450,18 @@
   text-overflow: ellipsis;
 }
 
+.compact-catalog .shop-tile .offer-sales,
 .compact-catalog .shop-tile .offer-updated {
   flex: 0 0 auto;
   color: var(--catalog-muted);
   font-size: 11px;
   white-space: nowrap;
+}
+
+.compact-catalog .shop-tile .offer-sales {
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .compact-catalog .shop-tile .offer-footer {
@@ -863,8 +877,8 @@
   .compact-catalog .offer-meta .offer-shop { grid-column: 2 / 4; grid-row: 1; }
   .compact-catalog .offer-meta .offer-shop-badge { grid-column: 4; grid-row: 1; justify-self: end; }
   .compact-catalog .offer-meta .shop-score { grid-column: 1 / 3; grid-row: 2; justify-self: start; }
-  .compact-catalog .offer-meta .offer-stock { grid-column: 3; grid-row: 2; justify-self: start; }
-  .compact-catalog .offer-meta:not(:has(.shop-score)) .offer-stock { grid-column: 1 / 4; }
+  .compact-catalog .offer-meta .offer-availability { grid-column: 3; grid-row: 2; }
+  .compact-catalog .offer-meta:not(:has(.shop-score)) .offer-availability { grid-column: 1 / 4; }
   .compact-catalog .offer-meta .offer-updated { grid-column: 4; grid-row: 2; }
 
   .catalog-detail-layer {

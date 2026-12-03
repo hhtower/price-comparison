@@ -15,6 +15,8 @@ export interface CrawlProduct {
   imageUrl?: string | null;
   inStock: boolean;
   stockQuantity?: number | null;
+  /** Merchant-displayed cumulative product sales, shared by all its specifications. */
+  soldCount?: number | null;
   settlement?: { price: string; totalAmount: string; quantity: number; verifiedAt: string; paymentMethod: string;
     kind: 'verified' | 'estimated' };
 }
