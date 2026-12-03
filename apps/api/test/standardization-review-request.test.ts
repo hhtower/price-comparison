@@ -35,7 +35,12 @@ test('generation and independent review share title-first sale evidence without 
     assert.ok(built.messages[0]!.content.includes(SOLD_IDENTITY_EVIDENCE_POLICY));
     assert.match(built.messages[0]!.content, /title-first evidence policy/);
     assert.match(built.messages[1]!.content, /Full current evidence/);
+    assert.match(built.messages[0]!.content, /Determine the sold identity before reading candidate names or the proposal/);
+    assert.match(built.messages[0]!.content, /Apply the omitted-brand convention at the title stage/);
+    assert.match(built.messages[0]!.content, /seat count is not a quota multiplier/);
   }
+  assert.ok(generated.messages[1]!.content.indexOf('"items":') < generated.messages[1]!.content.indexOf('"candidates":'),
+    'source items precede candidate definitions on the wire');
 });
 
 test('review sends only exact proposed mappings, approved candidates and complete current source', () => {

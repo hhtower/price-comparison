@@ -1,5 +1,6 @@
 import { buildCanonicalStandardKey } from './canonical-key.js';
 import type { CandidateSearchQuery } from './candidate-index.js';
+import { assessProductEvidence } from './identity-policy.js';
 
 const OPENAI = /(?<![a-z])(?:open\s*ai|chat\s*gpt|gpt)(?![a-z])/u;
 const CODEX = /(?<![a-z])codex(?![a-z])/u;
@@ -12,6 +13,27 @@ export function candidateQuerySupplement(query: CandidateSearchQuery): string | 
   const primary = normalize(query.primaryText ?? query.text);
   const text = normalize(query.text);
   const key = (family: string, product: string, tier: string) => buildCanonicalStandardKey({ family, product, tier });
+
+  // Recall the omitted-brand subscription without turning ancillary mail/payment or plan comparisons into inventory.
+  if (!OPENAI.test(primary) && !CODEX.test(primary)
+    && /成品|账号|帐号|账户|订阅|席位|母号|月卡|年卡/u.test(primary)
+    && !/资格|教程|服务|工具|接口|截图|非账号|邮箱(?:账号|账户)|(?:注册|收件|发货)邮箱|(?<![a-z])(?:api|cdk)(?![a-z])/u.test(primary)) {
+    let subscription = primary
+      .replace(/(?<![a-z])google\s*pay(?![a-z])|谷歌支付/gu, '')
+      .replace(/(?<![a-z])(?:google|gmail|gamil|outlook|hotmail|icloud)|谷歌/gu, (brand, offset: number, text: string) =>
+        /^\s*(?:邮箱|邮件|登录邮箱)/u.test(text.slice(offset + brand.length)) ? '' : brand);
+    if (!OTHER_PLATFORM.test(subscription) && !/(?<![a-z])cc(?![a-z])|谷歌|未知品牌/u.test(subscription)) {
+      if (/(?<![a-z])(?:team|business)(?![a-z])/u.test(subscription)) {
+        subscription = subscription
+          .replace(/(?:额度|配额|用量)(?:是|为)?\s*plus\s*(?:的)?\s*(?:两|2|双)倍/gu, '')
+          .replace(/(?<![\d.])2\s*[x×倍]\s*(?=team|business)/gu, '')
+          .replace(/((?<![a-z])(?:team|business))\s*2\s*[x×倍](?![a-z\d])/gu, '$1');
+      }
+      const inferred = assessProductEvidence({ name: subscription }, 'text').identity;
+      if (inferred?.family === 'openai' && inferred.product === 'chatgpt'
+        && ['plus', 'team', 'team_5x'].includes(inferred.tier)) return key(inferred.family, inferred.product, inferred.tier);
+    }
+  }
 
   if (/(?<![a-z])outlook(?![a-z])/u.test(primary)
     && /接[码马]|收码|收件|验证码|inbox\s+code/iu.test(primary)

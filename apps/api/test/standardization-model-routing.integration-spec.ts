@@ -141,7 +141,7 @@ test('membership declarations remain on the model path', async () => {
 
 test('the unpublished rule experiment leaves no migration or routing compatibility contract', async () => {
   const migrations = await migrationProvider.getMigrations();
-  assert.equal(Object.keys(migrations).sort().at(-1), '070_assistant_recovery_budget_20261130');
+  assert.equal(Object.keys(migrations).sort().at(-1), '071_legacy_membership_source_20261203');
   const versions = pipelineVersionSnapshot('mock') as Record<string, JsonValue>;
   for (const key of ['identityRules', 'membershipRules', 'membershipRouting']) assert.equal(Object.hasOwn(versions, key), false);
 });

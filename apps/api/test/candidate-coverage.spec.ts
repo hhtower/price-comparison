@@ -4,6 +4,7 @@ import { BoundedCandidateIndex, type CandidateDocument, type CandidateSearchQuer
 import { VersionedCandidateIndex } from '../src/standardization/versioned-candidate-index.js';
 import { buildCandidateSearchQuery, buildExtractionPayload } from '../src/ai/adaptive-batching.js';
 import { buildCanonicalStandardKey } from '../src/standardization/canonical-key.js';
+import { brandMatchTitles } from './fixtures/standardization-brand-cases.js';
 
 const documents: CandidateDocument[] = [
   { id: '01', family: 'google', product: 'email', tier: 'standard', displayName: 'Google Gmail', aliases: ['Gmail'] },
@@ -14,6 +15,7 @@ const documents: CandidateDocument[] = [
   { id: '90', family: 'openai', product: 'chatgpt', tier: 'team', displayName: 'ChatGPT Team', aliases: ['openai / chatgpt / team'] },
   { id: '91', family: 'openai', product: 'chatgpt', tier: 'team_5x', displayName: 'ChatGPT Premium', aliases: ['openai / chatgpt / team_5x'] },
   { id: '92', family: 'openai', product: 'chatgpt', tier: 'free', displayName: 'ChatGPT ordinary account', aliases: [] },
+  { id: '94', family: 'openai', product: 'chatgpt', tier: 'plus', displayName: 'ChatGPT Plus', aliases: [] },
   { id: '93', family: 'microsoft', product: 'mail_receive_service_mixed_domains', tier: 'standard',
     displayName: '微软混合域名邮箱取件服务（不可网页登录）',
     definition: '仅通过取件入口接收微软邮箱邮件与验证码，不提供完整邮箱网页登录；域名子集与注册用途不另分产品。', aliases: [] },
@@ -33,6 +35,28 @@ function indexes(catalog = documents) {
 function query(name: string, evidence: string): CandidateSearchQuery {
   return buildCandidateSearchQuery(buildExtractionPayload({ id: 'synthetic', name, spec: '', sourceData: { evidence } }));
 }
+
+test('subscription title lookup retains omitted-brand plans before mailbox and comparison vocabulary', () => {
+  for (const [name, tier] of [...brandMatchTitles,
+    ['Team 席位 配额为Plus的两倍', 'team'], ['Plus订阅账号 GooglePay付款 谷歌邮箱登录', 'plus'],
+  ]) for (const index of indexes()) {
+    const result = index.search(query(name!, '使用说明与售后规则，不改变售卖套餐。'));
+    assert.equal(result.candidates[0]?.id, tier === 'team' ? '90' : '94', name);
+    assert.ok(result.stats.scanned <= 12 && result.stats.compared <= 2 && result.candidates.length <= 2);
+  }
+});
+
+test('subscription lookup never defaults explicit brands or non-subscription sale objects', () => {
+  for (const name of [
+    'Claude Team成品号', 'CC Team账号', '谷歌 Plus订阅账号', 'Gemini Plus成品号',
+    'Cursor Pro账号', 'Plus邮箱账号', 'Plus CDK开通资格', 'Plus学生资格号', 'Plus代付服务',
+    'Plus教程账号', 'Plus接口工具', 'Plus会员截图 非账号', 'Plus账号注册服务',
+    'Plus CDK兑换码', 'VISA卡 可充值Plus', '未知品牌Plus账号',
+  ]) for (const index of indexes()) {
+    assert.equal(index.search(query(name, '')).candidates.some(candidate =>
+      candidate.family === 'openai' && candidate.routes.includes('supplement')), false, name);
+  }
+});
 
 const cases = [
   ['brand spelling and Business standard seats', 'GhatCPT Business 团队版 标准席位 一个月', '提供账号后加入团队空间。', '90'],
