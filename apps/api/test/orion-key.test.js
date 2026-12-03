@@ -81,7 +81,7 @@ test('Orion Key reads complete pages and uses detail SKU price, stock and stable
   assert.equal('sku' in products[0].sourceData, false);
   assert.equal(completed, 1);
   assert.equal(net.calls.length, 4);
-  assert.ok(net.calls.every(c => c.init.redirect === 'error' && !c.init.body && !c.init.method));
+  assert.ok(net.calls.every(c => c.init.redirect === undefined && !c.init.body && !c.init.method));
 });
 
 test('Orion Key probe is a detail-backed preview and empty catalog completes', async () => {

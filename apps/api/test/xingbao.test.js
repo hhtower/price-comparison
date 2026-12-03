@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createRedirectFetch } from '../src/crawler/redirect-fetch.js';
 const origin = 'https://xingbao-ai.shop';
 const shop = { url: origin + '/' };
 const sitemap = (slugs = ['chatgpt-plus-cover', 'claude-pro-ni']) =>
@@ -38,6 +39,90 @@ function network({ slugs = ['chatgpt-plus-cover', 'claude-pro-ni'], pages = {}, 
   } };
 }
 
+function redirected({ sitemapBody, home, offerUrl = 'https://detail.example/products/x', productUrl,
+  detailUrl = 'https://detail.example/products/x' } = {}) {
+  return createRedirectFetch(async (input, _init, context) => {
+    assert.equal(context.sourceUrl.origin, origin);
+    const url = new URL(input);
+    if (url.origin === origin) {
+      const target = url.pathname === '/products/x' ? detailUrl
+        : `https://moved.example${url.pathname === '/' ? '/catalog/home.html' : url.pathname}`;
+      return new Response(null, { status: 301, headers: { location: target } });
+    }
+    if (input === 'https://moved.example/sitemap.xml') return new Response(sitemapBody
+      ?? sitemap(['x']).replaceAll(origin, 'https://moved.example').replace('</urlset>', '<url><loc>https://referral.example/products/referral</loc></url></urlset>'));
+    if (input === 'https://moved.example/catalog/home.html') return new Response(home
+      ?? '<html><a href="https://referral.example/products/referral">Referral</a><a href="../products/x">Product</a></html>');
+    if (input === detailUrl) return new Response(product('x', { url: offerUrl })
+      .replace('"sku":"x"', `"sku":"x"${productUrl ? `,"url":${JSON.stringify(productUrl)}` : ''}`)
+      .replace('https://xingbao-ai.shop/api/product-images/a.webp', 'cover.webp'));
+    assert.equal(input, 'https://moved.example/checkout/x');
+    return new Response(checkout('x'));
+  });
+}
+
+test('xingbao uses proven sitemap and detail origins while preserving canonical URLs for refreshed settlement', async () => {
+  const { crawl, probe, settle } = await import('../src/platforms/xingbao.js');
+  const fetch = redirected();
+  const [row] = await crawl(null, shop, fetch);
+  assert.equal(row.externalId, 'x');
+  assert.equal(row.url, 'https://xingbao-ai.shop/products/x');
+  assert.equal(row.imageUrl, 'https://detail.example/products/cover.webp');
+  assert.equal(row.settlement.totalAmount, '698.70');
+  const persisted = { ...row };
+  delete persisted.settlement;
+  await settle(shop, [persisted], fetch);
+  assert.equal(persisted.settlement.totalAmount, '698.70');
+  assert.equal((await probe(shop, fetch))[0].externalId, 'x');
+});
+
+test('xingbao rejects foreign structured product origins after a verified detail redirect', async () => {
+  const { probe } = await import('../src/platforms/xingbao.js');
+  for (const offerUrl of ['https://referral.example/products/x', 'https://moved.example/products/x']) {
+    await assert.rejects(probe(shop, redirected({ home: '<html><a href="https://moved.example/products/x">Product</a></html>', offerUrl })),
+      /invalid product URL/);
+  }
+});
+
+test('xingbao accepts original canonical sitemap links after a proven redirect', async () => {
+  const { crawl } = await import('../src/platforms/xingbao.js');
+  const [row] = await crawl(null, shop, redirected({ sitemapBody: sitemap(['x']) }));
+  assert.equal(row.externalId, 'x');
+  assert.equal(row.url, 'https://xingbao-ai.shop/products/x');
+  assert.equal(row.imageUrl, 'https://detail.example/products/cover.webp');
+  assert.equal(row.settlement.totalAmount, '698.70');
+});
+
+test('xingbao accepts original canonical home links after a proven redirect', async () => {
+  const { probe } = await import('../src/platforms/xingbao.js');
+  const [row] = await probe(shop, redirected({ home: '<html><a href="https://referral.example/products/referral">Referral</a><a href="https://xingbao-ai.shop/products/x">Product</a></html>' }));
+  assert.equal(row.externalId, 'x');
+  assert.equal(row.url, 'https://xingbao-ai.shop/products/x');
+});
+
+test('xingbao accepts original canonical Product and Offer URLs after independent detail path redirects', async () => {
+  const { crawl, settle } = await import('../src/platforms/xingbao.js');
+  const fetch = redirected({ offerUrl: 'https://xingbao-ai.shop/products/x', productUrl: 'https://xingbao-ai.shop/products/x',
+    detailUrl: 'https://detail.example/catalog/x' });
+  const [row] = await crawl(null, shop, fetch);
+  assert.equal(row.externalId, 'x');
+  assert.equal(row.url, 'https://xingbao-ai.shop/products/x');
+  assert.equal(row.imageUrl, 'https://detail.example/catalog/cover.webp');
+  assert.equal(row.settlement.totalAmount, '698.70');
+  const persisted = { ...row };
+  delete persisted.settlement;
+  await settle(shop, [persisted], fetch);
+  assert.equal(persisted.settlement.totalAmount, '698.70');
+});
+
+test('xingbao migrated catalogs with unsupported product paths never report a complete empty snapshot', async () => {
+  const { crawl } = await import('../src/platforms/xingbao.js');
+  let complete = false;
+  await assert.rejects(crawl(null, shop, redirected({ sitemapBody: sitemap(['x']).replaceAll(origin, 'https://moved.example').replace('/products/x', '/catalog/x') }),
+    { onListComplete: () => { complete = true; } }), /no product URLs/);
+  assert.equal(complete, false);
+});
+
 test('xingbao crawls the sitemap and parses ld+json products', async () => {
   const { crawl, probe } = await import('../src/platforms/xingbao.js');
   const net = network({ pages: { 'claude-pro-ni': product('claude-pro-ni', { price: '152', availability: 'https://schema.org/OutOfStock' }) } });
@@ -50,7 +135,7 @@ test('xingbao crawls the sitemap and parses ld+json products', async () => {
   assert.equal(completed, 1);
   assert.equal(products[0].settlement?.totalAmount, '698.70');
   assert.equal(products[1].settlement, undefined);
-  assert.ok(net.calls.every(c => c.init.redirect === 'error' && c.init.headers.accept === 'text/html'));
+  assert.ok(net.calls.every(c => c.init.redirect === undefined && c.init.headers.accept === 'text/html'));
   const preview = await probe(shop, network({ home: `<html><body><a href="/products/claude-pro-ni">买</a></body></html>` }).fetch);
   assert.equal(preview[0].externalId, 'claude-pro-ni');
 });
@@ -95,7 +180,7 @@ test('xingbao verifies the bound single-unit CNY checkout amount, excluding chea
     calls.push(String(url));
     assert.ok(!init.method || init.method === 'GET');
     assert.equal(init.body, undefined);
-    assert.equal(init.redirect, 'error');
+    assert.equal(init.redirect, undefined);
     if (url === origin + '/products/chatgpt-pro-5x-warranty') return new Response(product('chatgpt-pro-5x-warranty', { price: '685.00' }));
     assert.equal(url, origin + '/checkout/chatgpt-pro-5x-warranty');
     return new Response(checkout());

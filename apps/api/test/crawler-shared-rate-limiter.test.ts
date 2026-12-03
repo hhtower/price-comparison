@@ -35,6 +35,31 @@ test('product crawlers share the same host budget across limiter instances', asy
   assert.ok(harness.starts.every(start => start.key === 'crawler:host-rate:v1:wzyp.cn'));
 });
 
+test('16688 domain aliases consume the same Redis rate limit slots', async () => {
+  const harness = sharedHarness();
+  await harness.limiter().acquire('www.16688.store');
+  await harness.limiter().acquire('www.16688.com.cn');
+  await harness.limiter().acquire('www.16688.store');
+  assert.deepEqual(harness.starts.map(start => [start.key, start.at]), [
+    ['crawler:host-rate:v1:www.16688.store', 0],
+    ['crawler:host-rate:v1:www.16688.store', 1000],
+    ['crawler:host-rate:v1:www.16688.store', 2000],
+  ]);
+});
+
+test('a pause on either 16688 alias also pauses the other in the in-memory limiter', async () => {
+  let now = 0;
+  const waits: number[] = [];
+  const { HostRateLimiter } = await import('../src/crawler/rate-limiter.js');
+  const limiter = new HostRateLimiter(new Map([['www.16688.store', 800]]), () => now,
+    async ms => { waits.push(ms); now += ms; });
+  await limiter.acquire('www.16688.store');
+  await limiter.pause('www.16688.com.cn', 60_000);
+  await limiter.acquire('www.16688.store');
+  await limiter.acquire('www.16688.com.cn');
+  assert.deepEqual(waits, [60_000, 800]);
+});
+
 test('different shop domains retain independent budgets in the shared pool', async () => {
   const harness = sharedHarness();
   await harness.limiter().acquire('wzyp.cn');

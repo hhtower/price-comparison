@@ -51,7 +51,7 @@ async function readCurrency(shop, fetchImpl, options = {}, itemId) {
   const readPage = async path => {
     options.signal?.throwIfAborted();
     const response = await fetchImpl(new URL(path, shop.url).href, {
-      headers: { accept: 'text/html' }, redirect: 'error', ...(options.signal ? { signal: options.signal } : {}),
+      headers: { accept: 'text/html' }, ...(options.signal ? { signal: options.signal } : {}),
     });
     if (!response.ok) fail(`currency HTTP ${response.status}`);
     const html = await response.text();
@@ -74,7 +74,7 @@ async function read(shop, path, fetchImpl, options, form) {
   options.signal?.throwIfAborted();
   const response = await fetchImpl(new URL(path, shop.url).href, {
     headers: { accept: 'application/json', ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) },
-    redirect: 'error', ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
     ...(form ? { method: 'POST', body: form.toString() } : {}),
   });
   if (!response.ok) fail(`HTTP ${response.status}`);
@@ -393,7 +393,7 @@ export async function settle(shop, products, fetchImpl = globalThis.fetch, optio
     options.signal?.throwIfAborted();
     const response = await fetchImpl(new URL(path, shop.url).href, {
       headers: { accept: 'application/json', ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) },
-      redirect: 'error', ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
       ...(form ? { method: 'POST', body: form.toString() } : {}),
     });
     const payload = await settlementJson(response);

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { canonicalPlatformHost } from '../platforms/platform-host.js';
 
 function findProjectEnvFile(startDirectory: string = process.cwd()): string | undefined {
   let directory = path.resolve(startDirectory);
@@ -81,13 +82,16 @@ export function readCrawlerConfig(environment: NodeJS.ProcessEnv = process.env):
   const hostMinIntervalMs = new Map<string, number>(Object.entries(DEFAULT_CRAWLER_HOST_MIN_INTERVAL_MS));
   const rawHosts = environment.CRAWLER_HOST_MIN_INTERVAL_MS?.trim() ?? '';
   if (rawHosts) {
+    const overrides = new Map<string, number>();
     for (const entry of rawHosts.split(',').map(item => item.trim()).filter(Boolean)) {
       const match = /^(.+):(\d+)$/.exec(entry);
       if (!match) throw new Error(`CRAWLER_HOST_MIN_INTERVAL_MS invalid entry: ${entry}`);
       const interval = Number(match[2]);
       if (!Number.isSafeInteger(interval) || interval < 1) throw new Error('CRAWLER_HOST_MIN_INTERVAL_MS must contain positive integer intervals');
-      hostMinIntervalMs.set(match[1]!.toLowerCase().replace(/\.$/, ''), interval);
+      const host = canonicalPlatformHost(match[1]!);
+      overrides.set(host, Math.max(interval, overrides.get(host) ?? 0));
     }
+    for (const [host, interval] of overrides) hostMinIntervalMs.set(host, interval);
   }
   return {
     proxies,

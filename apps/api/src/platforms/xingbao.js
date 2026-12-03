@@ -3,6 +3,7 @@ import { parse } from 'parse5';
 import { collectSettlements, settlementCents } from './settlement.js';
 import { isDeepStrictEqual } from 'node:util';
 import { normalizeProductEvidence } from '../standardization/fingerprint.js';
+import { crawlResponseUrl } from '../crawler/redirect-fetch.js';
 
 export const id = 'xingbao';
 const fail = message => { throw new Error(`${id} catalog: ${message}`); };
@@ -10,15 +11,16 @@ const AVAILABILITY = { 'https://schema.org/InStock': true, 'https://schema.org/O
 
 async function readText(url, fetchImpl, signal) {
   signal?.throwIfAborted();
-  const response = await fetchImpl(url, { headers: { accept: 'text/html' }, redirect: 'error', ...(signal ? { signal } : {}) });
+  const response = await fetchImpl(url, { headers: { accept: 'text/html' }, ...(signal ? { signal } : {}) });
   if (!response.ok) {
     const error = new Error(`${id} catalog: HTTP ${response.status}`);
     if ([403, 429].includes(response.status)) error.name = 'CrawlerBlockedError';
     throw error;
   }
-  const text = await response.text();
+  const baseUrl = crawlResponseUrl(response, url);
+  const html = await response.text();
   signal?.throwIfAborted();
-  return text;
+  return { html, baseUrl };
 }
 
 const attr = (node, name) => node?.attrs?.find(item => item.name === name)?.value;
@@ -70,12 +72,13 @@ function checkoutQuote(html, slug) {
   return quotes.sort((a, b) => a.cents < b.cents ? -1 : a.cents > b.cents ? 1 : 0)[0];
 }
 
-function productSlugs(origin, xml) {
+function productSlugs({ baseUrl, html: xml }, origin) {
+  const origins = [origin, new URL(baseUrl).origin];
   const slugs = [];
   for (const match of xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)) {
     let url;
-    try { url = new URL(match[1], origin); } catch { fail('invalid sitemap URL'); }
-    if (url.origin !== origin) continue;
+    try { url = new URL(match[1], baseUrl); } catch { fail('invalid sitemap URL'); }
+    if (!origins.includes(url.origin)) continue;
     const slug = url.pathname.match(/^\/products\/([A-Za-z0-9_-]+)$/)?.[1];
     if (slug) slugs.push(slug);
   }
@@ -84,7 +87,7 @@ function productSlugs(origin, xml) {
   return slugs;
 }
 
-function parseProduct(html, slug, origin) {
+function parseProduct({ html, baseUrl }, slug, origin) {
   let product;
   for (const match of html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/g)) {
     let parsed;
@@ -103,7 +106,14 @@ function parseProduct(html, slug, origin) {
     || !offers || typeof offers !== 'object' || Array.isArray(offers)
     || !/^\d+(?:\.\d{1,2})?$/.test(price) || Number(price) <= 0 || offers.priceCurrency !== 'CNY'
     || !(offers.availability in AVAILABILITY)) fail('invalid product');
-  const image = Array.isArray(product.image) && typeof product.image[0] === 'string' ? new URL(product.image[0], origin) : null;
+  for (const link of [product.url, offers.url]) {
+    if (link === undefined) continue;
+    if (typeof link !== 'string' || !link.trim()) fail('invalid product URL');
+    const url = new URL(link, baseUrl), expected = new URL(baseUrl);
+    if (!(url.origin === origin && url.pathname === `/products/${slug}`)
+      && !(url.origin === expected.origin && url.pathname === expected.pathname)) fail('invalid product URL');
+  }
+  const image = Array.isArray(product.image) && typeof product.image[0] === 'string' ? new URL(product.image[0], baseUrl) : null;
   return {
     externalId: slug,
     name: product.name.trim(),
@@ -120,7 +130,7 @@ function parseProduct(html, slug, origin) {
 
 export async function crawl(_page, shop, fetchImpl = globalThis.fetch, options = {}) {
   const origin = new URL(shop.url).origin;
-  const slugs = productSlugs(origin, await readText(`${origin}/sitemap.xml`, fetchImpl, options.signal));
+  const slugs = productSlugs(await readText(`${origin}/sitemap.xml`, fetchImpl, options.signal), origin);
   const products = [];
   for (const slug of slugs) {
     products.push(parseProduct(await readText(`${origin}/products/${slug}`, fetchImpl, options.signal), slug, origin));
@@ -144,7 +154,7 @@ export async function settle(shop, products, fetchImpl = globalThis.fetch, optio
         if (Number(product.price) !== Number(fresh.price)
           || !isDeepStrictEqual(normalizeProductEvidence({ ...fresh, ...product }), normalizeProductEvidence(fresh))) return undefined;
       }
-      return checkoutQuote(await readText(`${origin}/checkout/${slug}`, fetchImpl, options.signal), slug);
+      return checkoutQuote((await readText(`${origin}/checkout/${slug}`, fetchImpl, options.signal)).html, slug);
     },
   }, options);
 }
@@ -152,8 +162,12 @@ export async function settle(shop, products, fetchImpl = globalThis.fetch, optio
 // Detection scopes requests to the shop origin and rejects non-HTML responses, so the sitemap is crawl-only.
 export async function probe(shop, fetchImpl = globalThis.fetch) {
   const origin = new URL(shop.url).origin;
-  const html = await readText(origin + '/', fetchImpl);
-  const slug = [...html.matchAll(/\/products\/([A-Za-z0-9_-]+)/g)].map(match => match[1]).find(Boolean);
+  const { html, baseUrl } = await readText(origin + '/', fetchImpl);
+  const origins = [origin, new URL(baseUrl).origin];
+  const slug = nodes(parse(html), node => node.tagName === 'a' && attr(node, 'href')).map(node => {
+    const url = new URL(attr(node, 'href'), baseUrl);
+    return origins.includes(url.origin) ? url.pathname.match(/^\/products\/([A-Za-z0-9_-]+)$/)?.[1] : undefined;
+  }).find(Boolean);
   if (!slug) fail('no product links');
   return [parseProduct(await readText(`${origin}/products/${slug}`, fetchImpl), slug, origin)];
 }

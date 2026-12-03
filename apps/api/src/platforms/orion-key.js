@@ -12,7 +12,7 @@ const validStock = value => Number.isSafeInteger(value) && value >= 0;
 
 async function readJson(url, fetchImpl, signal) {
   signal?.throwIfAborted();
-  const response = await fetchImpl(url, { headers: { accept: 'application/json' }, redirect: 'error', ...(signal ? { signal } : {}) });
+  const response = await fetchImpl(url, { headers: { accept: 'application/json' }, ...(signal ? { signal } : {}) });
   signal?.throwIfAborted();
   if (!response.ok) fail(`HTTP ${response.status}`);
   const payload = await response.json();

@@ -97,7 +97,7 @@ async function crawlerClient(t: TestContext, proxyUrl: string, timeoutMs = 1000)
 }
 
 for (const protocol of ['http', 'https', 'socks5'] as const) for (const secureTarget of [false, true]) {
-  test(`crawler ${protocol} proxy uses a fresh tunnel per ${secureTarget ? 'HTTPS' : 'HTTP'} request`, { timeout: 5000 }, async t => {
+  test(`crawler ${protocol} proxy transport uses a fresh tunnel per ${secureTarget ? 'HTTPS' : 'HTTP'} request`, { timeout: 5000 }, async t => {
     const originSockets: net.Socket[] = [];
     const proxy = await localProxy(t, protocol, (request, response) => {
       originSockets.push(request.socket);
@@ -106,9 +106,11 @@ for (const protocol of ['http', 'https', 'socks5'] as const) for (const secureTa
       response.setHeader('connection', 'keep-alive');
       response.end('{"code":1}');
     }, secureTarget);
-    const { fetch } = await crawlerClient(t, proxy.url);
+    const { fetch, dispatcher } = await crawlerClient(t, proxy.url);
+    // HTTP remains a dispatcher contract; shared crawling accepts HTTPS sources only.
+    const send = secureTarget ? fetch : (url: string, init: { method?: string } = {}) => undiciFetch(url, { ...init, dispatcher });
     for (let i = 0; i < 3; i++) {
-      assert.deepEqual(await (await fetch(proxy.target, { method: 'POST' })).json(), { code: 1 });
+      assert.deepEqual(await (await send(proxy.target, { method: 'POST' })).json(), { code: 1 });
       // Give the old reusable connection an opportunity to return to the pool.
       await sleep(10);
     }
@@ -125,7 +127,7 @@ test('crawler concurrent requests and a follow-up never share proxy tunnels', { 
     response.write('{"code":');
     const timer = setTimeout(() => response.end('1}'), 30);
     response.on('close', () => clearTimeout(timer));
-  });
+  }, true);
   const { fetch } = await crawlerClient(t, proxy.url);
   const responses = await Promise.all(Array.from({ length: 3 }, () => fetch(proxy.target)));
   for (const response of responses) assert.deepEqual(await response.json(), { code: 1 });

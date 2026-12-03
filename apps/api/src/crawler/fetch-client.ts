@@ -5,6 +5,9 @@ import { ProxyAuthenticationError, type ProxyLease, type ProxyPool } from './pro
 import { classifyResponse } from './response-guard.js';
 import { boundedResponse } from './response-body.js';
 import { transportDetails, transportError } from '../common/transport-error.js';
+import { createQualityFetch, getQualityRequest, resolvePublicHost, type QualityLookup } from '../quality/quality-network.js';
+import { createRedirectFetch, type RedirectContext } from './redirect-fetch.js';
+import { canonicalPlatformHost } from '../platforms/platform-host.js';
 
 export type CrawlerFetch = (url: string | URL, init?: RequestInit) => Promise<Response>;
 export type CrawlerRequestEvent =
@@ -34,23 +37,40 @@ export interface RunFetchFactoryOptions {
   readonly maxResponseBytes?: number;
   readonly requestTimeoutMs?: number;
   readonly publicProxyUrl?: string;
+  readonly lookup?: QualityLookup;
 }
 
 /** Keep run affinity, but lease each request separately so only one recovery probe can run. */
 export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal: AbortSignal, observe?: (event: CrawlerRequestEvent) => void) => CrawlerFetch {
   return (signal: AbortSignal, observe?: (event: CrawlerRequestEvent) => void): CrawlerFetch => {
     let preferredProxy: string | null | undefined;
-    return (url, init = {}) => request(url, init, AbortSignal.any([signal, ...(init.signal ? [init.signal] : [])]));
+    const redirectedFetch = createRedirectFetch((url, init, context) =>
+      request(url, init, init.signal!, context));
+    return (url, init = {}) => {
+      const quality = getQualityRequest(init);
+      return redirectedFetch(url, { ...init, ...(quality ? { redirect: quality.redirect } : {}),
+        headers: mergeDefaultHeaders(init.headers, url),
+        signal: AbortSignal.any([signal, ...(init.signal ? [init.signal] : [])]) });
+    };
 
-    async function request(url: string | URL, init: RequestInit, requestSignal: AbortSignal): Promise<Response> {
+    async function request(url: string | URL, init: RequestInit, requestSignal: AbortSignal, context: RedirectContext): Promise<Response> {
       requestSignal.throwIfAborted();
-      const host = new URL(url).host.replace(/\.(?=:|$)/, '');
-      const path = new URL(url).pathname.toLowerCase();
+      const target = new URL(url);
+      const host = target.host.replace(/\.(?=:|$)/, '');
+      const sourceHost = context.sourceUrl.host.replace(/\.(?=:|$)/, '');
+      const budgetHosts = canonicalPlatformHost(sourceHost) === canonicalPlatformHost(host) ? [sourceHost] : [sourceHost, host];
+      const path = context.sourceUrl.pathname.toLowerCase();
       const stage = /\/payment\/list|\/getuserchannel/.test(path) ? 'channel'
         : /\/quoteprice|\/getgoodsprice/.test(path) ? 'settlement' : 'list';
-      const headers = mergeDefaultHeaders(init.headers, url);
+      const headers = mergeDefaultHeaders(init.headers, target);
       // A public-address-pinned transport must not be replaced by proxy-side DNS.
       const pinnedDispatcher = (init as Parameters<typeof undiciFetch>[1])?.dispatcher;
+      const sourceDispatcher = (context.sourceInit as Parameters<typeof undiciFetch>[1])?.dispatcher;
+      const quality = getQualityRequest(context.sourceInit);
+      if (context.redirected && sourceDispatcher && !quality) throw new Error('crawler redirect has no verified connection scope');
+      // Resolve before leasing a proxy: an unsafe target must not poison proxy health.
+      const resolved = context.redirected
+        ? await resolvePublicHost(target.hostname, quality?.lookup ?? options.lookup, requestSignal) : undefined;
       const send = options.fetchImpl ?? undiciFetch;
       for (let attempt = 0; attempt < 2; attempt += 1) {
         requestSignal.throwIfAborted();
@@ -59,7 +79,7 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal:
           let rateWaitMs = 0;
           const admit = async () => {
             const started = Date.now();
-            try { await options.limiter.acquire(host, requestSignal); }
+            try { for (const budgetHost of budgetHosts) await options.limiter.acquire(budgetHost, requestSignal); }
             finally {
               const ms = Date.now() - started;
               rateWaitMs += ms;
@@ -68,10 +88,12 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal:
           };
           const acquisitionStarted = Date.now();
           try {
-            if (pinnedDispatcher && !options.publicProxyUrl) await admit();
+            if (quality && (quality.proxy || !quality.serverProxyUrl || quality.serverProxyUrl !== options.publicProxyUrl)
+              || pinnedDispatcher && !options.publicProxyUrl) await admit();
             else {
-              current = await options.pool.acquire(requestSignal, pinnedDispatcher ? options.publicProxyUrl : preferredProxy, admit,
-                pinnedDispatcher ? proxyUrl => proxyUrl === options.publicProxyUrl : undefined);
+              const pinned = !!sourceDispatcher;
+              current = await options.pool.acquire(requestSignal, pinned ? options.publicProxyUrl : preferredProxy, admit,
+                pinned ? proxyUrl => proxyUrl === options.publicProxyUrl : undefined);
               preferredProxy = current.proxyUrl;
             }
           } finally {
@@ -86,19 +108,31 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal:
           let phase: 'connect' | 'body' = 'connect';
           let checked!: Response;
           observe?.({ type: 'request', host, stage, retry: attempt > 0 });
-          const viaProxy = !!current?.proxyUrl;
+          const viaProxy = !!(quality?.proxy || quality?.serverProxyUrl || current?.proxyUrl);
           options.metrics?.incrementCrawlerCounter(viaProxy ? 'proxy_request' : 'direct_request');
+          let redirectClient: Awaited<ReturnType<typeof createQualityFetch>> | undefined;
           try {
-            const response = await send(url, { ...init, headers, signal: networkSignal,
-              dispatcher: pinnedDispatcher ?? current?.dispatcher } as Parameters<typeof undiciFetch>[1]);
+            if (resolved) {
+              redirectClient = await createQualityFetch(quality?.proxy, {
+                serverProxyUrl: quality ? quality.serverProxyUrl : current?.proxyUrl ?? undefined,
+                lookup: async hostname => hostname === target.hostname ? [resolved]
+                  : [await resolvePublicHost(hostname, quality?.lookup ?? options.lookup, networkSignal)],
+                signal: networkSignal, reuseConnections: false, redirect: 'manual',
+                fetchImpl: send as unknown as typeof fetch,
+              });
+            }
+            const response = redirectClient
+              ? await redirectClient.fetch(target, { ...init, headers, signal: networkSignal })
+              : await send(url, { ...init, headers, signal: networkSignal,
+                dispatcher: pinnedDispatcher ?? current?.dispatcher } as Parameters<typeof undiciFetch>[1]);
             phase = 'body';
-            if (response.status === 407 && current?.proxyUrl) {
+            if (response.status === 407 && viaProxy) {
               void response.body?.cancel().catch(() => {});
-              current.reportFailure('authentication');
+              current?.reportFailure('authentication');
               options.logger?.warn?.('crawler.proxy_authentication_failed', { host, stage, phase, proxyStatus: 407 });
               throw new ProxyAuthenticationError();
             }
-            const bodyLimit = pinnedDispatcher ? Math.min(2 * 1024 * 1024, options.maxResponseBytes ?? Infinity) : options.maxResponseBytes;
+            const bodyLimit = sourceDispatcher ? Math.min(2 * 1024 * 1024, options.maxResponseBytes ?? Infinity) : options.maxResponseBytes;
             checked = await boundedResponse(response as unknown as Response, networkSignal, bodyLimit ?? Infinity);
           } catch (error) {
             if (requestSignal.aborted) throw requestSignal.reason;
@@ -111,8 +145,8 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal:
               throw controller.signal.reason;
             }
             if (error instanceof ProxyAuthenticationError) throw error;
-            if (current?.proxyUrl && details.proxyStatus === 407) {
-              current.reportFailure('authentication');
+            if (viaProxy && details.proxyStatus === 407) {
+              current?.reportFailure('authentication');
               throw Object.assign(new ProxyAuthenticationError(), { cause: error });
             }
             if (phase === 'connect') {
@@ -126,24 +160,25 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal:
             if (error instanceof Error && error.message === '接口响应超过大小限制') throw new Error(error.message);
             throw transportError('crawler transport body error', error, 'body');
           } finally {
+            await redirectClient?.close();
             clearTimeout(timeout);
             observe?.({ type: 'duration', host, phase: 'network', ms: Date.now() - started });
           }
           // A complete HTTP response proves transport recovery, not source-site acceptance.
           current?.reportSuccess();
           if (init.redirect === 'manual' && [301, 302, 303, 307, 308].includes(checked.status)) return checked;
-          return await handle(checked, host, new Headers(headers).get('accept') === 'text/html');
+          return await handle(checked, host, budgetHosts, new Headers(headers).get('accept') === 'text/html');
         } finally { current?.release(); }
       }
       throw new Error('crawler request attempts exhausted');
     }
 
-  async function handle(response: Response, host: string, expectsHtml: boolean): Promise<Response> {
+  async function handle(response: Response, host: string, budgetHosts: readonly string[], expectsHtml: boolean): Promise<Response> {
     const headers: Record<string, string | null> = {};
     response.headers.forEach((value, key) => { headers[key.toLowerCase()] = value; });
     const classification = classifyResponse(response.status, headers);
     if (classification === 'blocked') {
-      await options.limiter.pause(host, retryAfterMs(headers['retry-after']));
+      await Promise.all(budgetHosts.map(budgetHost => options.limiter.pause(budgetHost, retryAfterMs(headers['retry-after']))));
       observe?.({ type: 'failure', host, reason: response.status === 429 ? 'rate_limited' : 'blocked' });
       options.metrics?.incrementCrawlerCounter(response.status === 429 ? 'response_rate_limited' : 'response_blocked');
       throw new CrawlerBlockedError(`target blocked the request (HTTP ${response.status})`);
@@ -153,7 +188,7 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal:
       // HTML adapters opt in through Accept; schema validation remains the adapter's responsibility.
       if (expectsHtml && response.ok && headers['cf-mitigated']?.toLowerCase() !== 'challenge'
         && !/just a moment|verify (?:that )?you are human|checking your browser|cf-chl|_cf_chl_opt|enable javascript and cookies|captcha/i.test(await response.clone().text())) return response;
-      await options.limiter.pause(host, retryAfterMs(headers['retry-after']));
+      await Promise.all(budgetHosts.map(budgetHost => options.limiter.pause(budgetHost, retryAfterMs(headers['retry-after']))));
       observe?.({ type: 'failure', host, reason: 'blocked' });
       options.metrics?.incrementCrawlerCounter('response_blocked');
       throw new CrawlerBlockedError('unexpected html response from goods API');

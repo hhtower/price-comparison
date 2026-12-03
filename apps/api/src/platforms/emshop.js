@@ -2,6 +2,7 @@ import { parse, serialize } from 'parse5';
 import { buildSourceEvidence, captureRatingText, rawProductContent } from './source-evidence.js';
 import { normalizeSpec } from '../products/product-spec.js';
 import { minimumPurchaseQuantity } from './settlement.js';
+import { crawlResponseUrl } from '../crawler/redirect-fetch.js';
 
 export const id = 'emshop';
 export const purchaseQuantity = product => minimumPurchaseQuantity(product.sourceData, 'min_buy');
@@ -16,9 +17,10 @@ const scriptText = node => (node.childNodes ?? []).map(child => child.value ?? '
 
 async function readHtml(url, fetchImpl, signal) {
   signal?.throwIfAborted();
-  const response = await fetchImpl(url, { headers: { accept: 'text/html' }, redirect: 'error', ...(signal ? { signal } : {}) });
+  const response = await fetchImpl(url, { headers: { accept: 'text/html' }, ...(signal ? { signal } : {}) });
   signal?.throwIfAborted();
   if (!response.ok) fail(`HTTP ${response.status}`);
+  const baseUrl = crawlResponseUrl(response, url);
   const html = await response.text();
   signal?.throwIfAborted();
   if (!/<\/html>\s*$/i.test(html)) fail('incomplete document');
@@ -29,13 +31,18 @@ async function readHtml(url, fetchImpl, signal) {
   const symbol = configs[0].match(/\bsymbol\s*:\s*("(?:[^"\\]|\\.)*")/);
   const rate = configs[0].match(/\brate\s*:\s*(\d+(?:\.\d+)?)\s*(?:,|$)/);
   if (!code || JSON.parse(code[1]) !== 'CNY' || !symbol || JSON.parse(symbol[1]) !== '¥' || !rate || Number(rate[1]) !== 1) fail('unsupported currency');
-  return document;
+  return { document, baseUrl };
 }
 
-function catalog(document, shop) {
+function catalog({ document, baseUrl }, shop) {
+  const origins = [new URL(shop.url).origin, new URL(baseUrl).origin];
   const main = nodes(document, node => attr(node, 'id') === 'main');
   if (main.length !== 1 || attr(main[0], 'data-nav-current-path') !== '/post-list.html') fail('invalid catalog identity');
-  const allTabs = nodes(main[0], node => node.tagName === 'a' && hasClass(node, 'category-tab') && attr(node, 'href') === '/post-list.html');
+  const allTabs = nodes(main[0], node => {
+    if (node.tagName !== 'a' || !hasClass(node, 'category-tab') || !attr(node, 'href')) return false;
+    const url = new URL(attr(node, 'href'), baseUrl);
+    return origins.includes(url.origin) && url.pathname === '/post-list.html' && !url.search && !url.hash;
+  });
   const grids = nodes(main[0], node => hasClass(node, 'goods-grid'));
   if (allTabs.length !== 1 || !hasClass(allTabs[0], 'active') || grids.length !== 1
     || nodes(document, node => hasClass(node, 'pagination')).length) fail('unsupported or paginated catalog');
@@ -46,10 +53,10 @@ function catalog(document, shop) {
   for (const card of cards) {
     const href = attr(card, 'href');
     if (!href) fail('missing product link');
-    const url = new URL(href, shop.url);
+    const url = new URL(href, baseUrl);
     if (!['http:', 'https:'].includes(url.protocol)) fail('invalid product link');
     // External cards are referrals. Never follow them or use their displayed price as this shop's quote.
-    if (url.origin !== new URL(shop.url).origin) continue;
+    if (!origins.includes(url.origin)) continue;
     const match = url.pathname.match(/^\/post-([1-9]\d*)\.html$/);
     if (!match || url.search || url.hash || seen.has(match[1])) fail('invalid or duplicate product ID');
     seen.add(match[1]); ids.push(match[1]);
@@ -86,7 +93,7 @@ function readSpecs(document) {
 
 async function readProduct(shop, productId, fetchImpl, signal) {
   const url = new URL(`/post-${productId}.html`, shop.url).href;
-  const document = await readHtml(url, fetchImpl, signal);
+  const { document, baseUrl } = await readHtml(url, fetchImpl, signal);
   const main = nodes(document, node => attr(node, 'id') === 'main');
   const identity = nodes(document, node => attr(node, 'id') === 'buyNowBtn');
   const nameNode = nodes(document, node => hasClass(node, 'detail-name'))[0];
@@ -97,7 +104,7 @@ async function readProduct(shop, productId, fetchImpl, signal) {
   const description = clean(descriptionNode);
   const ratingText = captureRatingText(productId, serialize(nameNode), descriptionNode ? serialize(descriptionNode) : undefined);
   const image = attr(nodes(nodes(document, node => hasClass(node, 'detail-img'))[0] ?? {}, node => node.tagName === 'img')[0], 'src');
-  const imageUrl = image ? new URL(image, shop.url) : null;
+  const imageUrl = image ? new URL(image, baseUrl) : null;
   const seen = new Set();
   return readSpecs(document).map(sku => {
     const skuId = Number.isSafeInteger(sku?.id) && sku.id > 0 ? String(sku.id) : '';

@@ -15,6 +15,7 @@ test(`custom protocol ${protocol} uses the configured proxy and public-address v
   } as never;
   const reason = new Error('stop before network');
   const handler = createCrawlerHandler(database, {} as never, {
+    fetchFactory: () => globalThis.fetch,
     publicProxyUrl: 'http://domestic.example:24976',
     publicFetchFactory: async (_proxy, options) => {
       assert.equal(options?.serverProxyUrl, 'http://domestic.example:24976');
@@ -40,6 +41,7 @@ test('custom protocol uses selfHostedProxyUrl when configured', async () => {
   } as never;
   const reason = new Error('stop before network');
   const handler = createCrawlerHandler(database, {} as never, {
+    fetchFactory: () => globalThis.fetch,
     publicProxyUrl: 'http://domestic.example:24976',
     selfHostedProxyUrl: 'http://172.17.0.1:12795',
     publicFetchFactory: async (_proxy, options) => {

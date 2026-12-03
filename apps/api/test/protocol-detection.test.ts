@@ -84,11 +84,75 @@ test('rejects invalid manual selections and malformed shop URLs before requests'
   assert.equal(sent, 0);
 });
 
-test('refuses redirect responses', async () => {
+test('refuses redirect loops', async () => {
   const detector = new ProtocolDetectionService({ lookup: publicLookup, fetchImpl: async () => new Response(null, { status: 302, headers: { location: 'https://elsewhere.example/' } }) });
   const result = await detector.detect('https://shop.example/', 'public-products-v1');
   assert.equal(result.status, 'failed');
-  assert.equal(result.attempts[0]?.reason, '接口发生重定向，无法验证');
+  assert.equal(result.attempts[0]?.reason, '接口跳转校验失败');
+});
+
+for (const [source, target] of [
+  ['www.16688.store', 'www.16688.com.cn'], ['www.16688.com.cn', 'www.16688.store'],
+  ['original.example', 'new-unregistered.example'],
+]) test(`16688 detection follows the verified alias ${source} with public DNS and POST intact`, async () => {
+  const resolved: string[] = [], admitted: string[] = [];
+  const detector = new ProtocolDetectionService({
+    lookup: async host => { resolved.push(host); return publicLookup(); },
+    limiter: { acquire: async (host: string) => { admitted.push(host); } } as never,
+    fetchImpl: async (input, init) => {
+      const url = new URL(String(input));
+      assert.equal(init?.method, 'POST');
+      assert.equal(init?.redirect, 'manual');
+      assert.ok((init as any).dispatcher);
+      assert.equal(JSON.parse(String(init?.body)).shop_no, 'S1');
+      if (url.hostname === source) return new Response(null, { status: 301, headers: { location: `https://${target}${url.pathname}` } });
+      assert.equal(url.hostname, target);
+      if (url.pathname === '/shopApi/goods/list') return Response.json({ code: 1, data: { list: [
+        { goods_no: 'G1', name: 'Product', price: '10.00', stock_available_quantity: 1 },
+      ] } });
+      if (url.pathname === '/shopApi/payment/list') return Response.json({ code: 1, data: { list: [{ id: 1, show_name: 'MockPay' }] } });
+      return Response.json({ code: 1, data: { total_amount: '10.50', quantity: 1 } });
+    },
+  });
+  const result = await detector.detect(`https://${source}/shop/S1`, '16688');
+  assert.equal(result.status, 'matched');
+  assert.equal(result.products[0]?.settlement?.price, '10.50');
+  assert.deepEqual(resolved, [source, target, source, target, source, target]);
+  assert.deepEqual(admitted, source === 'original.example'
+    ? Array.from({ length: 3 }, () => [source, source, target]).flat() : Array(6).fill(source));
+});
+
+test('detection rechecks public DNS for every redirected host, including literal addresses', async () => {
+  for (const target of ['127.0.0.1', 'new-unregistered.example']) {
+    let requests = 0;
+    const detector = new ProtocolDetectionService({
+      lookup: async host => [{ address: host === 'www.16688.store' ? '8.8.8.8' : '127.0.0.1', family: 4 }],
+      fetchImpl: async () => {
+        requests++;
+        return new Response(null, { status: 301, headers: { location: `https://${target}/shopApi/goods/list` } });
+      },
+    });
+    assert.equal((await detector.detect('https://www.16688.store/shop/S1', '16688')).status, 'failed');
+    assert.equal(requests, 1);
+  }
+});
+
+test('public JSON detection follows changed paths on an unregistered CDN without changing source scope', async () => {
+  const paths: string[] = [];
+  const detector = new ProtocolDetectionService({ lookup: publicLookup, fetchImpl: async (input, init) => {
+    const target = new URL(String(input));
+    paths.push(target.href);
+    if (target.hostname === 'source.example') return new Response(null, {
+      status: 302, headers: { location: `https://new-cdn.example/renamed${target.pathname}${target.search}` },
+    });
+    assert.equal(target.hostname, 'new-cdn.example');
+    assert.ok(!init?.body);
+    return target.search ? feed() : Response.json({ status_code: 0, data: item });
+  } });
+  const result = await detector.detect('https://source.example/', 'public-products-v1');
+  assert.equal(result.status, 'matched');
+  assert.equal(result.products[0]?.price, '650.00');
+  assert.ok(paths.some(path => path.startsWith('https://new-cdn.example/renamed/')));
 });
 
 test('times out a slow response body and rejects oversized payloads', async () => {

@@ -14,7 +14,7 @@ const priceText = value => {
 async function read(shop, path, fetchImpl, signal) {
   signal?.throwIfAborted();
   const response = await fetchImpl(new URL(path, shop.url).href, {
-    headers: { accept: 'application/json' }, redirect: 'error', cache: 'no-store', ...(signal ? { signal } : {}),
+    headers: { accept: 'application/json' }, cache: 'no-store', ...(signal ? { signal } : {}),
   });
   if (!response.ok) fail(`HTTP ${response.status}`);
   const data = await response.json();

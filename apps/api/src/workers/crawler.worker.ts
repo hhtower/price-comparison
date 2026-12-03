@@ -26,13 +26,12 @@ import { jitteredIntervalMs } from '../crawler/jitter.js';
 import { DEFAULT_CRAWLER_TARGET_INTERVAL_MS, readCrawlerConfig } from '../config/env.js';
 import { createSharedHostRateLimiter } from '../crawler/rate-limiter.js';
 import { ProxyPool } from '../crawler/proxy-pool.js';
-import { createRunFetchFactory, mergeDefaultHeaders } from '../crawler/fetch-client.js';
+import { createRunFetchFactory } from '../crawler/fetch-client.js';
 import { startCrawlerMetricsPublisher } from '../crawler/metrics-store.js';
 import { CRAWLER_METRICS_REDIS, type CrawlerRedisClient } from '../crawler/crawler-redis.module.js';
 import { FetchSchedulerWorker } from './fetch-scheduler.worker.js';
 import { ShopsRepository, type Shop } from '../shops/shops.repository.js';
 import { createQualityFetch } from '../quality/quality-network.js';
-import { boundedResponse } from '../crawler/response-body.js';
 import { defaultQuotePolicy } from '../catalog/quote-policy.js';
 import { needsSettlementRefresh } from '../crawler/settlement-cache.js';
 import { CrawlRunMetrics } from '../crawler/run-metrics.js';
@@ -65,10 +64,10 @@ export interface CrawlerHandlerDeps {
   readonly minIntervalMs?: number;
   /** 自建独立站出口；未配置时回退 publicProxyUrl。 */
   readonly selfHostedProxyUrl?: string;
-  readonly fetchFactory?: (signal: AbortSignal, observe?: (event: CrawlerRequestEvent) => void) => (url: any, options?: any) => Promise<Response>;
+  readonly fetchFactory: (signal: AbortSignal, observe?: (event: CrawlerRequestEvent) => void) => (url: any, options?: any) => Promise<Response>;
 }
 
-export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products: ProductsRepository, deps: CrawlerHandlerDeps = {}) {
+export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products: ProductsRepository, deps: CrawlerHandlerDeps) {
   const shops = deps.shops ?? new ShopsRepository(database);
   return async (job: ClaimedJob, signal: AbortSignal = new AbortController().signal): Promise<void> => {
     signal.throwIfAborted();
@@ -78,9 +77,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
     const initialTotal = metrics.data.durations.total;
     const isSettlement = job.row.task_type === 'settlement';
     const shopId = BigInt(job.row.shop_id as string | bigint);
-    let fetchImpl = deps.fetchFactory
-      ? deps.fetchFactory(signal, metrics.observe)
-      : (url: any, options: any) => fetch(url, { ...options, signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal, headers: mergeDefaultHeaders(options?.headers, url) });
+    let fetchImpl = deps.fetchFactory(signal, metrics.observe);
     let observedShop: Shop | undefined;
     let publicClient: Awaited<ReturnType<typeof createQualityFetch>> | undefined;
     let snapshotPersisted = false;
@@ -104,12 +101,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
         fetchImpl = async (url, options = {}) => {
           if (new URL(url).origin !== new URL(shop.url).origin && !(['prism', 'acg-faka'].includes(adapter.id) && String(url) === FX_URL)) throw new Error('crawler endpoint escaped shop origin');
           // The shared transport bounds the actual network/body operation after admission.
-          if (deps.fetchFactory) return client.fetch(url, { ...options, signal: options.signal ? AbortSignal.any([signal, options.signal]) : signal });
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(Object.assign(new Error('crawler request timed out'), { code: 'ETIMEDOUT' })), 30_000);
-          const combined = AbortSignal.any([signal, controller.signal]);
-          try { return await boundedResponse(await client.fetch(url, { ...options, signal: combined }), combined); }
-          finally { clearTimeout(timeout); }
+          return client.fetch(url, { ...options, signal: options.signal ? AbortSignal.any([signal, options.signal]) : signal });
         };
       }
       if (isSettlement) {

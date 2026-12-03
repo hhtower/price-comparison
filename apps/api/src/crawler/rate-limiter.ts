@@ -1,4 +1,5 @@
 import { sleep as defaultSleep } from '../common/sleep.js';
+import { canonicalPlatformHost } from '../platforms/platform-host.js';
 
 export interface HostRateLimitRedis {
   eval(script: string, numberOfKeys: number, ...args: string[]): Promise<unknown>;
@@ -55,6 +56,7 @@ export class HostRateLimiter {
   ) {}
 
   acquire(host: string, signal?: AbortSignal): Promise<void> {
+    host = canonicalPlatformHost(host);
     const previous = this.tails.get(host) ?? Promise.resolve();
     const task = this.waitFor(previous, signal).then(() => this.wait(host, signal));
     this.tails.set(host, task.catch(() => {}));
@@ -62,6 +64,7 @@ export class HostRateLimiter {
   }
 
   async pause(host: string, delayMs: number): Promise<void> {
+    host = canonicalPlatformHost(host);
     if (this.store) await this.store.pause(host, delayMs);
     else this.pausedUntil.set(host, Math.max(this.pausedUntil.get(host) ?? 0, this.now() + delayMs));
   }

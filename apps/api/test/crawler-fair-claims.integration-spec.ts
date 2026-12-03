@@ -116,6 +116,17 @@ describe('host-fair fetch claims', () => {
     assert.equal((await repository.claimNext('fetch_run', 'worker-c', 5000))?.id, settlement.id);
   });
 
+  test('16688 domain aliases share concurrency across simultaneous worker claims', async () => {
+    await burst('https://www.16688.store', 3);
+    await burst('https://www.16688.com.cn', 3);
+    const claims = (await Promise.all([
+      repository.claimAvailable('fetch', 'alias-a', 30),
+      repository.claimAvailable('fetch', 'alias-b', 30),
+    ])).flat();
+    assert.equal(claims.length, 2);
+    assert.equal((await repository.claimAvailable('fetch', 'alias-c', 30)).length, 0);
+  });
+
   test('list and settlement heads share admission within a batch', async () => {
     await burst('https://types.invalid', 8);
     const settlements = await burst('https://types.invalid', 4, 'settlement', 30_000);

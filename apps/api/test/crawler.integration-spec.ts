@@ -24,6 +24,8 @@ import { AiRepository } from '../src/ai/ai.repository.js';
 import { settlementPayload } from '../src/crawler/settlement-retry.js';
 import { readShopRating } from '../src/shops/shop-rating.js';
 import { productContentFingerprint } from '../src/standardization/fingerprint.js';
+import { createRunFetchFactory } from '../src/crawler/fetch-client.js';
+import { ProxyPool } from '../src/crawler/proxy-pool.js';
 
 describe('complete shop snapshot synchronization', () => {
   let database: Kysely<DatabaseSchema>, admin: Pool, schema: string, sequence = 0;
@@ -86,7 +88,7 @@ describe('complete shop snapshot synchronization', () => {
     const previous = globalThis.fetch;
     globalThis.fetch = async () => new Response(JSON.stringify({ code: 1, data: { list } }));
     try {
-      await createCrawlerHandler(database, new ProductsRepository(database))(job ?? await claim(shopId), new AbortController().signal);
+      await createCrawlerHandler(database, new ProductsRepository(database), { fetchFactory: () => globalThis.fetch })(job ?? await claim(shopId), new AbortController().signal);
     } finally { globalThis.fetch = previous; }
   }
   async function publish(shopId: bigint, externalId: string, source: 'human' | 'ai' = 'ai') {
@@ -103,6 +105,81 @@ describe('complete shop snapshot synchronization', () => {
     await publishChanges();
     return (await new CatalogRepository(database).search({ tags: [], limit: 100 })).items.flatMap(item => item.offers.map(offer => offer.productId));
   };
+
+  test('shared redirect transport preserves shop and product IDs across unknown public hosts and rejects private targets without changing offers', async () => {
+    const s = await shop();
+    await refresh(s.id, [listing('redirected')]);
+    const product = await publish(s.id, 'redirected');
+    const originalShop = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
+    const originalOffer = await database.selectFrom('offers').selectAll().where('product_id', '=', product.id).executeTakeFirstOrThrow();
+    const requests: string[] = [], lookedUp: string[] = [];
+    let target = 'third-storefront.example';
+    const pool = new ProxyPool([]);
+    const handler = createCrawlerHandler(database, new ProductsRepository(database), {
+      fetchFactory: createRunFetchFactory({
+        pool,
+        limiter: { acquire: async () => {}, pause: async () => {} } as never,
+        lookup: async host => {
+          lookedUp.push(host);
+          return [{ address: host === 'private-storefront.example' ? '127.0.0.1' : '8.8.8.8', family: 4 }];
+        },
+        fetchImpl: (async (input: string | URL, init?: RequestInit) => {
+          const url = new URL(input);
+          requests.push(url.href);
+          assert.equal(init?.method, 'POST');
+          assert.equal(init?.redirect, 'manual');
+          const body = JSON.parse(String(init?.body)) as { shop_no: string; goods_no?: string };
+          assert.equal(body.shop_no, new URL(originalShop.url).pathname.split('/').pop());
+          if (url.hostname === 'www.16688.store') {
+            return new Response(null, { status: 302, headers: { location: `https://${target}/moved${url.pathname}` } });
+          }
+          assert.equal(url.hostname, 'third-storefront.example');
+          if (url.pathname.endsWith('/goods/list')) return Response.json({ code: 1, data: { list: [listing('redirected', 'ChatGPT Plus', 12)] } });
+          if (url.pathname.endsWith('/shop/detail')) return Response.json({ code: 1, data: {
+            shop_alias: body.shop_no, merchant: { deposit_money: '100.00', sales_count_text: '1000人付款' },
+          } });
+          if (url.pathname.endsWith('/payment/list')) return Response.json({ code: 1, data: { list: [{ id: 1, show_name: 'Alipay' }] } });
+          if (url.pathname.endsWith('/payment/quotePrice')) {
+            assert.equal(body.goods_no, 'redirected');
+            return Response.json({ code: 1, data: { total_amount: '12.50' } });
+          }
+          throw new Error(`Unexpected mock request: ${url}`);
+        }) as never,
+      }),
+    });
+    const run = await claim(s.id);
+    await handler(run);
+    const savedShop = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
+    assert.equal(savedShop.url, originalShop.url);
+    assert.equal(readShopRating(savedShop.shop_rating, savedShop, Date.now()).score, '33.75');
+    const savedProducts = await database.selectFrom('products').selectAll().where('shop_id', '=', s.id).execute();
+    assert.equal(savedProducts.length, 1);
+    assert.equal(savedProducts[0].id, product.id);
+    assert.equal(savedProducts[0].external_id, 'redirected');
+    assert.equal(savedProducts[0].deleted_at, null);
+    const offer = await database.selectFrom('offers').selectAll().where('product_id', '=', product.id).executeTakeFirstOrThrow();
+    assert.equal(offer.id, originalOffer.id);
+    assert.equal(offer.price, '12.00');
+    assert.equal(offer.settlement_price, '12.50');
+    assert.equal(offer.settlement_kind, 'verified');
+    assert.equal((await database.selectFrom('fetch_runs').select('status').where('id', '=', run.id).executeTakeFirstOrThrow()).status, 'succeeded');
+    for (const endpoint of ['/goods/list', '/shop/detail', '/payment/list', '/payment/quotePrice']) {
+      assert.ok(requests.some(url => url === `https://third-storefront.example/moved/shopApi${endpoint}`), endpoint);
+    }
+    assert.ok(lookedUp.includes('third-storefront.example'));
+
+    target = 'private-storefront.example';
+    const failed = await claim(s.id);
+    await assert.rejects(handler(failed), /公网/);
+    assert.ok(lookedUp.includes('private-storefront.example'));
+    assert.ok(requests.every(url => new URL(url).hostname !== 'private-storefront.example'));
+    assert.deepEqual(await database.selectFrom('offers').selectAll().where('product_id', '=', product.id).executeTakeFirstOrThrow(), offer);
+    assert.deepEqual(await database.selectFrom('products').selectAll().where('shop_id', '=', s.id).execute(), savedProducts);
+    const failedShop = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
+    assert.deepEqual(failedShop.rating_manifest, savedShop.rating_manifest);
+    assert.deepEqual(failedShop.shop_rating, savedShop.shop_rating);
+    await database.updateTable('fetch_runs').set({ status: 'failed' }).where('id', '=', failed.id).execute();
+  });
 
   test('new and unpublished listings persist estimates across price changes without checkout requests', async () => {
     const s = await shop();
@@ -702,6 +779,7 @@ describe('complete shop snapshot synchronization', () => {
     };
     const handler = createCrawlerHandler(database, new ProductsRepository(database), {
       publicFetchFactory: async () => ({ fetch: fetchImpl, dial: async () => { throw new Error('Unexpected socket dial'); }, close: async () => {} }),
+      fetchFactory: () => fetchImpl,
     });
     await handler(await claim(s.id));
     const product = await publish(s.id, '110');
@@ -770,6 +848,7 @@ describe('complete shop snapshot synchronization', () => {
     };
     const handler = createCrawlerHandler(database, new ProductsRepository(database), {
       publicFetchFactory: async () => ({ fetch: fetchImpl, dial: async () => { throw new Error('Unexpected socket dial in fetch fixture'); }, close: async () => {} }),
+      fetchFactory: () => fetchImpl,
     });
     await handler(await claim(s.id));
     const product = await publish(s.id, '220');
@@ -830,6 +909,7 @@ describe('complete shop snapshot synchronization', () => {
     };
     const handler = createCrawlerHandler(database, new ProductsRepository(database), {
       publicFetchFactory: async () => ({ fetch: fetchImpl, dial: async () => { throw new Error('Unexpected socket dial in fetch fixture'); }, close: async () => {} }),
+      fetchFactory: () => fetchImpl,
     });
     await handler(await claim(s.id));
     const before = await database.selectFrom('products').selectAll().where('shop_id', '=', s.id).orderBy('id').execute();
@@ -1463,7 +1543,7 @@ describe('complete shop snapshot synchronization', () => {
       return new Response(JSON.stringify({ code: 1, data: { list: [] } }));
     };
     try {
-      await assert.rejects(createCrawlerHandler(database, new ProductsRepository(database))(job), /shop.*changed/i);
+      await assert.rejects(createCrawlerHandler(database, new ProductsRepository(database), { fetchFactory: () => globalThis.fetch })(job), /shop.*changed/i);
       assert.ok((await visibleProducts()).includes(String(product.id)));
     } finally {
       globalThis.fetch = originalFetch;
@@ -1498,7 +1578,7 @@ describe('complete shop snapshot synchronization', () => {
     }
     globalThis.fetch = async () => new Response(JSON.stringify({ code: 1, data: { list: [listing('cancel', 'ChatGPT Pro', 30)] } }));
     try {
-      await assert.rejects(createCrawlerHandler(database, new CancellingProducts(database))(job, controller.signal), /cancelled/);
+      await assert.rejects(createCrawlerHandler(database, new CancellingProducts(database), { fetchFactory: () => globalThis.fetch })(job, controller.signal), /cancelled/);
       assert.equal((await database.selectFrom('products').select('name').where('id', '=', product.id).executeTakeFirstOrThrow()).name, 'ChatGPT Plus');
       assert.ok((await visibleProducts()).includes(String(product.id)));
       assert.equal((await database.selectFrom('product_change_events').select('id').where('product_id', '=', product.id).execute()).length, 1);
@@ -1529,7 +1609,7 @@ describe('complete shop snapshot synchronization', () => {
     });
     globalThis.fetch = async () => new Response(JSON.stringify({ code: 1, data: { list: [listing('cancel-completion', 'ChatGPT Pro', 30)] } }));
     try {
-      await assert.rejects(createCrawlerHandler(cancellingDatabase, new ProductsRepository(database))(job, controller.signal), /cancelled during completion/);
+      await assert.rejects(createCrawlerHandler(cancellingDatabase, new ProductsRepository(database), { fetchFactory: () => globalThis.fetch })(job, controller.signal), /cancelled during completion/);
       assert.deepEqual((await database.selectFrom('shops').select('rating_manifest').where('id', '=', s.id).executeTakeFirstOrThrow()).rating_manifest, beforeManifest);
       const current = await database.selectFrom('products').selectAll().where('id', '=', product.id).executeTakeFirstOrThrow();
       assert.equal(current.name, 'ChatGPT Plus');
@@ -1741,7 +1821,7 @@ describe('complete shop snapshot synchronization', () => {
     const previous = globalThis.fetch;
     globalThis.fetch = async () => new Response('oops', { status: 500 });
     try {
-      await assert.rejects(createCrawlerHandler(database, new ProductsRepository(database), { shops })(await claim(s.id), new AbortController().signal), /HTTP 500/);
+      await assert.rejects(createCrawlerHandler(database, new ProductsRepository(database), { shops, fetchFactory: () => globalThis.fetch })(await claim(s.id), new AbortController().signal), /HTTP 500/);
     } finally { globalThis.fetch = previous; }
     const row = await database.selectFrom('shops').select(['next_fetch_at', 'fetch_backoff_level', 'last_error']).where('id', '=', s.id).executeTakeFirstOrThrow();
     assert.ok(row.next_fetch_at.getTime() - Date.now() >= 29_000, 'expected >= 30s backoff');

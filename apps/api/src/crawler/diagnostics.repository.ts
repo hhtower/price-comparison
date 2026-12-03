@@ -4,6 +4,7 @@ import { defaultQuotePolicy } from '../catalog/quote-policy.js';
 import { readCrawlerConfig } from '../config/env.js';
 import { DATABASE } from '../database/database.providers.js';
 import type { DatabaseSchema } from '../database/types.js';
+import { canonicalPlatformHost } from '../platforms/platform-host.js';
 import type { CrawlHostMetrics, CrawlMetricsData } from './run-metrics.js';
 
 type RequestCounts = Pick<CrawlHostMetrics, 'requests' | 'retries' | 'list' | 'channel' | 'settlement'>;
@@ -25,7 +26,26 @@ export interface CrawlerDiagnostics {
   listFailed: number;
   coverage: { eligible: number; verified: number };
   budgets: HostBudget[];
+  targetIntervalMs: number;
+  staleAfterMs: number;
+  health: PlatformHealth[];
   settlementQueue: { queued: number; running: number; deferred: number; failedRecent: number };
+}
+
+export interface PlatformHealth {
+  host: string;
+  activeShops: number;
+  lastSuccessAt: string | null;
+  oldestSuccessAt: string | null;
+  staleShops: number;
+  neverSucceededShops: number;
+  listSucceeded: number;
+  listFailed: number;
+  settlementFailed: number;
+  topErrors: { cause: string; list: number; settlement: number }[];
+  publicOffers: number;
+  staleOffers: number;
+  status: 'fresh' | 'no_history' | 'no_success' | 'majority_stale' | 'stale_offers';
 }
 
 function validMetrics(value: unknown): value is CrawlMetricsData {
@@ -37,7 +57,7 @@ function metric(value: unknown): number {
 }
 
 function shopHost(url: string): string | null {
-  try { return new URL(url).hostname.toLowerCase(); } catch { return null; }
+  try { return canonicalPlatformHost(new URL(url).hostname); } catch { return null; }
 }
 
 @Injectable()
@@ -48,6 +68,8 @@ export class DiagnosticsRepository {
     const now = new Date();
     const windowStart = new Date(now.getTime() - 3_600_000);
     const config = readCrawlerConfig();
+    const staleAfterMs = 2 * config.targetIntervalMs;
+    const staleBefore = new Date(now.getTime() - staleAfterMs);
     const quoteTtlMs = defaultQuotePolicy().ttlMs;
     const [queue, recent, coverage, shops, samples] = await Promise.all([
       sql<{ oldest: Date | null; queued: string; running: string; deferred: string; settlement_queued: string; settlement_running: string; settlement_deferred: string }>`
@@ -59,14 +81,26 @@ export class DiagnosticsRepository {
           count(*) filter (where task_type = 'settlement' and status = 'running' and lease_until > ${now})::text as settlement_running,
           count(*) filter (where task_type = 'settlement' and available_at > ${now})::text as settlement_deferred
         from fetch_runs where status in ('queued', 'running')`.execute(this.database),
-      sql<{ list_succeeded: string; list_failed: string; failed_recent: string; settlement_failed: string }>`
-        select count(*) filter (where task_type = 'list' and status = 'succeeded')::text as list_succeeded,
+      sql<{ shop_id: bigint; failure_cause: string | null; list_succeeded: string; list_failed: string; failed_recent: string; settlement_failed: string }>`
+        select shop_id,
+          case when status <> 'failed' then null
+            when left(error, 512) like '%店铺编号不能为空%' then '缺少店铺编号'
+            when left(error, 512) ~* 'HTTP [45][0-9]{2}' then upper(substring(left(error, 512) from '(?i)HTTP [45][0-9]{2}'))
+            when left(error, 512) ~* 'timeout|timed out|超时' then '请求超时'
+            when left(error, 512) ~* 'proxy|代理' then '代理错误'
+            when left(error, 512) ~* 'redirect|重定向|跳转' then '跳转错误'
+            when left(error, 512) ~* 'invalid|schema|json|响应|协议' then '响应校验失败'
+            when left(error, 512) ~* 'fetch failed|ECONN|ENOTFOUND|network|网络|连接' then '网络连接失败'
+            else '其他错误' end as failure_cause,
+          count(*) filter (where task_type = 'list' and status = 'succeeded')::text as list_succeeded,
           count(*) filter (where task_type = 'list' and status = 'failed')::text as list_failed,
           count(*) filter (where status = 'failed')::text as failed_recent,
           count(*) filter (where task_type = 'settlement' and status = 'failed')::text as settlement_failed
-        from fetch_runs where status in ('succeeded', 'failed') and finished_at >= ${windowStart}`.execute(this.database),
-      sql<{ eligible: string; verified: string }>`
-        select count(*)::text as eligible,
+        from fetch_runs where status in ('succeeded', 'failed') and finished_at >= ${windowStart}
+        group by shop_id, failure_cause`.execute(this.database),
+      sql<{ shop_id: bigint; eligible: string; verified: string; stale: string }>`
+        select latest.shop_id, count(*)::text as eligible,
+          count(*) filter (where latest.captured_at < ${staleBefore})::text as stale,
           count(*) filter (where latest.settlement_price is not null and latest.settlement_price >= 0
             and latest.settlement_verified_at is not null and nullif(btrim(latest.settlement_payment_method), '') is not null
             and latest.settlement_kind = 'verified'
@@ -74,8 +108,8 @@ export class DiagnosticsRepository {
         from catalog_read_offer_prices latest
         join shops sh on sh.id = latest.shop_id and sh.enabled and sh.deleted_at is null
         join standard_products sp on sp.id = latest.standard_product_id and sp.verification_state = 'verified' and not sp.hidden and sp.merged_into_id is null
-        where latest.available`.execute(this.database),
-      this.database.selectFrom('shops').select(['id', 'platform', 'url']).where('enabled', '=', true).where('deleted_at', 'is', null).execute(),
+        where latest.available group by latest.shop_id`.execute(this.database),
+      this.database.selectFrom('shops').select(['id', 'platform', 'url', 'last_success_at']).where('enabled', '=', true).where('deleted_at', 'is', null).execute(),
       sql<{ shop_id: bigint; list_metrics: CrawlMetricsData; settlement_metrics: CrawlMetricsData | null }>`
         select sh.id as shop_id, latest.crawl_metrics as list_metrics, retry.crawl_metrics as settlement_metrics
         from shops sh
@@ -86,19 +120,78 @@ export class DiagnosticsRepository {
         where sh.enabled and sh.deleted_at is null`.execute(this.database),
     ]);
 
-    const listSucceeded = Number(recent.rows[0]?.list_succeeded ?? 0);
-    const listFailed = Number(recent.rows[0]?.list_failed ?? 0);
+    const health = new Map<string, PlatformHealth>();
+    const hostByShop = new Map<bigint, string>();
+    for (const shop of shops) {
+      const host = shopHost(shop.url);
+      if (!host) continue;
+      hostByShop.set(shop.id, host);
+      let entry = health.get(host);
+      if (!entry) {
+        entry = { host, activeShops: 0, lastSuccessAt: null, oldestSuccessAt: null, staleShops: 0,
+          neverSucceededShops: 0, listSucceeded: 0, listFailed: 0, settlementFailed: 0,
+          topErrors: [], publicOffers: 0, staleOffers: 0, status: 'fresh' };
+        health.set(host, entry);
+      }
+      entry.activeShops++;
+      if (shop.last_success_at) {
+        const success = new Date(shop.last_success_at).toISOString();
+        if (!entry.lastSuccessAt || success > entry.lastSuccessAt) entry.lastSuccessAt = success;
+        if (!entry.oldestSuccessAt || success < entry.oldestSuccessAt) entry.oldestSuccessAt = success;
+        if (success < staleBefore.toISOString()) entry.staleShops++;
+      } else entry.neverSucceededShops++;
+    }
+    let listSucceeded = 0, listFailed = 0, failedRecent = 0, settlementFailed = 0;
+    for (const row of recent.rows) {
+      listSucceeded += Number(row.list_succeeded);
+      listFailed += Number(row.list_failed);
+      failedRecent += Number(row.failed_recent);
+      settlementFailed += Number(row.settlement_failed);
+      const entry = health.get(hostByShop.get(row.shop_id) ?? '');
+      if (!entry) continue;
+      entry.listSucceeded += Number(row.list_succeeded);
+      entry.listFailed += Number(row.list_failed);
+      entry.settlementFailed += Number(row.settlement_failed);
+      if (row.failure_cause) {
+        let error = entry.topErrors.find(item => item.cause === row.failure_cause);
+        if (!error) {
+          error = { cause: row.failure_cause, list: 0, settlement: 0 };
+          entry.topErrors.push(error);
+        }
+        error.list += Number(row.list_failed);
+        error.settlement += Number(row.settlement_failed);
+      }
+    }
+    let eligible = 0, verified = 0;
+    for (const row of coverage.rows) {
+      eligible += Number(row.eligible);
+      verified += Number(row.verified);
+      const entry = health.get(hostByShop.get(row.shop_id) ?? '');
+      if (!entry) continue;
+      entry.publicOffers += Number(row.eligible);
+      entry.staleOffers += Number(row.stale);
+    }
+    for (const entry of health.values()) {
+      entry.status = !entry.lastSuccessAt ? 'no_history'
+        : entry.lastSuccessAt < staleBefore.toISOString() ? 'no_success'
+        : (entry.staleShops + entry.neverSucceededShops) * 2 > entry.activeShops ? 'majority_stale'
+        : entry.staleOffers * 2 > entry.publicOffers ? 'stale_offers' : 'fresh';
+      entry.topErrors.sort((a, b) => (b.list + b.settlement) - (a.list + a.settlement) || a.cause.localeCompare(b.cause));
+      entry.topErrors = entry.topErrors.slice(0, 3);
+    }
 
     return {
       oldestQueuedMs: queue.rows[0]?.oldest ? Math.max(0, now.getTime() - new Date(queue.rows[0].oldest).getTime()) : null,
       instances: { queued: Number(queue.rows[0]?.queued ?? 0), running: Number(queue.rows[0]?.running ?? 0),
-        failedRecent: Number(recent.rows[0]?.failed_recent ?? 0) },
+        failedRecent },
       deferred: Number(queue.rows[0]?.deferred ?? 0), windowRuns: listSucceeded + listFailed, listSucceeded, listFailed,
-      coverage: { eligible: Number(coverage.rows[0]?.eligible ?? 0), verified: Number(coverage.rows[0]?.verified ?? 0) },
-      budgets: this.budgets(shops, samples.rows, config.hostMinIntervalMs, config.concurrency),
+      coverage: { eligible, verified },
+      budgets: this.budgets(shops, samples.rows, config.hostMinIntervalMs, Math.min(config.concurrency, config.hostConcurrency)),
+      targetIntervalMs: config.targetIntervalMs, staleAfterMs,
+      health: [...health.values()].sort((a, b) => a.host.localeCompare(b.host)),
       settlementQueue: {
         queued: Number(queue.rows[0]?.settlement_queued ?? 0), running: Number(queue.rows[0]?.settlement_running ?? 0),
-        deferred: Number(queue.rows[0]?.settlement_deferred ?? 0), failedRecent: Number(recent.rows[0]?.settlement_failed ?? 0),
+        deferred: Number(queue.rows[0]?.settlement_deferred ?? 0), failedRecent: settlementFailed,
       },
     };
   }
@@ -127,7 +220,8 @@ export class DiagnosticsRepository {
       const metrics = [sample.list_metrics, sample.settlement_metrics];
       for (const data of metrics) {
         if (!validMetrics(data)) continue;
-        for (const [host, hostMetrics] of Object.entries(data.hosts ?? {})) {
+        for (const [rawHost, hostMetrics] of Object.entries(data.hosts ?? {})) {
+          const host = canonicalPlatformHost(rawHost);
           const budget = entry(host);
           budget.sampled.add(sample.shop_id);
           const platform = platformByShop.get(sample.shop_id);

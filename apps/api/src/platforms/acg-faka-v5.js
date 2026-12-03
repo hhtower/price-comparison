@@ -3,6 +3,7 @@ import { parse } from 'parse5';
 import { buildSourceEvidence, captureRatingText, rawProductContent } from './source-evidence.js';
 import { normalizeSpec } from '../products/product-spec.js';
 import { minimumPurchaseQuantity } from './settlement.js';
+import { crawlResponseUrl } from '../crawler/redirect-fetch.js';
 
 export const id = 'acg-faka-v5';
 export const purchaseQuantity = product => minimumPurchaseQuantity(product.sourceData?.quantityRestriction, 'min');
@@ -20,8 +21,11 @@ const money = value => {
 
 async function readHtml(shop, path, fetchImpl, signal) {
   signal?.throwIfAborted();
-  const response = await fetchImpl(new URL(path, shop.url).href, { headers: { accept: 'text/html' }, redirect: 'error', ...(signal ? { signal } : {}) });
+  const url = new URL(path, shop.url).href;
+  const response = await fetchImpl(url, { headers: { accept: 'text/html' }, ...(signal ? { signal } : {}) });
   if (!response.ok) fail(`HTTP ${response.status}`);
+  const baseUrl = crawlResponseUrl(response, url);
+  const origins = [new URL(shop.url).origin, new URL(baseUrl).origin];
   let html = await response.text();
   signal?.throwIfAborted();
   // This theme publishes an AES key/IV beside the HTML; decode the display envelope, never run JavaScript.
@@ -36,21 +40,26 @@ async function readHtml(shop, path, fetchImpl, signal) {
   const document = parse(html);
   const currencies = nodes(document, node => node.tagName === 'script').flatMap(node => [...rawText(node).matchAll(/setVar\(\s*["']CCY["']\s*,\s*["']([^"']+)["']\s*\)/g)].map(match => match[1]));
   if (currencies.length !== 1 || !['¥', '￥'].includes(currencies[0])) fail('unsupported currency');
-  if (!nodes(document, node => node.tagName === 'link' && /^\/app\/Plugin\/HimenoSena\/Assets\/Base\.css\?v=5\.0\.\d+$/.test(attr(node, 'href') ?? '')).length) fail('unsupported theme');
+  if (!nodes(document, node => {
+    if (node.tagName !== 'link' || !attr(node, 'href')) return false;
+    const url = new URL(attr(node, 'href'), baseUrl);
+    return origins.includes(url.origin) && !url.hash
+      && /^\/app\/Plugin\/HimenoSena\/Assets\/Base\.css\?v=5\.0\.\d+$/.test(url.pathname + url.search);
+  }).length) fail('unsupported theme');
   if (nodes(document, node => hasClass(node, 'pagination') || hasClass(node, 'page-item') || attr(node, 'rel') === 'next'
     || (node.tagName === 'a' && /(?:[?&])(?:page|size|p)=/.test(attr(node, 'href') ?? ''))).length) fail('unsupported paginated catalog');
-  return document;
+  return { document, baseUrl };
 }
 
-function catalog(document, shop, expectedCategory = 0) {
-  const origin = new URL(shop.url).origin;
+function catalog({ document, baseUrl }, shop, expectedCategory = 0) {
+  const origins = [new URL(shop.url).origin, new URL(baseUrl).origin];
   const navigation = nodes(document, node => hasClass(node, 'category-items'));
   if (navigation.length !== 1 || !nodes(document, node => hasClass(node, 'category-info-name') && rawText(node).trim()).length
     || nodes(document, node => hasClass(node, 'article-items')).length <= nodes(navigation[0], node => hasClass(node, 'article-items')).length) fail('missing category catalog');
   const links = nodes(navigation[0], node => node.tagName === 'a' && hasClass(node, 'article-item'));
   const categories = links.flatMap(node => {
-    const url = new URL(attr(node, 'href') ?? '', shop.url);
-    if (url.origin !== origin || url.pathname !== '/' || url.hash) fail('invalid category link');
+    const url = new URL(attr(node, 'href') ?? '', baseUrl);
+    if (!origins.includes(url.origin) || url.pathname !== '/' || url.hash) fail('invalid category link');
     if (!url.search) return [];
     if ([...url.searchParams.keys()].join() !== 'cid' || !/^[1-9]\d*$/.test(url.searchParams.get('cid') ?? '')) fail('invalid category ID');
     return [Number(url.searchParams.get('cid'))];
@@ -61,11 +70,11 @@ function catalog(document, shop, expectedCategory = 0) {
   const labels = active.length === 1 ? nodes(active[0], node => hasClass(node, 'article-item-name')) : [];
   const clean = node => rawText(node).replace(/\s+/gu, ' ').trim();
   if (active.length !== 1 || headings.length !== 1 || labels.length !== 1 || !clean(labels[0])
-    || Number(new URL(attr(active[0], 'href'), shop.url).searchParams.get('cid') ?? 0) !== (expectedCategory ?? 0)
+    || Number(new URL(attr(active[0], 'href'), baseUrl).searchParams.get('cid') ?? 0) !== (expectedCategory ?? 0)
     || clean(headings[0]) !== clean(labels[0])) fail('category identity mismatch');
   const products = nodes(document, node => node.tagName === 'a' && hasClass(node, 'shop-item')).map(node => {
-    const url = new URL(attr(node, 'href') ?? '', shop.url), product = Number(url.searchParams.get('id'));
-    if (url.origin !== origin || url.pathname !== '/item' || url.hash || [...url.searchParams.keys()].join() !== 'id' || !positiveId(product)) fail('invalid product link');
+    const url = new URL(attr(node, 'href') ?? '', baseUrl), product = Number(url.searchParams.get('id'));
+    if (!origins.includes(url.origin) || url.pathname !== '/item' || url.hash || [...url.searchParams.keys()].join() !== 'id' || !positiveId(product)) fail('invalid product link');
     return product;
   });
   if (products.length > 1000 || new Set(products).size !== products.length) fail('duplicate or excessive products');
@@ -73,7 +82,7 @@ function catalog(document, shop, expectedCategory = 0) {
 }
 
 async function product(shop, itemId, categoryId, fetchImpl, signal) {
-  const document = await readHtml(shop, `/item?id=${itemId}`, fetchImpl, signal);
+  const { document, baseUrl } = await readHtml(shop, `/item?id=${itemId}`, fetchImpl, signal);
   const declarations = nodes(document, node => node.tagName === 'script').map(rawText)
     .map(script => script.match(/^\s*setVar\(\s*["']item["']\s*,\s*(\{[\s\S]*\})\s*\);?\s*$/)?.[1]).filter(Boolean);
   if (declarations.length !== 1) fail('missing item declaration');
@@ -101,7 +110,7 @@ async function product(shop, itemId, categoryId, fetchImpl, signal) {
       if (tier.quantity <= restriction.min) price = tierPrice;
       previous = tier.quantity;
     }
-    const image = typeof sku.picture_url === 'string' && sku.picture_url ? new URL(sku.picture_url, shop.url) : null;
+    const image = typeof sku.picture_url === 'string' && sku.picture_url ? new URL(sku.picture_url, baseUrl) : null;
     const spec = normalizeSpec(sku.name);
     return { externalId: `${itemId}:${sku.id}`, name: `${item.name} · ${spec}`, spec,
       ...(ratingText ? { ratingText } : {}),

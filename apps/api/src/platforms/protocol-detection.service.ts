@@ -5,6 +5,8 @@ import type { HostRateLimiter } from '../crawler/rate-limiter.js';
 import { boundedResponse } from '../crawler/response-body.js';
 import { mergeDefaultHeaders } from '../crawler/fetch-client.js';
 import { platforms, type CrawlProduct } from './index.js';
+import { createRedirectFetch } from '../crawler/redirect-fetch.js';
+import { canonicalPlatformHost } from './platform-host.js';
 
 export const PROTOCOL_DETECTION_OPTIONS = Symbol('PROTOCOL_DETECTION_OPTIONS');
 /** Deployment-owned proxy exits; destinations are validated and pinned to public addresses. */
@@ -51,20 +53,27 @@ export class ProtocolDetectionService {
     const signal = externalSignal ? AbortSignal.any([controller.signal, externalSignal]) : controller.signal;
     const result: ProtocolDetection = { status: 'unknown', protocol: null, products: [], candidates: [], attempts: [] };
     const client = await createQualityFetch(undefined, { serverProxyUrl: egress.proxyUrl, proxyDns: egress.proxyDns, signal, reuseConnections: false,
+      redirect: 'manual',
       fetchImpl: this.options.fetchImpl, lookup: this.options.lookup });
-    const requestBudget = protocol === undefined ? platforms.length * 6 : 6;
+    const redirectClient = await createQualityFetch(undefined, { serverProxyUrl: egress.proxyUrl, signal, reuseConnections: false,
+      redirect: 'manual', fetchImpl: this.options.fetchImpl, lookup: this.options.lookup });
+    const requestBudget = (protocol === undefined ? platforms.length : 1) * 12;
     let requests = 0, expectsHtml = false, mixedFormat = false;
-    const fetchImpl: typeof fetch = async (input, init) => {
+    const follow = createRedirectFetch(async (input, init, context) => {
       signal.throwIfAborted();
-      const target = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
-      if (target.origin !== url.origin) throw new Error('协议探测请求超出范围');
+      const target = new URL(input);
       let response: Response;
       for (let attempt = 0; ; attempt++) {
         if (++requests > requestBudget) throw new Error('协议探测请求超出范围');
-        await this.options.limiter?.acquire(target.host, signal);
+        await this.options.limiter?.acquire(context.sourceUrl.host, init.signal ?? signal);
+        if (canonicalPlatformHost(target.host) !== canonicalPlatformHost(context.sourceUrl.host)) {
+          await this.options.limiter?.acquire(target.host, init.signal ?? signal);
+        }
         signal.throwIfAborted();
         try {
-          response = await client.fetch(target, { ...init, signal, redirect: 'manual', headers: mergeDefaultHeaders(init?.headers, target) });
+          response = await (context.redirected ? redirectClient : client).fetch(target, {
+            ...init, redirect: 'manual', headers: mergeDefaultHeaders(init.headers, target),
+          });
           break;
         } catch (error) {
           signal.throwIfAborted();
@@ -74,18 +83,20 @@ export class ProtocolDetectionService {
           throw new Error('接口连接失败，请检查代理出口或稍后重试', { cause: error });
         }
       }
+      return boundedResponse(response, init.signal ?? signal, this.options.maxResponseBytes);
+    });
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const target = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+      if (target.origin !== url.origin) throw new Error('协议探测请求超出范围');
+      const response = await follow(target, { ...init, headers: mergeDefaultHeaders(init?.headers, target), signal });
       const contentType = response.headers.get('content-type') ?? '';
-      if (response.status >= 300 && response.status < 400) {
-        await response.body?.cancel();
-        throw new Error('检测请求不允许重定向');
-      }
       const html = expectsHtml || mixedFormat && new Headers(init?.headers).get('accept') === 'text/html';
       if ([404, 405].includes(response.status) || (response.ok && !contentType.includes(html ? 'html' : 'json'))) {
         await response.body?.cancel();
         throw new NotThisProtocol();
       }
       if (!response.ok) { await response.body?.cancel(); throw new Error('接口请求失败'); }
-      return boundedResponse(response, signal, this.options.maxResponseBytes);
+      return response;
     };
     try {
       const candidates = platforms.filter(item => protocol === undefined || item.id === protocol)
@@ -102,7 +113,7 @@ export class ProtocolDetectionService {
           externalSignal?.throwIfAborted();
           const message = error instanceof Error ? error.message : '';
           const reason = signal.aborted ? '接口请求超时，请稍后重试'
-            : message === '检测请求不允许重定向' ? '接口发生重定向，无法验证'
+            : /redirect|重定向/i.test(message) ? '接口跳转校验失败'
             : ['接口响应超过大小限制', '接口请求失败', '接口连接失败，请检查代理出口或稍后重试'].includes(message)
               ? message : '接口返回内容不符合协议';
           result.attempts.push({ protocol: adapter.id, status: error instanceof NotThisProtocol ? 'unknown' : 'failed', reason });
@@ -115,7 +126,7 @@ export class ProtocolDetectionService {
         result.products = result.candidates[0]!.products;
       } else if (result.attempts.some(item => item.status === 'failed')) result.status = 'failed';
       return result;
-    } finally { clearTimeout(timeout); await client.close(); }
+    } finally { clearTimeout(timeout); await Promise.allSettled([client.close(), redirectClient.close()]); }
   }
 
   async requireMatch(url: string, protocol?: string): Promise<string> {

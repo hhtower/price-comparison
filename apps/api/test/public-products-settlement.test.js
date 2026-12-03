@@ -14,7 +14,7 @@ function fixture({ total = '111.00', rate = '2.95', fixed = '0.00', quantity = 1
     skus: [{ id: 2, is_active: true, price_amount: '111.00', stock_status: 'in_stock', spec_values: {} }], ...detail };
   const fetchImpl = async (url, init = {}) => {
     calls.push({ url, init });
-    assert.equal(init.redirect, 'error');
+    assert.equal(init.redirect, undefined);
     const path = new URL(url).pathname;
     if (path === '/api/v1/public/config') return Response.json({ status_code: 0, data: { app_version: version, currency, payment_channels: channels ?? [
       { id: 3, name: '支付宝', provider_type: 'official', channel_type: 'alipay', fee_policy: 'customer_surcharge', fee_rate: rate, fixed_fee: fixed, min_amount: '0.00', max_amount: '0.00' },

@@ -1,6 +1,7 @@
 import { buildSourceEvidence, specificationText, captureRatingText, rawProductContent } from './source-evidence.js';
 import { observeShop } from './shop-observation.js';
 import { collectSettlements, settlementJson, minimumPurchaseQuantity, usablePaymentChannel } from './settlement.js';
+import { PLATFORM_16688_HOSTS } from './platform-host.js';
 
 export const id = '16688';
 export const purchaseQuantity = product => minimumPurchaseQuantity(product.sourceData, 'limit_quantity');
@@ -26,7 +27,7 @@ function consistentQuote(data, quantity) {
   return (expected + 5000000000n) / 10000000000n * 10000000000n === total;
 }
 
-async function readListings(shop, fetchImpl) {
+async function readListings(shop, fetchImpl, signal) {
   const shopNo = new URL(shop.url).pathname.split('/').filter(Boolean).pop();
   const response = await fetchImpl(new URL('/shopApi/goods/list', shop.url).href, {
     method: 'POST',
@@ -35,7 +36,8 @@ async function readListings(shop, fetchImpl) {
       'content-type': 'application/json',
       referer: shop.url
     },
-    body: JSON.stringify({ shop_no: shopNo, sort: 'default' })
+    body: JSON.stringify({ shop_no: shopNo, sort: 'default' }),
+    ...(signal ? { signal } : {}),
   });
   if (!response.ok) throw new Error(`16688 goods API HTTP ${response.status}`);
   const payload = await response.json();
@@ -84,7 +86,7 @@ function normalizeListings(items) {
 
 export async function crawl(_page, shop, fetchImpl = globalThis.fetch, options = {}) {
   options.signal?.throwIfAborted();
-  const products = normalizeListings(await readListings(shop, fetchImpl));
+  const products = normalizeListings(await readListings(shop, fetchImpl, options.signal));
   options.onListComplete?.();
   await observeShop(id, shop, fetchImpl, options);
   return settle(shop, products, fetchImpl, options);
@@ -138,4 +140,4 @@ export async function probe(shop, fetchImpl = globalThis.fetch) {
   return settle(shop, products, fetchImpl);
 }
 
-export default { id, name: '16688', hosts: ['www.16688.store'], crawl, probe, settle, purchaseQuantity };
+export default { id, name: '16688', hosts: PLATFORM_16688_HOSTS, crawl, probe, settle, purchaseQuantity };

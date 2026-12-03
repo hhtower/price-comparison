@@ -6,6 +6,16 @@ import { transportError } from '../common/transport-error.js';
 import type { ParsedIpTarget } from './quality-input.js';
 
 export type QualityLookup = (hostname: string) => Promise<Array<{ address: string; family: number }>>;
+const QUALITY_REQUEST = Symbol('quality.request');
+interface QualityRequest {
+  readonly proxy?: ParsedIpTarget;
+  readonly serverProxyUrl?: string;
+  readonly lookup: QualityLookup;
+  readonly redirect?: RequestRedirect;
+}
+export function getQualityRequest(init: RequestInit): QualityRequest | undefined {
+  return (init as RequestInit & { [QUALITY_REQUEST]?: QualityRequest })[QUALITY_REQUEST];
+}
 const reserved = new BlockList();
 for (const [address, prefix] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4]] as const) reserved.addSubnet(address, prefix, 'ipv4');
 const global6 = new BlockList(); global6.addSubnet('2000::', 3, 'ipv6');
@@ -54,7 +64,7 @@ function createPinnedProxyAgent(proxyUrl: string, url: URL, address: string, reu
 }
 
 /** Every target is pinned to validated public addresses; never follows redirects. */
-export async function createQualityFetch(proxy?: ParsedIpTarget, options: { lookup?: QualityLookup; fetchImpl?: typeof fetch; signal?: AbortSignal; serverProxyUrl?: string; reuseConnections?: boolean; proxyDns?: boolean } = {}): Promise<{ fetch: typeof fetch; dial: (host: string, port: number, signal?: AbortSignal) => Promise<{ ok: boolean; ms: number }>; close(): Promise<void> }> {
+export async function createQualityFetch(proxy?: ParsedIpTarget, options: { lookup?: QualityLookup; fetchImpl?: typeof fetch; signal?: AbortSignal; serverProxyUrl?: string; reuseConnections?: boolean; proxyDns?: boolean; redirect?: 'error' | 'manual' } = {}): Promise<{ fetch: typeof fetch; dial: (host: string, port: number, signal?: AbortSignal) => Promise<{ ok: boolean; ms: number }>; close(): Promise<void> }> {
   // Only deployment-owned configuration may use a local/private proxy. User SOCKS targets stay public-only.
   const serverProxyUrl = options.serverProxyUrl?.trim();
   if (serverProxyUrl) {
@@ -172,8 +182,10 @@ export async function createQualityFetch(proxy?: ParsedIpTarget, options: { look
       dispatchers.set(key, dispatcher);
     }
     try {
-      const response = await send(input, { ...init, redirect: 'manual', dispatcher } as RequestInit);
-      if (response.status >= 300 && response.status < 400) { await response.body?.cancel(); throw new Error('检测请求不允许重定向'); }
+      const response = await send(input, { ...init, redirect: 'manual', dispatcher,
+        [QUALITY_REQUEST]: { proxy, serverProxyUrl, lookup: resolve, redirect: init?.redirect },
+      } as RequestInit);
+      if (response.status >= 300 && response.status < 400 && options.redirect !== 'manual') { await response.body?.cancel(); throw new Error('检测请求不允许重定向'); }
       return response;
     } catch (error) {
       if (init?.signal?.aborted) throw init.signal.reason;

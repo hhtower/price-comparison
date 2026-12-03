@@ -13,6 +13,7 @@ import { readCrawlerConfig } from '../config/env.js';
 import { readAiStandardizationFeatures } from '../ai/ai-standardization-features.js';
 import { claimAssistantTurns, completeAssistantTurn, failAssistantTurn, heartbeatAssistantTurn } from './assistant-queue.js';
 import { protocolRepairFeedback } from '../ai/protocol-repair.js';
+import { canonicalPlatformHost } from '../platforms/platform-host.js';
 
 export const QUEUE_TABLES = {
   fetch_run: 'fetch_runs',
@@ -100,7 +101,7 @@ async function fairFetchClaimIds(transaction: Transaction<DatabaseSchema>, limit
 }
 
 function fetchHost(url: string): string {
-  try { return new URL(url).host.toLowerCase(); }
+  try { return canonicalPlatformHost(new URL(url).host); }
   // Legacy malformed URLs still reach the handler's validation without breaking the whole queue.
   catch { return ''; }
 }

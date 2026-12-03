@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createRedirectFetch } from '../src/crawler/redirect-fetch.js';
 import { projectShopText } from '../src/shops/shop-text-review.js';
 const shop = { url: 'https://geminipro.vip/' };
 const currency = '<script>window.EMSHOP_CURRENCY = {code:"CNY",symbol:"\\u00a5",rate:1};</script>';
@@ -13,6 +14,88 @@ function network(list = catalog(), product = detail(), hook) {
   const calls = [];
   return { calls, fetch: async (url, init) => { calls.push({ url, init }); hook?.(url, init); const path = new URL(url).pathname; assert.ok(['/post-list.html', '/post-1.html'].includes(path), `unexpected URL ${url}`); return new Response(path === '/post-list.html' ? list : product); } };
 }
+
+function redirected(list = catalog(card(1).replace('/post-1.html', 'https://moved.example/post-1.html'), 1)) {
+  const requests = [];
+  const fetch = createRedirectFetch(async (url, _init, context) => {
+    requests.push(context.sourceUrl.href);
+    if (url === 'https://geminipro.vip/post-list.html') return new Response(null, { status: 301, headers: { location: 'https://moved.example/post-list.html' } });
+    if (url === 'https://moved.example/post-list.html') return new Response(list);
+    if (url === 'https://geminipro.vip/post-1.html') return new Response(null, { status: 302, headers: { location: 'https://detail.example/catalog/post-1.html' } });
+    assert.equal(url, 'https://detail.example/catalog/post-1.html');
+    return new Response(detail([specs()[0]]).replace('/cover.png', 'cover.png'));
+  });
+  return { fetch, requests };
+}
+
+test('EMShop retains a counted migrated absolute product instead of completing a false empty catalog', async () => {
+  const { crawl } = await import('../src/platforms/emshop.js');
+  const net = redirected();
+  let completed = 0;
+  const rows = await crawl(null, shop, net.fetch, { onListComplete: () => completed++ });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].externalId, '1:1');
+  assert.equal(rows[0].url, 'https://geminipro.vip/post-1.html');
+  assert.equal(rows[0].imageUrl, 'https://detail.example/catalog/cover.png');
+  assert.equal(completed, 1);
+  assert.ok(net.requests.every(url => new URL(url).origin === 'https://geminipro.vip'));
+});
+
+test('EMShop retains original canonical absolute cards after a proven redirect instead of completing an empty snapshot', async () => {
+  const { crawl } = await import('../src/platforms/emshop.js');
+  const net = redirected(catalog(card(1).replace('/post-1.html', 'https://geminipro.vip/post-1.html'), 1));
+  let completed = 0;
+  const rows = await crawl(null, shop, net.fetch, { onListComplete: () => completed++ });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].externalId, '1:1');
+  assert.equal(rows[0].url, 'https://geminipro.vip/post-1.html');
+  assert.equal(rows[0].imageUrl, 'https://detail.example/catalog/cover.png');
+  assert.equal(completed, 1);
+  assert.ok(net.requests.every(url => new URL(url).origin === 'https://geminipro.vip'));
+});
+
+test('EMShop accepts original canonical navigation while still ignoring third-party cards', async () => {
+  const { probe, crawl } = await import('../src/platforms/emshop.js');
+  const list = catalog(card(1).replace('/post-1.html', 'https://geminipro.vip/post-1.html') + referral)
+    .replace('href="/post-list.html"', 'href="https://geminipro.vip/post-list.html"');
+  assert.equal((await probe(shop, redirected(list).fetch))[0].externalId, '1:1');
+  const duplicate = catalog(card(1).replace('/post-1.html', 'https://geminipro.vip/post-1.html')
+    + card(1).replace('/post-1.html', 'https://moved.example/post-1.html'));
+  let complete = false;
+  await assert.rejects(crawl(null, shop, redirected(duplicate).fetch, { onListComplete: () => { complete = true; } }), /duplicate product/);
+  assert.equal(complete, false);
+});
+
+test('EMShop migrated probes ignore referrals and accept absolute catalog navigation', async () => {
+  const { probe } = await import('../src/platforms/emshop.js');
+  const list = catalog(card(1).replace('/post-1.html', 'https://moved.example/post-1.html') + referral)
+    .replace('href="/post-list.html"', 'href="https://moved.example/post-list.html"');
+  assert.equal((await probe(shop, redirected(list).fetch))[0].externalId, '1:1');
+});
+
+test('EMShop preserves verified empty catalogs and rejects incompatible migrated links before completion', async () => {
+  const { crawl } = await import('../src/platforms/emshop.js');
+  let completed = 0;
+  assert.deepEqual(await crawl(null, shop, redirected(catalog('', 0)).fetch, { onListComplete: () => completed++ }), []);
+  assert.equal(completed, 1);
+  for (const href of ['https://moved.example/catalog/post-1.html', 'https://moved.example/post-1.html?affiliate=1']) {
+    completed = 0;
+    await assert.rejects(crawl(null, shop, redirected(catalog(card(1).replace('/post-1.html', href), 1)).fetch,
+      { onListComplete: () => completed++ }), /invalid.*product/);
+    assert.equal(completed, 0);
+  }
+});
+
+test('EMShop refuses unproven redirected response URLs before completing a snapshot', async () => {
+  const { crawl } = await import('../src/platforms/emshop.js');
+  let completed = false;
+  await assert.rejects(crawl(null, shop, async () => {
+    const response = new Response(catalog('', 0));
+    Object.defineProperty(response, 'url', { value: 'https://unproven.example/post-list.html' });
+    return response;
+  }, { onListComplete: () => { completed = true; } }), /response.*requested URL/i);
+  assert.equal(completed, false);
+});
 
 test('EMShop normalizes selected labels while preserving purchase limits', async () => {
   const { crawl } = await import('../src/platforms/emshop.js');
@@ -47,7 +130,7 @@ test('EMShop crawls only internal detail-backed SKU quotes without following ref
   assert.match(products[0].sourceData.evidence, /30天质保/);
   assert.equal(completed, 1);
   assert.equal(net.calls.length, 2);
-  assert.ok(net.calls.every(c => new URL(c.url).origin === 'https://geminipro.vip' && !c.init.body && !c.init.method && c.init.redirect === 'error'));
+  assert.ok(net.calls.every(c => new URL(c.url).origin === 'https://geminipro.vip' && !c.init.body && !c.init.method && c.init.redirect === undefined));
   assert.equal((await probe(shop, network().fetch)).length, 2);
 });
 

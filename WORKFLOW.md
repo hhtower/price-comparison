@@ -47,6 +47,8 @@ docker compose up -d --build
 
 启动后检查 `/health`、容器日志和所需任务是否正常处理。停用导购时，先关闭 `ASSISTANT_ENABLED` 并重启 API，再停止导购 worker。排查时不要记录密钥、会话凭证或对话正文。
 
+采集跳转目标须解析为真实公网 IP；使用 fake-IP DNS 时需配置真实解析。
+
 数据库与缓存的配置、监控和备份建议见 [PostgreSQL](docs/deployment/postgresql.md)、[Redis](docs/deployment/redis.md)。报价展示和性能限制见 [性能说明](docs/performance.md)。
 
 ## 公开价格资料

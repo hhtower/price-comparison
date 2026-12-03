@@ -10,7 +10,7 @@ const fail = message => { throw new Error(`${id} goods API: ${message}`); };
 
 async function readJson(url, fetchImpl, signal) {
   signal?.throwIfAborted();
-  const response = await fetchImpl(url, { headers: { accept: 'application/json' }, redirect: 'error', ...(signal ? { signal } : {}) });
+  const response = await fetchImpl(url, { headers: { accept: 'application/json' }, ...(signal ? { signal } : {}) });
   if (!response.ok) {
     const error = new Error(`${id} goods API: HTTP ${response.status}`);
     if ([403, 429].includes(response.status)) error.name = 'CrawlerBlockedError';

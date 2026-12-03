@@ -80,3 +80,15 @@ test('readCrawlerConfig overrides host intervals and rejects malformed entries',
     assert.throws(() => readCrawlerConfig({ CRAWLER_HOST_MIN_INTERVAL_MS: `wzyp.cn:${value}` }), /CRAWLER_HOST_MIN_INTERVAL_MS/);
   }
 });
+
+test('16688 aliases configure one shared budget using the stricter explicit interval', () => {
+  for (const hosts of [
+    'www.16688.com.cn:800',
+    'www.16688.store:600,www.16688.com.cn:800',
+    'www.16688.com.cn:800,www.16688.store:600',
+  ]) {
+    const config = readCrawlerConfig({ CRAWLER_HOST_MIN_INTERVAL_MS: hosts });
+    assert.equal(config.hostMinIntervalMs.get('www.16688.store'), 800);
+    assert.equal(config.hostMinIntervalMs.has('www.16688.com.cn'), false);
+  }
+});

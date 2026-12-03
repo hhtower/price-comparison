@@ -1,5 +1,6 @@
 import React from 'react';
 import { formatTime } from './api.js';
+import './CrawlerOverview.css';
 
 function duration(ms) {
   if (ms == null || !Number.isFinite(Number(ms))) return '未知';
@@ -11,6 +12,13 @@ function duration(ms) {
 
 function count(value) { return value == null ? '未知' : value.toLocaleString('zh-CN'); }
 function percent(part, total) { return part != null && total > 0 ? `${Math.round(part / total * 100)}%` : '暂无数据'; }
+const healthLabels = {
+  fresh: '正常',
+  no_history: '暂无成功记录',
+  no_success: '超过两个目标周期无列表成功',
+  majority_stale: '多数店铺未及时更新',
+  stale_offers: '多数公开报价未及时更新',
+};
 function Metric({ label, value, detail, title }) {
   return <div title={title}><dt>{label}</dt><dd>{typeof value === 'string' ? value : count(value)}</dd>{detail ? <small>{detail}</small> : null}</div>;
 }
@@ -20,6 +28,8 @@ export default function CrawlerOverview({ status, error, loading, onRefresh }) {
   const queue = status?.instances;
   const coverage = diagnostics?.coverage;
   const supplement = diagnostics?.settlementQueue;
+  const health = diagnostics?.health;
+  const alerts = health?.filter(item => item.status !== 'fresh') || [];
   const hasSupplement = supplement && Object.values(supplement).some(value => value > 0);
   const budgets = (diagnostics?.budgets || []).filter(item => item.sampledShops > 0)
     .sort((a, b) => (b.estimatedMs ?? -1) - (a.estimatedMs ?? -1) || a.host.localeCompare(b.host)).slice(0, 10);
@@ -68,12 +78,56 @@ export default function CrawlerOverview({ status, error, loading, onRefresh }) {
           <Metric label="近1小时失败" value={supplement.failedRecent} />
         </dl> : <span className="ai-field-help">暂无补采任务</span>}
       </section> : null}
+      {health ? <section className="crawler-health" aria-label="平台新鲜度">
+        <h4>平台新鲜度</h4>
+        <p className="ai-field-help">
+          目标周期 {duration(diagnostics.targetIntervalMs)}；超过两个周期（{duration(diagnostics.staleAfterMs)}）视为过期。
+          店铺按最后列表成功时间，公开在售报价按抓取时间判断；补采核验不刷新报价抓取时间。
+        </p>
+        {alerts.length ? <div className="ai-error crawler-health-alert" role="alert">
+          {alerts.map(item => <p key={item.host}>{item.host}：{healthLabels[item.status]}</p>)}
+        </div> : null}
+        {health.length ? <div className="data-table-wrap">
+          <table className="crawler-health-table" aria-label="平台抓取新鲜度">
+            <thead><tr>
+              <th scope="col">平台 / 域名</th><th scope="col">列表成功时间</th>
+              <th scope="col">公开在售报价</th><th scope="col">近1小时结果与失败原因</th>
+            </tr></thead>
+            <tbody>{health.map(item => <tr key={item.host}>
+              <th scope="row">{item.host}
+                <span className={`ai-status-badge is-${item.status === 'fresh' ? 'success' : 'attention'}`}>{healthLabels[item.status]}</span>
+                <small>启用 {count(item.activeShops)} · 过期 {count(item.staleShops)} · 从未成功 {count(item.neverSucceededShops)}</small>
+              </th>
+              <td>
+                <span>最近成功：{item.lastSuccessAt ? <time dateTime={item.lastSuccessAt}>{formatTime(item.lastSuccessAt)}</time> : '暂无成功记录'}</span>
+                <small>最早成功：{item.oldestSuccessAt ? <time dateTime={item.oldestSuccessAt}>{formatTime(item.oldestSuccessAt)}</time> : '暂无成功记录'}</small>
+              </td>
+              <td>{item.publicOffers > 0 ? <span className={item.staleOffers > 0 ? 'crawler-health-stale' : undefined}>
+                过期 {count(item.staleOffers)} / {count(item.publicOffers)}
+              </span> : '暂无公开在售报价'}</td>
+              <td>
+                <span>列表成功 {count(item.listSucceeded)} / 失败 {count(item.listFailed)} · 补采失败 {count(item.settlementFailed)}</span>
+                {item.topErrors.length ? item.topErrors.map(error => <small key={error.cause}>
+                  {error.cause}：列表 {count(error.list)} / 补采 {count(error.settlement)}
+                </small>) : <small>暂无失败</small>}
+                {item.topErrors.length ? <small>仅显示最多三类失败原因</small> : null}
+              </td>
+            </tr>)}</tbody>
+          </table>
+        </div> : <p className="ai-field-help">暂无启用店铺</p>}
+      </section> : null}
       {budgets.length ? <section className="crawler-hosts">
         <h4>域名负载</h4>
+        {diagnostics?.targetIntervalMs ? <p className="ai-field-help">
+          预计一轮与目标周期 {duration(diagnostics.targetIntervalMs)} 对比，仅作容量参考，不自动调整并发或限速。
+        </p> : null}
         <div className="data-table-wrap"><table className="crawler-budget-table" aria-label="域名抓取负载">
           <thead><tr><th scope="col">域名</th><th scope="col">样本请求</th><th scope="col" aria-sort="descending">预计一轮 ↓</th></tr></thead>
           <tbody>{budgets.map(item => <tr key={item.host}>
-            <td>{item.host}</td><td>{count(item.requests)}</td><td>{duration(item.estimatedMs)}</td>
+            <td>{item.host}</td><td>{count(item.requests)}</td><td>{duration(item.estimatedMs)}
+              {item.estimatedMs > diagnostics?.targetIntervalMs
+                ? <span className="ai-status-badge is-attention">超出目标周期</span> : null}
+            </td>
           </tr>)}</tbody>
         </table></div>
       </section> : null}

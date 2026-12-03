@@ -28,7 +28,7 @@ test('prism converts micro-USDT to CNY estimates and attaches rate-based settlem
   assert.equal(products[0].settlement.totalAmount, '5.15');
   assert.equal(products[0].settlement.paymentMethod, 'USDT 汇率折算（预估：含6%手续费）');
   assert.equal(products[1].settlement, undefined);
-  assert.ok(net.calls.every(c => c.init.redirect === 'error'));
+  assert.ok(net.calls.every(c => c.init.redirect === (c.url.includes('jsdelivr') ? 'error' : undefined)));
   // settlement refresh re-quotes from the stored micro price
   const [fresh] = await settle(shop, [{ externalId: '3', price: '4.85', inStock: true, sourceData: { microPrice: 680000 } }], network().fetch);
   assert.equal(fresh.settlement.totalAmount, '5.15');

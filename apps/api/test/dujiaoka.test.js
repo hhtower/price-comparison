@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createRedirectFetch } from '../src/crawler/redirect-fetch.js';
 import { normalizeProductEvidence } from '../src/standardization/fingerprint.js';
 import { projectShopText } from '../src/shops/shop-text-review.js';
 
@@ -7,9 +8,68 @@ const shop = { url: 'https://ouvg.top/' };
 const listing = ids => `<html><head><link href="/assets/unicorn/css/index.css"></head><body><div id="goodsTabContent"><div id="group-all">${ids.map(id => `<a href="/buy/${id}">商品</a>`).join('')}</div><div id="group-1">${ids.map(id => `<a href="/buy/${id}">商品</a>`).join('')}</div></div></body></html>`;
 const detail = (id = '252') => `<html><body><h3 class="card-title">GPT Plus</h3><input name="gid" value="${id}"><input name="_token" value="do-not-save"><div class="card"><div class="card-header">商品描述</div><div class="card-body">30天质保</div></div><label class="formal-sku-btn" data-sku-id="9" data-sku-price="130.00" data-sku-stock="16">官方月卡 (￥130.00) / 库存 16</label><label class="formal-sku-btn disabled" data-sku-id="162" data-sku-price="125.00" data-sku-stock="0">卡充月卡 (￥125.00) / 库存 0</label></body></html>`;
 const fetcher = (root = listing(['252']), item = detail()) => async (url, init) => {
-  assert.ok(!init.body && !init.method); assert.equal(init.redirect, 'error');
+  assert.ok(!init.body && !init.method); assert.equal(init.redirect, undefined);
   return new Response(new URL(url).pathname === '/' ? root : item, { headers: { 'content-type': 'text/html' } });
 };
+
+function redirected(root = listing(['252']).replaceAll('/buy/252', 'https://moved.example/buy/252')) {
+  return createRedirectFetch(async (url, _init, context) => {
+    assert.equal(context.sourceUrl.origin, 'https://ouvg.top');
+    if (url === shop.url) return new Response(null, { status: 301, headers: { location: 'https://moved.example/catalog/list.html' } });
+    if (url === 'https://moved.example/catalog/list.html') return new Response(root);
+    if (url === 'https://ouvg.top/buy/252') return new Response(null, { status: 302, headers: { location: 'https://detail.example/catalog/252' } });
+    assert.equal(url, 'https://detail.example/catalog/252');
+    return new Response(detail().replace('</body>', '<img class="card-img-top" src="cover.png"></body>'));
+  });
+}
+
+test('Dujiaoka resolves migrated absolute catalogs and detail images while retaining settlement identity', async () => {
+  const { crawl, probe, settle } = await import('../src/platforms/dujiaoka.js');
+  const fetch = redirected();
+  const [row] = await crawl(null, shop, fetch);
+  assert.equal(row.externalId, '252:9');
+  assert.equal(row.url, 'https://ouvg.top/buy/252');
+  assert.equal(row.imageUrl, 'https://detail.example/catalog/cover.png');
+  assert.equal(row.settlement.totalAmount, '137.80');
+  const persisted = { ...row };
+  delete persisted.settlement;
+  await settle(shop, [persisted], fetch);
+  assert.equal(persisted.settlement.totalAmount, '137.80');
+  assert.equal((await probe(shop, fetch))[0].externalId, '252:9');
+});
+
+test('Dujiaoka accepts original canonical catalog and theme links after a proven redirect', async () => {
+  const { crawl, probe } = await import('../src/platforms/dujiaoka.js');
+  const root = listing(['252']).replaceAll('/buy/252', 'https://ouvg.top/buy/252');
+  for (const body of [root, root.replace('/assets/unicorn/css/index.css', 'https://ouvg.top/assets/unicorn/css/index.css')]) {
+    const fetch = redirected(body);
+    const [row] = await crawl(null, shop, fetch);
+    assert.equal(row.externalId, '252:9');
+    assert.equal(row.url, 'https://ouvg.top/buy/252');
+    assert.equal(row.imageUrl, 'https://detail.example/catalog/cover.png');
+    assert.equal(row.settlement.totalAmount, '137.80');
+    assert.equal((await probe(shop, fetch))[0].externalId, '252:9');
+  }
+});
+
+test('Dujiaoka resolves relative product links and absolute theme assets from the effective catalog path', async () => {
+  const { crawl } = await import('../src/platforms/dujiaoka.js');
+  const root = listing(['252']).replaceAll('/buy/252', '../buy/252')
+    .replace('/assets/unicorn/css/index.css', 'https://moved.example/assets/unicorn/css/index.css');
+  const [row] = await crawl(null, shop, redirected(root), { settlementProductIds: new Set() });
+  assert.equal(row.externalId, '252:9');
+});
+
+test('Dujiaoka migrated catalogs preserve emptiness and reject referrals or incompatible product paths', async () => {
+  const { crawl } = await import('../src/platforms/dujiaoka.js');
+  assert.deepEqual(await crawl(null, shop, redirected(listing([]))), []);
+  for (const href of ['https://referral.example/buy/252', 'https://moved.example/catalog/252']) {
+    let complete = false;
+    await assert.rejects(crawl(null, shop, redirected(listing(['252']).replaceAll('/buy/252', href)),
+      { onListComplete: () => { complete = true; } }), /invalid product link/);
+    assert.equal(complete, false);
+  }
+});
 
 test('Dujiaoka normalizes selected labels without deriving specs from the product title', async () => {
   const { crawl } = await import('../src/platforms/dujiaoka.js');

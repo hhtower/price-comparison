@@ -1,0 +1,42 @@
+.crawler-health {
+  padding: 12px 0;
+  border-top: 1px solid #e2e9e5;
+}
+
+.crawler-health-alert p {
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.crawler-panel .crawler-health-table {
+  width: 100%;
+  min-width: 720px;
+}
+
+.crawler-panel .crawler-health-table :is(th, td) {
+  padding: 10px 12px;
+  font-size: 12px;
+  text-align: left;
+  vertical-align: top;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.crawler-health-table small {
+  display: block;
+  margin-top: 5px;
+  color: #62716b;
+  font-weight: normal;
+}
+
+.crawler-health-table .ai-status-badge,
+.crawler-budget-table .ai-status-badge {
+  display: table;
+  margin-top: 5px;
+  white-space: normal;
+}
+
+.crawler-health-stale {
+  color: #9a430c;
+  font-weight: 600;
+}

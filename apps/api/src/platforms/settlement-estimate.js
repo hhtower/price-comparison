@@ -36,7 +36,7 @@ export function withSettlementEstimates(adapter) {
       return response;
     }, async readMissing(products, options) {
       if (path && !attempted && products.some(product => !product.settlement && eligible(product))) {
-        await this.fetch(new URL(path, shop.url).href, { headers: { accept: 'application/json' }, redirect: 'error', signal: options.signal }).catch(() => {});
+        await this.fetch(new URL(path, shop.url).href, { headers: { accept: 'application/json' }, signal: options.signal }).catch(() => {});
         options.signal?.throwIfAborted();
       }
     } };

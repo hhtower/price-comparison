@@ -31,7 +31,7 @@ function rawLocalized(value) {
 
 async function readJson(url, fetchImpl, signal) {
   signal?.throwIfAborted();
-  const response = await fetchImpl(url, { headers: { accept: 'application/json' }, redirect: 'error', ...(signal ? { signal } : {}) });
+  const response = await fetchImpl(url, { headers: { accept: 'application/json' }, ...(signal ? { signal } : {}) });
   if (!response.ok) {
     const error = new Error(`${id} goods API: HTTP ${response.status}`);
     if ([403, 429].includes(response.status)) error.name = 'CrawlerBlockedError';
@@ -303,7 +303,7 @@ export async function settle(shop, products, fetchImpl = globalThis.fetch, optio
       const channels = supportedChannels.filter(channel => !allowed?.length || allowed.includes(channel.id));
       if (!channels.length) throw new SettlementUnavailableError('payment_channel_restricted');
       const payload = await settlementJson(await fetchImpl(new URL('/api/v1/guest/orders/preview', shop.url).href, {
-        method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/json' }, redirect: 'error',
+        method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/json' },
         ...(options.signal ? { signal: options.signal } : {}),
         body: JSON.stringify({ email: 'price-preview@example.invalid', order_password: 'preview-only-no-order', items: [{ product_id: ids[0], sku_id: ids[1], quantity }] }),
       }));

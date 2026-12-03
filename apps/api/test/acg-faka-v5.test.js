@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createRedirectFetch } from '../src/crawler/redirect-fetch.js';
 import { createCipheriv } from 'node:crypto';
 import { crawl, probe } from '../src/platforms/acg-faka-v5.js';
 
@@ -31,6 +32,51 @@ function api({ root = listing([97]), categories = { 65: listing([97], 65), 66: l
   };
 }
 const run = send => crawl(null, shop, send);
+
+function redirected({ empty = false, linkOrigin = 'https://moved.example', href = `${linkOrigin}/item?id=97` } = {}) {
+  return createRedirectFetch(async (input, _init, context) => {
+    assert.equal(context.sourceUrl.origin, 'https://lemon-watermelon.com');
+    const url = new URL(input);
+    if (url.origin === 'https://lemon-watermelon.com') {
+      return new Response(null, { status: 301, headers: { location: `https://moved.example${url.pathname === '/item' ? '/details/item' : '/'}${url.search}` } });
+    }
+    assert.equal(url.origin, 'https://moved.example');
+    if (url.pathname === '/details/item') return new Response(detail(item(97, { sku: [sku({ picture_url: 'cover.png' })] }))
+      .replace('href="/app/', `href="${linkOrigin}/app/`));
+    assert.equal(url.pathname, '/');
+    const cid = Number(url.searchParams.get('cid') ?? 0);
+    return new Response(listing(empty || cid === 66 ? [] : [97], cid)
+      .replace('href="/item?id=97"', `href="${href}"`).replaceAll('href="/', `href="${linkOrigin}/`));
+  });
+}
+
+test('acg-faka-v5 resolves each migrated catalog and detail against its proven document URL', async () => {
+  const rows = await run(redirected());
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].externalId, '97:186');
+  assert.equal(rows[0].url, 'https://lemon-watermelon.com/item?id=97');
+  assert.equal(rows[0].imageUrl, 'https://moved.example/details/cover.png');
+  assert.equal((await probe(shop, redirected()))[0].externalId, '97:186');
+});
+
+test('acg-faka-v5 accepts original canonical product, category and theme links after a proven redirect', async () => {
+  for (const options of [{ href: 'https://lemon-watermelon.com/item?id=97' }, { linkOrigin: 'https://lemon-watermelon.com' }]) {
+    const [row] = await run(redirected(options));
+    assert.equal(row.externalId, '97:186');
+    assert.equal(row.url, 'https://lemon-watermelon.com/item?id=97');
+    assert.equal(row.imageUrl, 'https://moved.example/details/cover.png');
+    assert.equal((await probe(shop, redirected(options)))[0].externalId, '97:186');
+  }
+});
+
+test('acg-faka-v5 migrated empty categories remain valid but referral and incompatible links fail closed', async () => {
+  assert.deepEqual(await run(redirected({ empty: true })), []);
+  for (const href of ['https://referral.example/item?id=97', 'https://moved.example/catalog/97']) {
+    let complete = false;
+    await assert.rejects(crawl(null, shop, redirected({ href }), { onListComplete: () => { complete = true; } }), /invalid product link/);
+    assert.equal(complete, false);
+  }
+});
 
 test('acg-faka-v5 normalizes selected labels and keeps quantity restrictions', async () => {
   const [product] = await probe(shop, api({ products: { 97: item(97, {

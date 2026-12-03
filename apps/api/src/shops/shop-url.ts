@@ -1,4 +1,5 @@
 import { isIP } from 'node:net';
+import { canonicalPlatformHost } from '../platforms/platform-host.js';
 
 const SHOP_HOSTS = new Set(['wzyp.cn', 'catfk.com', 'ldxp.cn', 'www.ldxp.cn', 'pay.ldxp.cn', 'pay.qxvx.cn']);
 const TOKEN = /^[A-Za-z0-9_.-]{1,128}$/;
@@ -12,7 +13,7 @@ export function normalizeShopUrl(value: string): string | null {
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.port || isIP(host)
       || !host.includes('.') || /(?:^|\.)(?:localhost|local|internal)$/.test(host)) return null;
     url.hostname = host === 'pay.ldxp.cn' ? 'wzyp.cn' : host;
-    if (url.hostname === 'www.16688.com.cn') url.hostname = 'www.16688.store';
+    url.hostname = canonicalPlatformHost(url.hostname);
     url.protocol = 'https:';
     url.hash = '';
     // Both hosts declare tenant.host=cccrad.uk and serve the same catalog (verified 2026-10-03).

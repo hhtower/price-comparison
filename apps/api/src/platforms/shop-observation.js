@@ -1,3 +1,5 @@
+import { isCrawlResponseFor } from '../crawler/redirect-fetch.js';
+
 function nonnegativeInteger(value) {
   if (!['string', 'number'].includes(typeof value)) return null;
   const text = String(value).trim();
@@ -49,8 +51,7 @@ export async function observeShop(protocol, shop, fetchImpl, options = {}) {
       ...(options.signal ? { signal: options.signal } : {}),
     });
     options.signal?.throwIfAborted();
-    // Redirects cannot silently change the origin/token scope of an observation.
-    if (!response.ok || (response.url && response.url !== url.href)) return;
+    if (!response.ok || !isCrawlResponseFor(response, url)) return;
     const payload = await response.json();
     options.signal?.throwIfAborted();
     const data = payload?.data;

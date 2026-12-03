@@ -179,6 +179,7 @@ describe('independent settlement expiry scheduling', () => {
     };
     await createCrawlerHandler(db, new ProductsRepository(db), {
       publicFetchFactory: async () => ({ fetch: fetchImpl, dial: async () => { throw new Error('Unexpected socket dial in fetch fixture'); }, close: async () => {} }),
+      fetchFactory: () => fetchImpl,
     })((await new JobsRepository(db).claimNext('fetch_run', 'downgraded', 120000))!);
     const offer = await db.selectFrom('offers').selectAll().executeTakeFirstOrThrow();
     assert.equal(offer.settlement_price, '10.60');
@@ -212,6 +213,7 @@ describe('independent settlement expiry scheduling', () => {
     };
     await createCrawlerHandler(db, new ProductsRepository(db), {
       publicFetchFactory: async () => ({ fetch: fetchImpl, dial: async () => { throw new Error('Unexpected socket dial in fetch fixture'); }, close: async () => {} }),
+      fetchFactory: () => fetchImpl,
     })(job);
     const run = await db.selectFrom('fetch_runs').selectAll().where('id', '=', job.id).executeTakeFirstOrThrow();
     assert.equal(run.status, 'succeeded');

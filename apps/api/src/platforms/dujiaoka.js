@@ -5,6 +5,7 @@ import { collectSettlements, minimumPurchaseQuantity } from './settlement.js';
 import { estimateSettlement } from './settlement-estimate.js';
 import { isDeepStrictEqual } from 'node:util';
 import { normalizeProductEvidence } from '../standardization/fingerprint.js';
+import { crawlResponseUrl } from '../crawler/redirect-fetch.js';
 
 export const id = 'dujiaoka';
 export const purchaseQuantity = product => minimumPurchaseQuantity(product.sourceData, 'minimum');
@@ -19,27 +20,34 @@ const freshProducts = new WeakMap();
 
 async function readHtml(url, fetchImpl, signal) {
   signal?.throwIfAborted();
-  const response = await fetchImpl(url, { headers: { accept: 'text/html' }, redirect: 'error', ...(signal ? { signal } : {}) });
+  const response = await fetchImpl(url, { headers: { accept: 'text/html' }, ...(signal ? { signal } : {}) });
   if (!response.ok) {
     const error = new Error(`${id} goods HTML: HTTP ${response.status}`);
     if ([403, 429].includes(response.status)) error.name = 'CrawlerBlockedError';
     throw error;
   }
+  const baseUrl = crawlResponseUrl(response, url);
   const html = await response.text();
   signal?.throwIfAborted();
   if (!/<\/html>\s*$/i.test(html)) fail('incomplete document');
-  return parse(html);
+  return { document: parse(html), baseUrl };
 }
 
-function catalog(document, shop) {
+function catalog({ document, baseUrl }, shop) {
+  const origins = [new URL(shop.url).origin, new URL(baseUrl).origin];
   const container = nodes(document, node => attr(node, 'id') === 'goodsTabContent')[0];
   const all = nodes(container ?? {}, node => attr(node, 'id') === 'group-all')[0];
-  if (!all || !nodes(document, node => (attr(node, 'href') ?? '').startsWith('/assets/unicorn/')).length
+  if (!all || !nodes(document, node => {
+    if (!attr(node, 'href')) return false;
+    const url = new URL(attr(node, 'href'), baseUrl);
+    return origins.includes(url.origin) && url.pathname.startsWith('/assets/unicorn/');
+  }).length
     || nodes(document, node => hasClass(node, 'pagination')).length) fail('unsupported or paginated catalog');
-  const links = group => nodes(group, node => node.tagName === 'a' && /\/buy\//.test(attr(node, 'href') ?? '')).map(node => {
-    const url = new URL(attr(node, 'href'), shop.url);
+  const links = group => nodes(group, node => node.tagName === 'a').map(node => {
+    if (!attr(node, 'href')) fail('invalid product link');
+    const url = new URL(attr(node, 'href'), baseUrl);
     const match = url.pathname.match(/^\/buy\/([1-9]\d*)$/);
-    if (!match || url.origin !== new URL(shop.url).origin || url.search || url.hash) fail('invalid product link');
+    if (!match || !origins.includes(url.origin) || url.search || url.hash) fail('invalid product link');
     return match[1];
   });
   const ids = links(all), seen = new Set(ids);
@@ -52,7 +60,7 @@ function catalog(document, shop) {
 
 async function readProduct(shop, productId, fetchImpl, signal) {
   const url = new URL(`/buy/${productId}`, shop.url).href;
-  const document = await readHtml(url, fetchImpl, signal);
+  const { document, baseUrl } = await readHtml(url, fetchImpl, signal);
   const identity = nodes(document, node => node.tagName === 'input' && attr(node, 'name') === 'gid');
   const nameNode = nodes(document, node => node.tagName === 'h3' && hasClass(node, 'card-title'))[0];
   const name = clean(nameNode);
@@ -62,7 +70,7 @@ async function readProduct(shop, productId, fetchImpl, signal) {
   const description = clean(descriptionNode);
   const ratingText = captureRatingText(productId, serialize(nameNode), descriptionNode ? serialize(descriptionNode) : undefined);
   const image = attr(nodes(document, node => node.tagName === 'img' && hasClass(node, 'card-img-top'))[0], 'src');
-  const imageUrl = image ? new URL(image, shop.url) : null;
+  const imageUrl = image ? new URL(image, baseUrl) : null;
   const skus = nodes(document, node => hasClass(node, 'formal-sku-btn'));
   const purchase = nodes(document, node => node.tagName === 'input' && attr(node, 'name') === 'by_amount');
   const minimum = purchase.length ? attr(purchase[0], 'min') ?? '1' : '1';

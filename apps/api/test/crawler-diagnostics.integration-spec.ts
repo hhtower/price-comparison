@@ -43,6 +43,11 @@ describe('crawler diagnostics over PostgreSQL', () => {
       host: 'unknown.example', shops: 1, sampledShops: 0, requests: 0, retries: 0,
       list: 0, channel: 0, settlement: 0, estimatedMs: null, recommendedIntervalMs: null,
     }]);
+    assert.deepEqual(diagnostics.health, [{
+      host: 'unknown.example', activeShops: 1, lastSuccessAt: null, oldestSuccessAt: null,
+      staleShops: 0, neverSucceededShops: 1, listSucceeded: 0, listFailed: 0, settlementFailed: 0,
+      publicOffers: 0, staleOffers: 0, topErrors: [], status: 'no_history',
+    }]);
   });
 
   test('separates runnable queue and deferred work, counts only recent list outcomes', async () => {
@@ -103,6 +108,103 @@ describe('crawler diagnostics over PostgreSQL', () => {
       list: 2, channel: 2, settlement: 2, estimatedMs: 15000, recommendedIntervalMs: 15000,
     });
     assert.equal(diagnostics.budgets.find(budget => budget.host === 'example.com')?.shops, 1);
+  });
+
+  test('health merges aliases, filters public offers and active shops, and safely groups list versus settlement failures', async t => {
+    const previousTarget = process.env.CRAWLER_TARGET_INTERVAL_MS;
+    process.env.CRAWLER_TARGET_INTERVAL_MS = '2700000';
+    t.after(() => {
+      if (previousTarget === undefined) delete process.env.CRAWLER_TARGET_INTERVAL_MS;
+      else process.env.CRAWLER_TARGET_INTERVAL_MS = previousTarget;
+    });
+    const now = Date.now();
+    const old = new Date(now - 172_800_000);
+    const fresh = new Date(now - 10_000);
+    const shops = await database.insertInto('shops').values([
+      { platform: '16688', url: 'https://www.16688.store/one', name: 'One', last_error: null, last_success_at: old },
+      { platform: '16688', url: 'https://WWW.16688.COM.CN./two', name: 'Two', last_error: null, last_success_at: old },
+      { platform: '16688', url: 'https://www.16688.com.cn/never', name: 'Never', last_error: null },
+      { platform: '16688', url: 'https://www.16688.store/disabled', name: 'Disabled', last_error: null, enabled: false, last_success_at: fresh },
+      { platform: '16688', url: 'https://www.16688.com.cn/deleted', name: 'Deleted', last_error: null, deleted_at: fresh, last_success_at: fresh },
+    ]).returning('id').execute();
+    for (const [shop, task, status, error, finished] of [
+      [0, 'list', 'failed', '16688 goods API: 店铺编号不能为空 token=private-one', fresh],
+      [1, 'list', 'failed', '16688 goods API: 店铺编号不能为空 token=private-two', fresh],
+      [1, 'settlement', 'failed', '店铺编号不能为空 https://secret:password@example.org', fresh],
+      [0, 'list', 'failed', 'request timeout https://secret:password@example.org', fresh],
+      [0, 'list', 'failed', '16688 goods API HTTP 520 private-header', fresh],
+      [0, 'list', 'failed', 'unrecognized secret body: ' + 'private'.repeat(1000), fresh],
+      [0, 'list', 'succeeded', null, old],
+      [1, 'settlement', 'succeeded', null, fresh],
+      [3, 'list', 'succeeded', null, fresh],
+      [4, 'list', 'failed', '店铺编号不能为空 excluded', fresh],
+    ] as const) {
+      await database.insertInto('fetch_runs').values({
+        shop_id: shops[shop]!.id, status, task_type: task, error, started_at: finished, finished_at: finished,
+      }).execute();
+    }
+    const standardValues = {
+      name: 'Health', platform: 'test', standard_key: null, canonical_platform: null, canonical_vendor: null,
+      canonical_family: null, canonical_product: null, canonical_tier: null, verification_run_id: null,
+    };
+    const standard = await database.insertInto('standard_products').values({
+      ...standardValues, verification_state: 'verified',
+    }).returning('id').executeTakeFirstOrThrow();
+    const otherStandards = await database.insertInto('standard_products').values([
+      { ...standardValues, name: 'Hidden', verification_state: 'verified', hidden: true },
+      { ...standardValues, name: 'Unverified', verification_state: 'provisional' },
+      { ...standardValues, name: 'Merged', verification_state: 'verified', merged_into_id: standard.id },
+    ]).returning('id').execute();
+    const offers: {
+      shop: number; captured: Date; published?: boolean; stock?: boolean;
+      stale?: boolean; deleted?: boolean; standard?: bigint;
+    }[] = [
+      { shop: 0, captured: old }, { shop: 1, captured: fresh },
+      { shop: 0, captured: old, published: false },
+      { shop: 0, captured: old, stock: false },
+      { shop: 0, captured: old, stale: true },
+      { shop: 0, captured: old, deleted: true },
+      { shop: 3, captured: old }, { shop: 4, captured: old },
+      ...otherStandards.map(item => ({ shop: 0, captured: old, standard: item.id })),
+      { shop: 0, captured: new Date(now - 89 * 60_000) },
+      { shop: 1, captured: new Date(now - 91 * 60_000) },
+    ];
+    for (const [index, item] of offers.entries()) {
+      const product = await database.insertInto('products').values({
+        shop_id: shops[item.shop]!.id, external_id: `health-${index}`, name: `Health ${index}`,
+        normalized_key: `health-${index}`, url: 'https://example.org/item', image_url: null,
+        deleted_at: item.deleted ? fresh : null,
+      }).returning('id').executeTakeFirstOrThrow();
+      await database.insertInto('standard_product_members').values({
+        standard_product_id: item.standard ?? standard.id, product_id: product.id,
+        publication_state: item.published === false ? 'provisional' : 'published',
+      }).execute();
+      await database.insertInto('offers').values({
+        product_id: product.id, idempotency_key: `health-${index}`, price: '10',
+        captured_at: item.captured, stock_available: item.stock !== false, is_stale: item.stale ?? false,
+        settlement_price: '9', settlement_kind: 'verified', settlement_verified_at: fresh,
+        settlement_payment_method: 'Alipay', settlement_quantity: 1, settlement_total_amount: '9',
+      }).execute();
+    }
+    const diagnostics = await new DiagnosticsRepository(database).snapshot();
+    const health = diagnostics.health.find(item => item.host === 'www.16688.store');
+    assert.ok(health);
+    assert.equal(health.activeShops, 3);
+    assert.equal(health.lastSuccessAt, old.toISOString(), 'recent settlement and disabled-shop successes cannot hide a list outage');
+    assert.equal(health.oldestSuccessAt, old.toISOString());
+    assert.equal(health.staleShops, 2);
+    assert.equal(health.neverSucceededShops, 1);
+    assert.equal(health.status, 'no_success');
+    assert.equal(health.listSucceeded, 0);
+    assert.equal(health.listFailed, 5);
+    assert.equal(health.settlementFailed, 1);
+    assert.equal(health.publicOffers, 5, 'membership merged into a visible standard remains public; hidden and unverified offers do not');
+    assert.equal(health.staleOffers, 3, 'captured_at uses two configured 45-minute intervals, regardless of fresh settlement verification');
+    assert.equal(health.topErrors.length, 3);
+    assert.deepEqual(health.topErrors[0], { cause: '缺少店铺编号', list: 2, settlement: 1 });
+    assert.equal(JSON.stringify(health).includes('private'), false);
+    assert.equal(JSON.stringify(health).includes('password'), false);
+    assert.equal(diagnostics.health.some(item => item.host === 'www.16688.com.cn'), false);
   });
 
   test('samples the latest successful run per shop without rescanning history for every shop', async () => {
