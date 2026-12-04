@@ -1734,6 +1734,42 @@ describe('catalog SQL read model', () => {
     assert.deepEqual(other.platformFacets, ['openai', 'other']);
   });
 
+  test('moves Google Ad Grant and YouTube to other without hiding catalog search or details', async () => {
+    await database.updateTable('standard_products').set({
+      platform: 'google', canonical_family: 'google', canonical_product: 'gemini', canonical_tier: 'pro',
+    }).where('id', '=', standardOne).execute();
+    for (const [platform, family, product, tier, name] of [
+      ['google', 'google', 'ad', 'grant', 'Google ad grant'],
+      ['youtube', 'youtube', 'youtube', 'individual', 'YouTube Individual'],
+      ['youtube', 'youtube', 'youtube', 'family', 'YouTube Family'],
+      ['youtube', 'youtube', 'youtube', 'tutorial', 'YouTube Tutorial'],
+      ['google', 'youtube', 'youtube', 'individual', 'YouTube Google platform'],
+    ]) {
+      await database.updateTable('standard_products').set({
+        platform: platform!, canonical_family: family!, canonical_product: product!,
+        canonical_tier: tier!, name: name!,
+      }).where('id', '=', standardTwo).execute();
+      const google = await readPublished({ platform: 'google', tags: [], limit: 20 });
+      assert.deepEqual(google.items.map(item => item.id), [String(standardOne)], name);
+      assert.deepEqual(google.platformFacets, ['google', 'other']);
+      const other = await readPublished({ platform: 'other', tags: [], limit: 20 });
+      assert.deepEqual(other.items.map(item => item.id), [String(standardTwo)], name);
+      assert.equal((await readPublished({ tags: [], limit: 20 })).total, 2);
+      for (const selected of [undefined, 'other']) {
+        const search = await readPublished({ platform: selected, search: name!, tags: [], limit: 20 });
+        assert.deepEqual(search.items.map(item => item.id), [String(standardTwo)], name);
+        const detail = await readPublished({
+          platform: selected, standardProductId: String(standardTwo), detailKind: 'offers', tags: [], limit: 20,
+        });
+        assert.ok(detail.items[0]?.detail?.entries.length, name);
+      }
+      const metadata = await repository.publicProducts();
+      assert.equal(metadata.items.find(item => item.id === String(standardTwo))?.platformGroup, 'other');
+      assert.equal((await database.selectFrom('standard_products').select('hidden')
+        .where('id', '=', standardTwo).executeTakeFirstOrThrow()).hidden, false);
+    }
+  });
+
   test('keeps mailbox products in email while preserving non-email vendor products', async () => {
     await database.updateTable('standard_products').set({ platform: 'google', canonical_product: 'gmail_account' }).where('id', '=', standardOne).execute();
     await database.updateTable('standard_products').set({ platform: 'microsoft', canonical_product: 'office_365' }).where('id', '=', standardTwo).execute();

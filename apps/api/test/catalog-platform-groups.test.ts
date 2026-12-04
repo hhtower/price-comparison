@@ -6,6 +6,12 @@ import type { DatabaseSchema } from '../src/database/types.js';
 import * as platformGroups from '@price-comparison/catalog/platform-groups';
 const { CATALOG_PLATFORMS, groupCatalogPlatforms } = platformGroups;
 
+test('YouTube belongs to other while Gemini and Google retain their navigation group', () => {
+  assert.deepEqual(groupCatalogPlatforms([' YouTube ']), ['other']);
+  assert.deepEqual(groupCatalogPlatforms(['Google', 'Gemini', 'YouTube']), ['google', 'other']);
+  assert.equal(platformGroups.normalizeCatalogPlatform('YouTube'), 'youtube');
+});
+
 test('replaces Microsoft and Apple navigation with IP while preserving email grouping', () => {
   assert.equal(CATALOG_PLATFORMS.find(group => group.id === 'ip')?.label, 'IP');
   assert.deepEqual(groupCatalogPlatforms(['Microsoft', 'Apple', 'Office', 'Bing', '苹果', ' IP ', 'Proxy', '代理 IP', '住宅IP', 'Gmail', 'Outlook']),

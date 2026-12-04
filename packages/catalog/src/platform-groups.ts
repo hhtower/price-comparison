@@ -2,7 +2,7 @@
 export const CATALOG_PLATFORMS = [
   { id: 'openai', label: 'ChatGPT / Codex', aliases: ['openai', 'open ai', 'chatgpt', 'codex'] },
   { id: 'anthropic', label: 'Claude', aliases: ['anthropic', 'claude'] },
-  { id: 'google', label: 'Gemini / Google', aliases: ['google', 'gemini', 'youtube'] },
+  { id: 'google', label: 'Gemini / Google', aliases: ['google', 'gemini'] },
   { id: 'xai', label: 'Grok / X / Cursor', aliases: ['xai', 'x.ai', 'grok', 'supergrok', 'x', 'twitter', 'x.com', 'x/twitter', 'x／twitter', '推特', 'cursor'] },
   { id: 'ip', label: 'IP', aliases: ['ip', 'proxy', '代理ip', '代理 ip', '住宅ip', '住宅 ip'] },
   { id: 'email', label: '邮箱', aliases: ['email', '邮箱', 'mail', 'mailbox', 'gmail', 'outlook', 'hotmail', 'yahoo', 'mail.com'] },

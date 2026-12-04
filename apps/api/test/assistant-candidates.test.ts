@@ -393,7 +393,7 @@ test('standard identity gates AI membership and only offer features establish it
 test('IP, email and non-AI products never get the AI newcomer priority from their platform or marketing', () => {
   for (const [name, platform, platformGroup, kind] of [
     ['住宅 IP', 'network', 'ip', '其他'], ['Google 邮箱', 'google', 'email', '其他'],
-    ['Claude 邮箱', 'anthropic', 'email', '账号与订阅'], ['YouTube Premium', 'youtube', 'google', '账号与订阅'],
+    ['Claude 邮箱', 'anthropic', 'email', '账号与订阅'], ['YouTube Premium', 'youtube', 'other', '账号与订阅'],
     ['X Premium', 'x', 'xai', '账号与订阅'], ['Claude 手机接码', 'anthropic', 'anthropic', '手机接码'],
     ['ChatGPT 教程', 'openai', 'openai', '教程'], ['Cursor 账号管理工具', 'software', 'other', '其他'],
   ]) {
@@ -494,14 +494,15 @@ test('retired filters and preferences are rejected rather than silently returnin
 
 test('platform groups use catalog metadata overrides while exact platform requests stay narrow', () => {
   for (const [platform, displayed, platformGroup, expected] of [
-    ['anthropic', 'Claude', 'anthropic', 1], ['google', 'YouTube', 'google', 1],
+    ['anthropic', 'Claude', 'anthropic', 1], ['google', 'YouTube', 'other', 0],
     ['google', 'Gemini', 'google', 1], ['openai', 'ChatGPT', 'openai', 1], ['xai', 'Cursor', 'xai', 1],
-    ['youtube', 'YouTube', 'google', 1], ['youtube', 'Gemini', 'google', 0],
+    ['youtube', 'YouTube', 'other', 1], ['youtube', 'Gemini', 'google', 0],
     ['claude', 'anthropic', 'anthropic', 0], ['anthropic', 'Google', 'google', 0],
     ['email', 'Google', 'email', 1], ['ip', 'Claude', 'ip', 1],
     ['other', 'Google', 'other', 1], ['google', 'Google', 'email', 0],
     ['google', 'Google', 'other', 0], ['anthropic', 'Claude', undefined, 1],
-    ['google', 'YouTube', undefined, 1], ['youtube', 'YouTube', undefined, 1],
+    ['google', 'YouTube', undefined, 0], ['youtube', 'YouTube', undefined, 1],
+    ['other', 'YouTube', 'other', 1], ['other', 'YouTube', undefined, 1],
     ['other', 'Fictional', undefined, 1], ['anthropic', 'Google', undefined, 0],
   ] as const) {
     const candidate = fixture();
