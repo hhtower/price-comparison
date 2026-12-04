@@ -101,6 +101,7 @@ test('missing exchange rates retain original quotes with null CNY instead of zer
   const result = await service.catalog();
   assert.equal(result.apps[0].plans[0].prices[0].cnyAmount, null);
   assert.equal(result.apps[0].plans[0].prices[0].amount, 20);
+  assert.equal(result.apps[0].plans[0].prices[0].stale, false);
   assert.equal(result.exchangeDate, null);
 });
 
@@ -118,14 +119,30 @@ test('catalog leads with the app and subscriptions, keeps explicit periods disti
   ]);
 });
 
-test('failed refreshes and old price or FX snapshots are marked stale', async () => {
+test('failed price refreshes and old price snapshots are marked stale', async () => {
   for (const [now, error, fxDate] of [[Date.parse(capturedAt), 'upstream unavailable', '2026-09-27'],
-    [Date.parse(capturedAt) + 25 * 3600_000, null, '2026-09-27'],
-    [Date.parse(capturedAt), null, '2026-09-23']] as const) {
+    [Date.parse(capturedAt) + 25 * 3600_000, null, '2026-09-27']] as const) {
     const service = new OfficialReferenceService({ readPublished: async () => [row(snapshot(), undefined, error),
       row({ date: fxDate, cny: { cny: 1, usd: 0.1 } }, 'fx')] }, () => now);
     assert.equal((await service.catalog()).apps[0].plans[0].prices[0].stale, true);
   }
+});
+
+for (const [date, error] of [
+  ['2026-09-23', null],
+  ['2026-09-27', 'upstream unavailable'],
+  ['2026-09-23', 'upstream unavailable'],
+] as const) test(`FX date ${date} and refresh error ${error} do not mark fresh official prices stale`, async () => {
+  const service = new OfficialReferenceService({ readPublished: async () => [
+    row(snapshot()),
+    row({ date, cny: { cny: 1, usd: 0.1 } }, 'fx', error),
+  ] }, () => Date.parse(capturedAt));
+  const result = await service.catalog();
+  const price = result.apps[0].plans[0].prices[0];
+  assert.equal(price.stale, false);
+  assert.equal(price.amount, 20);
+  assert.equal(price.cnyAmount, 200);
+  assert.equal(result.exchangeDate, date);
 });
 
 test('snapshot validation rejects wrong region currency, duplicate SKUs and malformed prices', () => {

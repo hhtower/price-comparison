@@ -18,7 +18,6 @@ export class OfficialReferenceService {
     const fxRow = rows.find(row => row.task_key === 'fx');
     let exchange: ReturnType<typeof parseExchangeRates> | null = null;
     if (fxRow) { try { exchange = parseExchangeRates(fxRow.snapshot); } catch { /* no usable rate */ } }
-    const fxStale = Boolean(fxRow?.last_error) || !exchange || now - Date.parse(exchange.date) > 2 * DAY;
     let newest = 0;
     const apps = REFERENCE_APPS.map(app => {
       const websites = REFERENCE_WEBSITES.filter(source => source.appId === app.id);
@@ -46,7 +45,7 @@ export class OfficialReferenceService {
             amount: offer.amount, formatted: offer.formatted,
             cnyAmount: rate ? Math.round(offer.amount / rate * 100) / 100 : null,
             capturedAt: snapshot.capturedAt, sourceUrl: snapshot.sourceUrl,
-            stale: Boolean(row.last_error) || now - Date.parse(snapshot.capturedAt) > DAY || (snapshot.currency !== 'CNY' && fxStale),
+            stale: Boolean(row.last_error) || now - Date.parse(snapshot.capturedAt) > DAY,
           });
         }
       }
