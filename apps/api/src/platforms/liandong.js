@@ -94,7 +94,7 @@ function toProducts(items) {
     // Current card listings expose inventory under extend, including numeric zero.
     const countedStock = item.extend?.stock_count ?? item.stock_num;
     const rawStock = countedStock ?? item.status;
-    const stock = typeof rawStock === 'number' || typeof rawStock === 'string' ? Number(rawStock) : NaN;
+    const stock = typeof rawStock === 'number' || (typeof rawStock === 'string' && rawStock.trim()) ? Number(rawStock) : NaN;
     const sourceCategory = [item.sourceCategory, item.category?.name]
       .find(value => typeof value === 'string' && value.trim())?.trim();
     return {
@@ -110,7 +110,7 @@ function toProducts(items) {
       price: item.price,
       url: item.link,
       imageUrl: item.image || null,
-      stockQuantity: countedStock != null && item.extend?.show_stock_type !== 1 && Number.isSafeInteger(stock) && stock >= 0 ? stock : null,
+      stockQuantity: countedStock != null && Number.isSafeInteger(stock) && stock >= 0 ? stock : null,
       inStock: Number.isFinite(stock) && (countedStock == null
         ? stock > 0 : stock >= (minimumPurchaseQuantity(item, 'limit_count') ?? 1))
     };

@@ -260,36 +260,38 @@ for (const [label, fields, expected] of [
   });
 }
 
-for (const [label, fields, expected] of [
-  ['nested zero', { extend: { stock_count: 0, show_stock_type: 0 } }, false],
-  ['hidden nested zero', { extend: { stock_count: 0, show_stock_type: 1 } }, false],
-  ['hidden nested quantity', { extend: { stock_count: 4, show_stock_type: 1 } }, true],
-  ['nested string zero', { extend: { stock_count: '0' } }, false],
-  ['nested positive quantity', { extend: { stock_count: 4 } }, true],
-  ['nested string quantity', { extend: { stock_count: '4' } }, true],
-  ['nested quantity takes precedence', { extend: { stock_count: 0 }, stock_num: 5, status: 1 }, false],
-  ['legacy zero', { stock_num: 0 }, false],
-  ['legacy string zero', { stock_num: '0' }, false],
-  ['legacy positive quantity', { stock_num: '4' }, true],
-  ['legacy sold out status', { status: 0 }, false],
-  ['legacy string sold out status', { status: '0' }, false],
-  ['legacy available status', { status: 1 }, true],
-  ['legacy string available status', { status: '1' }, true],
-  ['missing inventory', {}, false],
-  ['null inventory', { extend: { stock_count: null } }, false],
-  ['blank inventory', { extend: { stock_count: ' ' } }, false],
-  ['invalid inventory', { extend: { stock_count: 'unknown' }, status: 1 }, false],
-  ['nonfinite inventory', { extend: { stock_count: 'Infinity' } }, false],
-  ['negative inventory', { extend: { stock_count: -1 } }, false],
-  ['boolean inventory', { extend: { stock_count: true } }, false],
+for (const [label, fields, expected, quantity] of [
+  ['nested zero', { extend: { stock_count: 0, show_stock_type: 0 } }, false, 0],
+  ['numeric display zero', { extend: { stock_count: 0, show_stock_type: 1 } }, false, 0],
+  ['numeric display quantity', { extend: { stock_count: 936, show_stock_type: 1 } }, true, 936],
+  ['qualitative display quantity', { extend: { stock_count: 961, show_stock_type: 0 } }, true, 961],
+  ['string display flag', { extend: { stock_count: '31', show_stock_type: '1' } }, true, 31],
+  ['nested string zero', { extend: { stock_count: '0' } }, false, 0],
+  ['nested positive quantity', { extend: { stock_count: 4 } }, true, 4],
+  ['nested string quantity', { extend: { stock_count: '4' } }, true, 4],
+  ['nested quantity takes precedence', { extend: { stock_count: 0 }, stock_num: 5, status: 1 }, false, 0],
+  ['legacy zero', { stock_num: 0 }, false, 0],
+  ['legacy string zero', { stock_num: '0' }, false, 0],
+  ['legacy positive quantity', { stock_num: '4' }, true, 4],
+  ['legacy sold out status', { status: 0 }, false, null],
+  ['legacy string sold out status', { status: '0' }, false, null],
+  ['legacy available status', { status: 1 }, true, null],
+  ['legacy string available status', { status: '1' }, true, null],
+  ['missing inventory', {}, false, null],
+  ['null inventory', { extend: { stock_count: null } }, false, null],
+  ['empty inventory', { extend: { stock_count: '' } }, false, null],
+  ['blank inventory', { extend: { stock_count: ' ' } }, false, null],
+  ['invalid inventory', { extend: { stock_count: 'unknown' }, status: 1 }, false, null],
+  ['nonfinite inventory', { extend: { stock_count: 'Infinity' } }, false, null],
+  ['negative inventory', { extend: { stock_count: -1 } }, false, null],
+  ['boolean inventory', { extend: { stock_count: true } }, false, null],
 ]) {
-  test(`liandong stock availability handles ${label}`, async () => {
+  test(`liandong stock availability and quantity handle ${label}`, async () => {
     const [product] = await crawlLiandong(null, { url: 'https://wzyp.cn/shop/test' },
       async (_url, options) => apiResponse(JSON.parse(options.body).current === 1
         ? [{ goods_key: 'stock', link: 'https://wzyp.cn/item/stock', name: 'Stock test', price: 10, ...fields }] : []));
     assert.equal(product.inStock, expected);
-    if (label === 'nested positive quantity') assert.equal(product.stockQuantity, 4);
-    if (label === 'hidden nested quantity') assert.equal(product.stockQuantity, null);
+    assert.equal(product.stockQuantity, quantity);
   });
 }
 
