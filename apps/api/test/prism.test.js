@@ -8,7 +8,7 @@ function network({ products = catalog(), rate = fx(), fxCalls = 0 } = {}) {
   const calls = [];
   const fetch = async (url, init) => {
     calls.push({ url: String(url), init });
-    if (String(url).includes('jsdelivr')) {
+    if (String(url).includes('latest.currency-api.pages.dev')) {
       if (!rate) throw new Error('fx down');
       return new Response(rate, { headers: { 'content-type': 'application/json' } });
     }
@@ -28,7 +28,7 @@ test('prism converts micro-USDT to CNY estimates and attaches rate-based settlem
   assert.equal(products[0].settlement.totalAmount, '5.15');
   assert.equal(products[0].settlement.paymentMethod, 'USDT 汇率折算（预估：含6%手续费）');
   assert.equal(products[1].settlement, undefined);
-  assert.ok(net.calls.every(c => c.init.redirect === (c.url.includes('jsdelivr') ? 'error' : undefined)));
+  assert.ok(net.calls.every(c => c.init.redirect === (c.url.includes('latest.currency-api.pages.dev') ? 'error' : undefined)));
   // settlement refresh re-quotes from the stored micro price
   const [fresh] = await settle(shop, [{ externalId: '3', price: '4.85', inStock: true, sourceData: { microPrice: 680000 } }], network().fetch);
   assert.equal(fresh.settlement.totalAmount, '5.15');
@@ -39,7 +39,7 @@ test('prism probe previews raw USDT prices without the cross-origin FX fetch', a
   const net = network();
   const products = await probe(shop, net.fetch);
   assert.deepEqual(products.map(p => p.price), ['0.68', '1.50']);
-  assert.ok(net.calls.every(c => !String(c.url).includes('jsdelivr')));
+  assert.ok(net.calls.every(c => !String(c.url).includes('latest.currency-api.pages.dev')));
 });
 
 test('prism rejects malformed catalogs and exchange rates', async () => {
@@ -59,7 +59,7 @@ test('prism uses the injected official-reference rate without touching the FX fe
   const { crawl } = await import('../src/platforms/prism.js');
   const net = network({ rate: null });
   const products = await crawl(null, shop, async (url, init) => {
-    assert.ok(!String(url).includes('jsdelivr'), 'FX feed must not be requested');
+    assert.ok(!String(url).includes('latest.currency-api.pages.dev'), 'FX feed must not be requested');
     return net.fetch(url, init);
   }, { cnyPerUsd: '0.1400' });
   assert.deepEqual(products.map(p => p.price), ['4.86', '10.71']);

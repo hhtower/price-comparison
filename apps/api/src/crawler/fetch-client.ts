@@ -5,7 +5,7 @@ import { ProxyAuthenticationError, type ProxyLease, type ProxyPool } from './pro
 import { classifyResponse, isChallengeHtml } from './response-guard.js';
 import { boundedResponse } from './response-body.js';
 import { isProxyEndpointFailure, transportDetails, transportError } from '../common/transport-error.js';
-import { createQualityFetch, getQualityRequest, resolvePublicHost, type QualityLookup } from '../quality/quality-network.js';
+import { createQualityFetch, getQualityRequest, resolvePublicAddresses, type QualityLookup } from '../quality/quality-network.js';
 import { createRedirectFetch, type RedirectContext } from './redirect-fetch.js';
 import { canonicalPlatformHost } from '../platforms/platform-host.js';
 
@@ -69,8 +69,10 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal:
       const quality = getQualityRequest(context.sourceInit);
       if (context.redirected && sourceDispatcher && !quality) throw new Error('crawler redirect has no verified connection scope');
       // Resolve before leasing a proxy: an unsafe target must not poison proxy health.
-      const resolved = context.redirected
-        ? await resolvePublicHost(target.hostname, quality?.lookup ?? options.lookup, requestSignal) : undefined;
+      const addresses = context.redirected
+        ? await resolvePublicAddresses(target.hostname, quality?.lookup ?? options.lookup, requestSignal) : quality?.addresses;
+      const firstAddress = context.redirected ? addresses?.[0] : addresses?.find(item => item.address === quality?.address);
+      let retryAddress: string | undefined;
       const send = options.fetchImpl ?? undiciFetch;
       for (let attempt = 0; attempt < 2; attempt += 1) {
         requestSignal.throwIfAborted();
@@ -112,11 +114,12 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal:
           options.metrics?.incrementCrawlerCounter(viaProxy ? 'proxy_request' : 'direct_request');
           let redirectClient: Awaited<ReturnType<typeof createQualityFetch>> | undefined;
           try {
-            if (resolved) {
+            if (context.redirected || retryAddress) {
               redirectClient = await createQualityFetch(quality?.proxy, {
                 serverProxyUrl: quality ? quality.serverProxyUrl : current?.proxyUrl ?? undefined,
-                lookup: async hostname => hostname === target.hostname ? [resolved]
-                  : [await resolvePublicHost(hostname, quality?.lookup ?? options.lookup, networkSignal)],
+                lookup: async hostname => hostname === target.hostname ? addresses!
+                  : resolvePublicAddresses(hostname, quality?.lookup ?? options.lookup, networkSignal),
+                targetAddress: retryAddress,
                 signal: networkSignal, reuseConnections: false, redirect: 'manual',
                 fetchImpl: send as unknown as typeof fetch,
               });
@@ -157,7 +160,14 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal:
               observe?.({ type: 'failure', host, reason: 'connection' });
               options.metrics?.incrementCrawlerCounter(proxyFailure ? 'proxy_connection_failure' : 'target_connection_failure');
               preferredProxy = undefined;
-              if (attempt === 0) continue;
+              if (attempt === 0) {
+                // Keep the validated DNS snapshot; an IPv4 failure must not fall back to IPv6.
+                if (!proxyFailure && details.transportStage === 'connect') {
+                  retryAddress = addresses?.find(item => item.address !== firstAddress?.address && item.family === 4)?.address
+                    ?? (firstAddress?.family === 6 ? addresses?.find(item => item.address !== firstAddress.address)?.address : undefined);
+                }
+                continue;
+              }
               throw transportError('crawler transport connection error', error, 'connect');
             }
             if (error instanceof Error && error.message === '接口响应超过大小限制') throw new Error(error.message);

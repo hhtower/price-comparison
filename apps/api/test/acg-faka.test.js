@@ -159,6 +159,159 @@ test('ACG confirms legacy CNY pages and resolves custom landing pages through th
   assert.equal(converted.settlement.price, '42.40');
 });
 
+test('ACG reads the CSP storefront currency assignment and still converts USD', async () => {
+  for (const [code, expected] of [['CNY', '5.00'], ['USD', '40.00']]) {
+    const html = `<html><script nonce="example">window._data_var=window._data_var||{};window._data_var.LANG="zh-cn";window._data_var.CURRENCY={"code":"${code}","rate":"1","decimals":2};</script></html>`;
+    const [product] = await crawl(null, shop, api({ intercept: url =>
+      ['/', '/item/17'].includes(url.pathname) ? new Response(html) : undefined }), { cnyPerUsd: '0.125' });
+    assert.equal(product.price, expected);
+    assert.equal(product.sourceCurrency, code === 'USD' ? 'USD' : undefined);
+  }
+});
+
+for (const statement of ['window._data_var.CURRENCY={"code":"CNY"};', 'setVar("CURRENCY",{"code":"CNY"});']) {
+  test(`ACG does not read currency from inert JavaScript text: ${statement}`, async () => {
+    for (const code of [
+      `const example='${statement}';`,
+      `// ${statement}`,
+      `/* ${statement} */`,
+      `function unused(){${statement}}`,
+      `if (false) {${statement}}`,
+      `setVar("EXAMPLE",${JSON.stringify(statement)});`,
+    ]) {
+      const html = `<html><script>${code}</script></html>`;
+      await assert.rejects(run(api({ intercept: url =>
+        ['/', '/item/17'].includes(url.pathname) ? new Response(html) : undefined })), /currency/, code);
+    }
+  });
+  test(`ACG ignores non-executable currency scripts: ${statement}`, async () => {
+    for (const attrs of ['type="text/plain"', 'type="application/json"', 'type="module"', 'nomodule',
+      'src="/external.js"', 'src=""', 'language="vbscript"']) {
+      const html = `<html><script ${attrs}>${statement}</script></html>`;
+      await assert.rejects(run(api({ intercept: url =>
+        ['/', '/item/17'].includes(url.pathname) ? new Response(html) : undefined })), /currency/, attrs);
+    }
+  });
+}
+
+test('ACG rejects extra expressions in a top-level currency configuration block', async () => {
+  for (const code of [
+    'window._data_var=window._data_var||{};window._data_var.LANG=("zh-cn", sideEffect());window._data_var.CURRENCY={"code":"CNY"};',
+    'window._data_var.CURRENCY={"code":"CNY"};sideEffect();',
+    'setVar("CURRENCY",{"code":"CNY"});sideEffect();',
+    'setVar("EXAMPLE", sideEffect());setVar("CURRENCY",{"code":"CNY"});',
+  ]) {
+    const html = `<html><script>${code}</script></html>`;
+    await assert.rejects(run(api({ intercept: url =>
+      ['/', '/item/17'].includes(url.pathname) ? new Response(html) : undefined })), /currency/, code);
+  }
+});
+
+test('ACG accepts complete configuration blocks with quoted punctuation as data', async () => {
+  const example = 'window._data_var.CURRENCY={"code":"USD"}; setVar("CURRENCY",{"code":"USD"});';
+  for (const attrs of ['', 'type=""', 'type="text/javascript"', 'type="application/javascript"', 'language="javascript"']) {
+    for (const code of [
+      `window._data_var=window._data_var||{};window._data_var.LANG=${JSON.stringify(example)};window._data_var.CURRENCY={"code":"CNY"};`,
+      `setVar("EXAMPLE",${JSON.stringify(example)});setVar("CURRENCY",{"code":"CNY"});`,
+    ]) {
+      const html = `<html><script ${attrs}>${code}</script></html>`;
+      const [product] = await run(api({ intercept: url =>
+        ['/', '/item/17'].includes(url.pathname) ? new Response(html) : undefined }));
+      assert.equal(product.price, '5.00');
+      assert.equal(product.sourceCurrency, undefined);
+    }
+  }
+});
+
+test('ACG ignores unrelated non-JSON configuration blocks beside valid currency evidence', async () => {
+  for (const [evidence, expected] of [
+    ['<script>setVar("CURRENCY",{"code":"USD"});</script>', '40.00'],
+    ['<script>window._data_var=window._data_var||{};window._data_var.CURRENCY={"code":"CNY"};</script>', '5.00'],
+    ['<script src="/assets/common/js/ready.js?v=3.6.0"></script><script>setVar("CAT_ID",0);</script>', '5.00'],
+  ]) {
+    const html = `<html><script>setVar("USER",window.user);</script>${evidence}<script>window._data_var.USER=window.user;</script></html>`;
+    const [product] = await crawl(null, shop, api({ intercept: url =>
+      ['/', '/item/17'].includes(url.pathname) ? new Response(html) : undefined }), { cnyPerUsd: '0.125' });
+    assert.equal(product.price, expected);
+  }
+});
+
+const legacyOrigins = ['', 'https://yiciyuan.hk.static.haocunai.cn'];
+
+for (const origin of legacyOrigins) test(`ACG legacy currency requires executable ready and a real top-level CAT_ID: ${origin || 'relative'}`, async () => {
+  const ready = `<script src="${origin}/assets/common/js/ready.js?v=3.6.0"></script>`;
+  const cat = '<script>setVar("CAT_ID",0);</script>';
+  for (const html of [
+    `<html>${ready}<script>const example='setVar("CAT_ID",0);';</script></html>`,
+    `<html>${ready}<script>function unused(){setVar("CAT_ID",0);}</script></html>`,
+    `<html>${ready}<script type="application/json">setVar("CAT_ID",0);</script></html>`,
+    `<html>${ready}<script src="/external.js">setVar("CAT_ID",0);</script></html>`,
+    `<html>${ready.replace('<script ', '<script type="text/plain" ')}${cat}</html>`,
+    `<html>${ready.replace('<script ', '<script nomodule ')}${cat}</html>`,
+  ]) {
+    await assert.rejects(run(api({ intercept: url =>
+      ['/', '/item/17'].includes(url.pathname) ? new Response(html) : undefined })), /currency/);
+  }
+});
+
+for (const origin of legacyOrigins) test(`ACG rejects invalid or conflicting CSP currency before any legacy fallback: ${origin || 'relative'}`, async () => {
+  for (const declaration of [
+    'window._data_var.CURRENCY=;',
+    'window._data_var.CURRENCY=broken;',
+    'window._data_var.CURRENCY={"code":"EUR"};',
+    'window._data_var.CURRENCY={"code":"USD"};setVar("CURRENCY",{"code":"CNY"});',
+    'window._data_var.CURRENCY={"code":"CNY"};window._data_var.CURRENCY={"code":"USD"};',
+  ]) {
+    const html = `<html><script src="${origin}/assets/common/js/ready.js?v=3.6.0"></script><script>setVar("CAT_ID",0);${declaration}</script></html>`;
+    await assert.rejects(run(api({ intercept: url => url.pathname === '/' ? new Response(html) : undefined })), /currency/);
+  }
+});
+
+for (const origin of legacyOrigins) test(`ACG recognizes the observed pre-multicurrency ready scripts with cache parameters: ${origin || 'relative'}`, async () => {
+  for (const path of [
+    '/assets/common/js/ready.language-layout-20261103-v2.js?t=site_realtime_themes20261129_2&v=3.6.0.1.0.31.1795951350',
+    '/assets/common/js/ready.js?t=site_realtime_themes20261129_2&v=3.6.0.1.0.31.1795951350',
+    '/assets/common/js/ready.js?v=3.6.0.1.0.31.1795951350&t=cache',
+  ]) {
+    const html = `<html><script src="${origin}${path}"></script><script>setVar("CAT_ID",0);</script></html>`;
+    const [product] = await run(api({ intercept: url =>
+      ['/', '/item/17'].includes(url.pathname) ? new Response(html) : undefined }));
+    assert.equal(product.price, '5.00');
+    assert.equal(product.sourceCurrency, undefined);
+    const [usd] = await crawl(null, shop, api({ intercept: url =>
+      url.pathname === '/' ? new Response(html.replace('</html>', '<script>setVar("CURRENCY",{"code":"USD"});</script></html>')) : undefined }),
+    { cnyPerUsd: '0.125' });
+    assert.equal(usd.price, '40.00');
+  }
+});
+
+for (const origin of legacyOrigins) test(`ACG rejects ambiguous or unrecognized legacy script versions and missing CAT_ID: ${origin || 'relative'}`, async () => {
+  for (const [path, cat] of [
+    ['/assets/common/js/ready.js?t=cache&v=3.7.0.123', true],
+    ['/assets/common/js/ready.language-layout-20261103-v2.js?v=3.8.6', true],
+    ['/assets/common/js/ready.unknown.js?v=3.6.0', true],
+    ['/assets/common/js/ready.js?v=3.6.0&v=3.8.6', true],
+    ['/assets/common/js/ready.js?v=3.6.0-USD', true],
+    ['/assets/common/js/ready.js?t=3.6.0', true],
+    ['/other/assets/common/js/ready.js?v=3.6.0', true],
+    ['/assets/common/js/ready.js/extra?v=3.6.0', true],
+    ['https://example.com/assets/common/js/ready.js?v=3.6.0', true],
+    ['https://yiciyuan.hk.static.haocunai.cn.evil.test/assets/common/js/ready.js?v=3.6.0', true],
+    ['https://yiciyuan.hk.static.haocunai.cn@evil.test/assets/common/js/ready.js?v=3.6.0', true],
+    ['https://user:pass@yiciyuan.hk.static.haocunai.cn/assets/common/js/ready.js?v=3.6.0', true],
+    ['https://yiciyuan.hk.static.haocunai.cn:443/assets/common/js/ready.js?v=3.6.0', true],
+    ['https://yiciyuan.hk.static.haocunai.cn:8443/assets/common/js/ready.js?v=3.6.0', true],
+    ['http://yiciyuan.hk.static.haocunai.cn/assets/common/js/ready.js?v=3.6.0', true],
+    ['//yiciyuan.hk.static.haocunai.cn/assets/common/js/ready.js?v=3.6.0', true],
+    ['/assets/common/js/ready.js?t=cache&v=3.6.0.123', false],
+  ]) {
+    const src = path.startsWith('/') && !path.startsWith('//') ? `${origin}${path}` : path;
+    const html = `<html><script src="${src}"></script>${cat ? '<script>setVar("CAT_ID",0);</script>' : ''}</html>`;
+    await assert.rejects(run(api({ intercept: url =>
+      ['/', '/item/17'].includes(url.pathname) ? new Response(html) : undefined })), /missing currency/);
+  }
+});
+
 test('ACG completes empty or fully delisted snapshots without guessing a currency', async () => {
   for (const rows of [[], [{ ...listing(), status: 0 }]]) {
     let completed = 0;

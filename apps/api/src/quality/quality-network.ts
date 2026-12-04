@@ -13,6 +13,8 @@ interface QualityRequest {
   readonly serverProxyUrl?: string;
   readonly lookup: QualityLookup;
   readonly redirect?: RequestRedirect;
+  readonly addresses?: Awaited<ReturnType<QualityLookup>>;
+  readonly address?: string;
 }
 export function getQualityRequest(init: RequestInit): QualityRequest | undefined {
   return (init as RequestInit & { [QUALITY_REQUEST]?: QualityRequest })[QUALITY_REQUEST];
@@ -27,6 +29,10 @@ export function isPublicAddress(address: string): boolean {
 }
 const lookup: QualityLookup = host => dnsLookup(host, { all: true, verbatim: true });
 export async function resolvePublicHost(hostname: string, resolve: QualityLookup = lookup, signal?: AbortSignal): Promise<{ address: string; family: number }> {
+  return (await resolvePublicAddresses(hostname, resolve, signal))[0]!;
+}
+
+export async function resolvePublicAddresses(hostname: string, resolve: QualityLookup = lookup, signal?: AbortSignal): ReturnType<QualityLookup> {
   const host = hostname.replace(/^\[|\]$/g, '');
   let addresses: Array<{ address: string; family: number }>;
   const deadline = new AbortController();
@@ -41,7 +47,7 @@ export async function resolvePublicHost(hostname: string, resolve: QualityLookup
   } catch (error) { if (combined.aborted) throw combined.reason; throw transportError('无法解析检测地址', error, 'dns'); }
   finally { clearTimeout(timeout); combined.removeEventListener('abort', onAbort); }
   if (!addresses.length || addresses.some(item => !isPublicAddress(item.address) || isIP(item.address) !== item.family)) throw new Error('检测地址必须指向公网');
-  return addresses[0];
+  return addresses;
 }
 
 function createPinnedProxyAgent(proxyUrl: string, url: URL, address: string, reuseConnections: boolean): ProxyAgent {
@@ -66,7 +72,7 @@ function createPinnedProxyAgent(proxyUrl: string, url: URL, address: string, reu
 }
 
 /** Every target is pinned to validated public addresses; never follows redirects. */
-export async function createQualityFetch(proxy?: ParsedIpTarget, options: { lookup?: QualityLookup; fetchImpl?: typeof fetch; signal?: AbortSignal; serverProxyUrl?: string; reuseConnections?: boolean; proxyDns?: boolean; redirect?: 'error' | 'manual' } = {}): Promise<{ fetch: typeof fetch; dial: (host: string, port: number, signal?: AbortSignal) => Promise<{ ok: boolean; ms: number }>; close(): Promise<void> }> {
+export async function createQualityFetch(proxy?: ParsedIpTarget, options: { lookup?: QualityLookup; fetchImpl?: typeof fetch; signal?: AbortSignal; serverProxyUrl?: string; reuseConnections?: boolean; proxyDns?: boolean; redirect?: 'error' | 'manual'; targetAddress?: string } = {}): Promise<{ fetch: typeof fetch; dial: (host: string, port: number, signal?: AbortSignal) => Promise<{ ok: boolean; ms: number }>; close(): Promise<void> }> {
   // Only deployment-owned configuration may use a local/private proxy. User SOCKS targets stay public-only.
   const serverProxyUrl = options.serverProxyUrl?.trim();
   if (serverProxyUrl) {
@@ -92,7 +98,9 @@ export async function createQualityFetch(proxy?: ParsedIpTarget, options: { look
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.hash) throw new Error('检测地址无效');
     init?.signal?.throwIfAborted();
     // proxyDns：出口侧 DNS 与本地不一致（如国内解析被污染）时，跳过本地解析，CONNECT 用域名由部署侧代理解析。
-    const resolved = options.proxyDns && serverProxyUrl && !proxy ? undefined : await resolvePublicHost(url.hostname, resolve, init?.signal ?? undefined);
+    const addresses = options.proxyDns && serverProxyUrl && !proxy ? undefined : await resolvePublicAddresses(url.hostname, resolve, init?.signal ?? undefined);
+    const resolved = options.targetAddress ? addresses?.find(item => item.address === options.targetAddress) : addresses?.[0];
+    if (options.targetAddress && !resolved) throw new Error('检测地址必须指向已验证公网地址');
     init?.signal?.throwIfAborted();
     if (closed) throw new Error('检测连接已关闭');
     const key = url.origin + '/' + (resolved?.address ?? 'proxy-dns');
@@ -185,7 +193,7 @@ export async function createQualityFetch(proxy?: ParsedIpTarget, options: { look
     }
     try {
       const response = await send(input, { ...init, redirect: 'manual', dispatcher,
-        [QUALITY_REQUEST]: { proxy, serverProxyUrl, lookup: resolve, redirect: init?.redirect },
+        [QUALITY_REQUEST]: { proxy, serverProxyUrl, lookup: resolve, redirect: init?.redirect, addresses, address: resolved?.address },
       } as RequestInit);
       if (response.status >= 300 && response.status < 400 && options.redirect !== 'manual') { await response.body?.cancel(); throw new Error('检测请求不允许重定向'); }
       return response;

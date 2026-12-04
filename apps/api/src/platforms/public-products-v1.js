@@ -178,9 +178,17 @@ export const purchaseQuantity = product => {
 export const paymentChannelIds = product => (productRules.get(product) ?? product.sourceData)?.payment_channel_ids;
 const LEGACY_VERSIONS = new Set(['v1.0.0', 'v1.0.5', 'v1.2.2', 'v1.3.1']);
 const SUPPORTED_VERSIONS = new Set([...LEGACY_VERSIONS, 'v1.4.6', 'v1.4.7', 'v1.4.8', 'v1.4.9', 'v1.5.0']);
+// Audited public fee policies do not prove final payment amounts: these gateways can apply private FX.
+const AUDITED_FEE_VERSIONS = new Set(['v1.5.1', 'v1.5.2', 'v1.5.3', 'v1.5.4', 'v1.6.1']);
 // shortcut: Exact configurations calibrated by unpaid checkouts; recheck if private conversion changes.
-const VERIFIED_EPAY_CHECKOUTS = {
-  'https://kkfaka.xyz': { version: 'v1.5.0', id: 4, policy: 'customer_surcharge', rate: '5.00', fixed: '0.00' },
+const VERIFIED_CHECKOUTS = {
+  'https://kkfaka.xyz': { version: 'v1.5.0', id: 4, provider: 'epay', type: 'alipay', policy: 'customer_surcharge', rate: '5.00', fixed: '0.00' },
+  'https://youneed.fun': { version: 'v1.5.4', id: 6, provider: 'epay', type: 'alipay', policy: 'customer_surcharge', rate: '5.00', fixed: '0.00' },
+  'https://cccrad.uk': { version: 'v1.5.1-custom', id: 3, provider: 'epay', type: 'alipay', policy: 'customer_surcharge', rate: '2.00', fixed: '0.00' },
+  'https://sim.pst1.top': { version: 'v1.6.1', id: 10, provider: 'epay', type: 'alipay', policy: 'customer_surcharge', rate: '1.50', fixed: '0.00' },
+  'https://mikushop.party': { version: 'v1.4.9', id: 2, provider: 'epay', type: 'alipay', policy: 'customer_surcharge', rate: '0.05', fixed: '0.00' },
+  // Retain the native CNY 2.50 unpaid checkout from 2026-10-17.
+  'https://pay.gogo77.top': { version: 'v1.4.8-open-alipay-1', id: 2, provider: 'official', type: 'alipay' },
 };
 const ESTIMATE_ENABLED_SHOPS = new Set([
   'https://morimm.com', 'https://blog.esfine.chat', 'https://tghaopifa.cc',
@@ -212,21 +220,19 @@ function paymentTotal(base, channel, version) {
 
 export async function settle(shop, products, fetchImpl = globalThis.fetch, options = {}, detailsAreFresh = false) {
   options.signal?.throwIfAborted();
-  const origin = new URL(shop.url).origin, confirmedCC = origin === 'https://cccrad.uk';
-  const verifiedCheckout = VERIFIED_EPAY_CHECKOUTS[origin];
+  const origin = new URL(shop.url).origin;
+  const verifiedCheckout = VERIFIED_CHECKOUTS[origin];
   const estimateEnabled = ESTIMATE_ENABLED_SHOPS.has(origin);
   const matchesCheckout = channel => verifiedCheckout && config?.app_version === verifiedCheckout.version
-    && channel.id === verifiedCheckout.id && channel.provider_type === 'epay' && channel.channel_type === 'alipay'
+    && channel?.id === verifiedCheckout.id && channel.provider_type === verifiedCheckout.provider && channel.channel_type === verifiedCheckout.type
+    && channel.currency === undefined
     && channel.fee_policy === verifiedCheckout.policy && channel.fee_rate === verifiedCheckout.rate && channel.fixed_fee === verifiedCheckout.fixed;
-  let confirmedGogo = false;
   const freshProducts = new Map(detailsAreFresh ? products.map(product => [product, product]) : []);
   let config;
   return collectSettlements(products, {
     quantity: purchaseQuantity,
     channel: async () => {
       ({ data: config } = await readJson(new URL('/api/v1/public/config', shop.url).href, fetchImpl, options.signal));
-      // This exact native Alipay build returned CNY payable=2.50, fee=0.00 in one unpaid checkout on 2026-10-17.
-      confirmedGogo = new URL(shop.url).origin === 'https://pay.gogo77.top' && config?.app_version === 'v1.4.8-open-alipay-1';
       if (!config || !Array.isArray(config.payment_channels)) throw new SettlementUnavailableError('invalid_payment_config');
       if (config.currency !== 'CNY') throw new SettlementUnavailableError('unsupported_currency');
       if (config.wallet_only_payment) throw new SettlementUnavailableError('login_required');
@@ -251,7 +257,7 @@ export async function settle(shop, products, fetchImpl = globalThis.fetch, optio
       }
       const source = productRules.get(freshProducts.get(product)), ids = String(product.externalId).split(':').map(Number);
       if (source?.purchase_type === 'member' && !estimateEnabled) throw new SettlementUnavailableError('login_required');
-      if (!SUPPORTED_VERSIONS.has(config.app_version) && !confirmedGogo && !estimateEnabled) {
+      if (!SUPPORTED_VERSIONS.has(config.app_version) && !config.payment_channels.some(matchesCheckout) && !estimateEnabled) {
         throw new SettlementUnavailableError('unsupported_version');
       }
       if (!(source?.purchase_type === 'guest' || estimateEnabled && source?.purchase_type === 'member')
@@ -271,13 +277,9 @@ export async function settle(shop, products, fetchImpl = globalThis.fetch, optio
       if (allowed !== undefined && (!Array.isArray(allowed) || allowed.some(value => !Number.isSafeInteger(value) || value < 1))) return undefined;
       const supportedChannels = config.payment_channels.filter(channel => cnyChannel(channel)
         && Number.isSafeInteger(channel.id) && channel.id > 0
-        && (!confirmedGogo || channel.id === 2 && channel.provider_type === 'official' && channel.channel_type === 'alipay'
-          && ['fee_policy', 'fee_rate', 'fixed_fee'].every(field => channel[field] === undefined))
-        // Only confirmed Epay configurations can supplement the native CNY channels.
-        && (channel.provider_type === 'official' && ['alipay', 'wechat'].includes(channel.channel_type)
-          || confirmedCC && channel.provider_type === 'epay' && channel.channel_type === 'alipay'
-            && channel.fee_policy === 'customer_surcharge' && cents(channel.fee_rate) === 295n && cents(channel.fixed_fee) === 0n
-          || matchesCheckout(channel)));
+        // Only the calibrated channel ID is excluded from the existing native fallback.
+        && (matchesCheckout(channel) || channel.id !== verifiedCheckout?.id
+          && SUPPORTED_VERSIONS.has(config.app_version) && channel.provider_type === 'official'));
       if (!supportedChannels.length) throw new SettlementUnavailableError('payment_channel_unsupported');
       const channels = supportedChannels.filter(channel => !allowed?.length || allowed.includes(channel.id));
       if (!channels.length) throw new SettlementUnavailableError('payment_channel_restricted');
@@ -301,16 +303,22 @@ export async function settle(shop, products, fetchImpl = globalThis.fetch, optio
   }, options);
 }
 
-export function readSettlementFees(payload) {
+export function readSettlementFees(payload, endpoint) {
   const config = payload?.status_code === 0 ? payload.data : undefined;
   if (config?.currency !== 'CNY' || !Array.isArray(config.payment_channels)) return { key: '', fees: [] };
+  const audited = AUDITED_FEE_VERSIONS.has(config.app_version);
+  const calibrated = config.app_version !== undefined && VERIFIED_CHECKOUTS[endpoint?.origin]?.version === config.app_version;
   const fees = config.payment_channels.flatMap(channel => {
     if (!cnyChannel(channel)
       || ['status', 'custom_status'].some(field => channel[field] !== undefined && ![1, '1', true].includes(channel[field]))
       || channel.fee_policy !== undefined && !['customer_surcharge', 'none'].includes(channel.fee_policy)) return [];
-    const rate = channel.fee_policy === 'none' ? 0n : settlementCents(channel.fee_rate);
-    const fixed = channel.fee_policy === 'none' ? 0n : settlementCents(channel.fixed_fee ?? '0');
-    const min = settlementCents(channel.min_amount ?? '0'), max = settlementCents(channel.max_amount ?? '0');
+    if ((audited || calibrated) && paymentTotal(0n, channel, config.app_version) === undefined) return [];
+    // GetAvailableChannels omits all three fee fields only when the merchant absorbs them.
+    const absorbed = audited && channel.fee_policy === undefined;
+    const rate = absorbed || channel.fee_policy === 'none' ? 0n : settlementCents(channel.fee_rate);
+    const fixed = absorbed || channel.fee_policy === 'none' ? 0n : settlementCents(channel.fixed_fee ?? '0');
+    const min = settlementCents(channel.min_amount ?? (audited || calibrated ? undefined : '0'));
+    const max = settlementCents(channel.max_amount ?? (audited || calibrated ? undefined : '0'));
     return rate !== undefined && rate <= 10000n && fixed !== undefined && fixed < 1000000n && min !== undefined && max !== undefined
       ? [{ channelId: channel.id, min, max, cost: base => fixed + (base * rate + 5000n) / 10000n,
         label: `网页渠道 ${channel.name} ${Number(rate) / 100}%${fixed ? ` + ${amount(fixed)}元` : ''}` }] : [];

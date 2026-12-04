@@ -85,6 +85,27 @@ test('blocks private loopback reserved multicast and mapped addresses before any
   await assert.rejects(resolvePublicHost('mixed.test', async () => [{ address: '8.8.8.8', family: 4 }, { address: '::1', family: 6 }]), /公网/);
 });
 
+test('selecting a recovery address still checks every DNS answer and membership', async t => {
+  for (const addresses of [
+    [{ address: '172.67.195.96', family: 4 }, { address: '104.21.52.46', family: 4 }, { address: '10.0.0.1', family: 4 }],
+    [{ address: '104.21.52.46', family: 6 }],
+    [{ address: '172.67.195.96', family: 4 }],
+    [],
+  ]) {
+    let sent = 0;
+    const client = await createQualityFetch(undefined, {
+      targetAddress: '104.21.52.46', lookup: async () => addresses,
+      fetchImpl: async () => { sent++; return new Response(); },
+    });
+    t.after(() => client.close());
+    await assert.rejects(client.fetch('https://shop.example/'), /公网/);
+    assert.equal(sent, 0);
+  }
+  assert.deepEqual(await resolvePublicHost('shop.example', async () => [
+    { address: '2606:4700:4700::1111', family: 6 }, { address: '104.21.52.46', family: 4 },
+  ]), { address: '2606:4700:4700::1111', family: 6 });
+});
+
 test('rejects unsafe URLs and redirects, fixes connection addresses, and destroys its dispatchers', async () => {
   let calls = 0; let redirect: unknown;
   const client = await createQualityFetch(undefined, {

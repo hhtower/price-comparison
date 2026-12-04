@@ -202,6 +202,133 @@ test('Next accepts only exact Epay configurations whose unpaid checkouts confirm
   }
 });
 
+const calibratedCheckouts = [
+  ['https://youneed.fun', 'v1.5.4', 6, '5.00', '1.00', '1.05'],
+  ['https://cccrad.uk', 'v1.5.1-custom', 3, '2.00', '29.99', '30.59'],
+  ['https://sim.pst1.top', 'v1.6.1', 10, '1.50', '126.80', '128.70'],
+  ['https://mikushop.party', 'v1.4.9', 2, '0.05', '9.90', '9.90'],
+];
+
+test('Next preserves independent native channels on supported versions at calibrated shops', async () => {
+  for (const [url, version, calibratedId] of [
+    ['https://kkfaka.xyz', 'v1.5.0', 4], ['https://mikushop.party', 'v1.4.9', 2],
+  ]) {
+    const native = { id: 99, name: 'Native Alipay', provider_type: 'official', channel_type: 'alipay',
+      fee_policy: 'customer_surcharge', fee_rate: '1.00', fixed_fee: '0.00', min_amount: '0.00', max_amount: '0.00' };
+    const f = fixture({ url, version, total: '10.00', channels: [native], detail: { payment_channel_ids: [99] } });
+    assert.equal((await f.run())[0].settlement?.totalAmount, '10.10', url);
+    assert.equal(f.reports[0].status, 'verified');
+    for (const changedVersion of [version, 'v1.4.8']) {
+      const changed = fixture({ url, version: changedVersion, channels: [{ ...native, id: calibratedId }],
+        detail: { payment_channel_ids: [calibratedId] } });
+      assert.equal((await changed.run())[0].settlement, undefined);
+    }
+  }
+});
+
+for (const [url, version, id, rate, total, expected] of calibratedCheckouts) {
+  const channel = { id, name: 'Alipay', provider_type: 'epay', channel_type: 'alipay',
+    fee_policy: 'customer_surcharge', fee_rate: rate, fixed_fee: '0.00', min_amount: '0.00', max_amount: '0.00' };
+  const options = { url, version, total, channels: [channel], detail: { payment_channel_ids: [id] } };
+  test(`Next calibrated checkout ${url} uses published fees and only a pure preview`, async () => {
+    const f = fixture(options);
+    assert.equal((await f.run())[0].settlement?.totalAmount, expected);
+    assert.equal(f.reports[0].status, 'verified');
+    const posts = f.calls.filter(call => call.init.method === 'POST');
+    assert.equal(posts.length, 1);
+    assert.equal(new URL(posts[0].url).pathname, '/api/v1/guest/orders/preview');
+    const { fees } = platform.readSettlementFees({ status_code: 0, data: {
+      app_version: version, currency: 'CNY', payment_channels: [channel],
+    } }, new URL('/api/v1/public/config', url));
+    const base = BigInt(total.replace('.', ''));
+    assert.equal(base + fees[0].cost(base), BigInt(expected.replace('.', '')));
+  });
+
+  test(`Next calibrated checkout ${url} rejects tuple, currency and crypto drift`, async () => {
+    for (const changes of [
+      { id: id + 100 }, { provider_type: 'official' }, { provider_type: 'huifu' }, { channel_type: 'wechat' },
+      { fee_policy: undefined }, { fee_rate: undefined }, { fixed_fee: undefined },
+      { fee_policy: 'none' }, { fee_rate: '6.00' }, { fee_rate: Number(rate) }, { fixed_fee: '0.01' },
+      { currency: 'USD' }, { currency: 'CNY' }, { name: 'USDT-TRC20' }, { name: 'USDC_BEP20' },
+    ]) {
+      const changed = { ...channel, ...changes };
+      const f = fixture({ ...options, channels: [changed], detail: { payment_channel_ids: [changed.id] } });
+      assert.equal((await f.run())[0].settlement, undefined, JSON.stringify(changes));
+      assert.equal(f.calls.some(call => call.init.method === 'POST'), false);
+    }
+    for (const changes of [
+      { version: 'v1.5.0' }, { version: `${version}-changed` },
+      { url: url.replace('https://', 'http://') }, { url: `${url}.example` }, { url: `${url}:8443` },
+      { currency: 'USD' }, { preview: { currency: 'USD' } },
+    ]) assert.equal((await fixture({ ...options, ...changes }).run())[0].settlement, undefined, JSON.stringify(changes));
+  });
+
+  test(`Next calibrated checkout ${url} retains product and preview fences`, async () => {
+    for (const changes of [
+      { detail: { purchase_type: 'member', payment_channel_ids: [id] } },
+      { detail: { payment_channel_ids: [99] } },
+      { detail: { payment_channel_ids: ['3'] } },
+      { detail: { payment_channel_ids: [id], max_purchase_quantity: -1 } },
+      { preview: { items: [{ product_id: 2, sku_id: 2, quantity: 1 }] } },
+      { preview: { items: [{ product_id: 1, sku_id: 3, quantity: 1 }] } },
+      { preview: { items: [{ product_id: 1, sku_id: 2, quantity: 2 }] } },
+      { channels: [{ ...channel, min_amount: '200.00' }] },
+      { channels: [{ ...channel, max_amount: '0.01' }] },
+    ]) assert.equal((await fixture({ ...options, ...changes }).run())[0].settlement, undefined, JSON.stringify(changes));
+    const stale = fixture(options);
+    stale.products[0].sourceData.content = 'Changed terms';
+    assert.equal((await stale.run())[0].settlement, undefined);
+  });
+
+  if (version !== 'v1.4.9') test(`Next calibrated checkout ${url} does not authorize sibling official channels`, async () => {
+    const official = { ...channel, id: 99, provider_type: 'official', fee_rate: '0.00' };
+    const f = fixture({ ...options, channels: [official, channel], detail: { payment_channel_ids: [] } });
+    assert.equal((await f.run())[0].settlement?.totalAmount, expected);
+    assert.equal((await fixture({ ...options, channels: [official, channel],
+      detail: { payment_channel_ids: [99] } }).run())[0].settlement, undefined);
+  });
+}
+
+test('Next retains the nonzero public rate when a small calibrated fee rounds to zero', async () => {
+  const channel = { id: 2, name: 'Alipay', provider_type: 'epay', channel_type: 'alipay',
+    fee_policy: 'customer_surcharge', fee_rate: '0.05', fixed_fee: '0.00', min_amount: '0.00', max_amount: '0.00' };
+  for (const [total, expected] of [['9.99', '9.99'], ['10.00', '10.01'], ['100.00', '100.05']]) {
+    const f = fixture({ url: 'https://mikushop.party', version: 'v1.4.9', total, channels: [channel],
+      detail: { payment_channel_ids: [2] } });
+    assert.equal((await f.run())[0].settlement?.totalAmount, expected);
+  }
+});
+
+test('Next calibrated custom fee estimates reject incomplete published surcharges', () => {
+  for (const missing of [['fee_policy'], ['fee_rate'], ['fixed_fee'], ['fee_policy', 'fee_rate', 'fixed_fee']]) {
+    const channel = { id: 3, name: 'Alipay', provider_type: 'epay', channel_type: 'alipay',
+      fee_policy: 'customer_surcharge', fee_rate: '2.00', fixed_fee: '0.00', min_amount: '0.00', max_amount: '0.00' };
+    for (const field of missing) delete channel[field];
+    const { fees } = platform.readSettlementFees({ status_code: 0, data: {
+      app_version: 'v1.5.1-custom', currency: 'CNY', payment_channels: [channel],
+    } }, new URL('https://cccrad.uk/api/v1/public/config'));
+    assert.deepEqual(fees, [], missing.join(','));
+  }
+});
+
+test('Next omitted fees on unaudited custom and legacy builds never establish all-price zero fees', async () => {
+  for (const [url, version, provider, measured] of [
+    ['https://xxxyan.cc', 'v1.5.4-custom-20261121', 'official', '6.00'],
+    ['https://shop.huashengg.com', 'v1.0.0', 'epay', '0.08'],
+  ]) {
+    for (const total of [measured, '100.00']) {
+      const channel = { id: 1, name: 'Alipay', provider_type: provider, channel_type: 'alipay',
+        min_amount: '0.00', max_amount: '0.00' };
+      const f = fixture({ url, version, total, channels: [channel], detail: { payment_channel_ids: [1] } });
+      assert.equal((await f.run())[0].settlement, undefined);
+      assert.equal(f.calls.some(call => call.init.method === 'POST'), false);
+      assert.deepEqual(platform.readSettlementFees({ status_code: 0, data: {
+        app_version: version, currency: 'CNY', payment_channels: [channel],
+      } }, new URL('/api/v1/public/config', url)).fees, []);
+    }
+  }
+});
+
 test('Next estimates eligible shops at the shared default without historical rates or large-order waivers', async () => {
   for (const [host, listed, quantity, expected] of [
     ['morimm.com', '1.00', 1, '1.06'], ['morimm.com', '499.99', 1, '529.99'],
@@ -272,6 +399,30 @@ test('registered Next estimates filter live product channel restrictions before 
   assert.match(product.settlement.paymentMethod, /商品可用渠道 6%/);
 });
 
+test('readable Next listings retain estimates when checkout requires login, captcha or fails', async () => {
+  for (const failure of ['login', 'captcha', 'request']) {
+    for (const [rate, expected] of [[null, '117.66'], ['0', '111.00'], ['6', '117.66']]) {
+      const f = fixture({ rate, detail: failure === 'login' ? { purchase_type: 'member' } : {} });
+      const [product] = await withSettlementEstimates(platform).crawl(null, shop, async (url, init) => {
+        if (new URL(url).pathname === '/api/v1/guest/orders/preview') {
+          if (failure === 'captcha') return new Response('Please complete CAPTCHA', { status: 403 });
+          throw new Error('payment preview unavailable');
+        }
+        return f.fetchImpl(url, init);
+      }, { onSettlementResult: row => f.reports.push(row) });
+      assert.equal(product.inStock, true);
+      assert.equal(product.price, '111.00');
+      assert.equal(product.settlement.totalAmount, expected, `${failure}: ${rate}`);
+      assert.equal(product.settlement.kind, 'estimated');
+      assert.match(product.settlement.paymentMethod, /预估/);
+      assert.equal(f.reports[0].status, 'failed');
+      assert.equal(f.reports[0].reason, failure === 'login' ? 'login_required'
+        : failure === 'captcha' ? 'blocked' : 'request_failed');
+      assert.equal(f.reports[0].estimated, true);
+    }
+  }
+});
+
 test('registered Next estimates prefer public fees including explicit zero over the shared default', async () => {
   for (const [rate, expected] of [['0', '111.00'], ['2', '113.22']]) {
     const f = fixture({ url: 'https://kapay.shop', detail: { purchase_type: 'member' }, rate });
@@ -289,7 +440,8 @@ test('Next estimates exclude crypto channels disguised as Alipay before choosing
       { id: 3, name: 'Wechat', provider_type: 'epay', channel_type: 'wechat', fee_rate: '6.00' },
       { id: 1, name: 'Alipay', provider_type: 'epay', channel_type: 'alipay', fee_rate: '4.00' },
       { id: 6, name: 'USDT-TRC20', provider_type: 'epay', channel_type: 'alipay', fee_rate: '0.00' },
-    ] });
+    ].map(channel => ({ ...channel, fee_policy: 'customer_surcharge', fixed_fee: '0.00',
+      min_amount: '0.00', max_amount: '0.00' })) });
   const [product] = await withSettlementEstimates(platform).crawl(null, { url: 'https://tghaopifa.cc' }, f.fetchImpl);
   assert.equal(product.settlement.totalAmount, '115.44');
   assert.equal(product.settlement.kind, 'estimated');
@@ -329,6 +481,68 @@ test('Next ignores malformed public channel entries while retaining usable fees 
   const { fees } = platform.readSettlementFees({ status_code: 0, data: { currency: 'CNY', payment_channels: [null, channel] } });
   assert.equal(fees.length, 1);
   assert.equal(fees[0].cost(11100n), 222n);
+});
+
+for (const version of ['v1.5.1', 'v1.5.2', 'v1.5.3', 'v1.5.4', 'v1.6.1']) {
+  test(`Next ${version} reads audited customer and merchant fee policies without verifying private gateway amounts`, async () => {
+    for (const [feeFields, expected] of [
+      [{ fee_policy: 'customer_surcharge', fee_rate: '2.95', fixed_fee: '0.20' }, 50n],
+      [{ fee_policy: 'customer_surcharge', fee_rate: '0.50', fixed_fee: '0.10' }, 15n],
+      [{}, 0n],
+    ]) {
+      for (const provider of ['official', 'epay']) {
+        const channel = { id: 3, name: 'Alipay', provider_type: provider, channel_type: 'alipay',
+          min_amount: '0.00', max_amount: '0.00', ...feeFields };
+        const { fees } = platform.readSettlementFees({ status_code: 0, data: {
+          app_version: version, currency: 'CNY', payment_channels: [channel],
+        } });
+        assert.equal(fees.length, 1);
+        assert.equal(fees[0].cost(1000n), expected);
+        const f = fixture({ version, channels: [channel] });
+        await f.run();
+        assert.equal(f.products[0].settlement, undefined);
+        assert.equal(f.reports[0].status, 'failed');
+        assert.equal(f.calls.some(call => call.init.method === 'POST'), false);
+      }
+    }
+  });
+}
+
+test('Next audited public fee policies reject incomplete fees, implicit amount bounds and unknown zero fees', () => {
+  const channel = { id: 3, name: 'Alipay', provider_type: 'epay', channel_type: 'alipay',
+    min_amount: '0.00', max_amount: '0.00' };
+  for (const [version, fields] of [
+    ['v1.5.4', { fee_policy: 'customer_surcharge', fee_rate: '2.00' }],
+    ['v1.5.4', { fee_policy: 'customer_surcharge', fixed_fee: '0.00' }],
+    ['v1.5.4', { fee_rate: '0.00', fixed_fee: '0.00' }],
+    ['v1.5.4', { fee_policy: 'none', fee_rate: '3.00' }],
+    ['v1.5.4', { min_amount: undefined }],
+    ['v1.5.4', { max_amount: undefined }],
+    ['v1.5.4', { fee_policy: 'customer_surcharge', fee_rate: '0.001', fixed_fee: '0.00' }],
+    ['v1.5.4-custom', {}],
+    ['v1.6.1+security.20261203', {}],
+    ['v1.0.0', {}],
+    [undefined, {}],
+  ]) {
+    const { fees } = platform.readSettlementFees({ status_code: 0, data: {
+      app_version: version, currency: 'CNY', payment_channels: [{ ...channel, ...fields }],
+    } });
+    assert.deepEqual(fees, [], `${version} ${JSON.stringify(fields)}`);
+  }
+});
+
+test('Next registered v1.5.4 merchant fee estimates retain the failed verification outcome', async () => {
+  const f = fixture({ version: 'v1.5.4', channels: [
+    { id: 3, name: 'Alipay', provider_type: 'epay', channel_type: 'alipay',
+      min_amount: '0.00', max_amount: '0.00' },
+  ] });
+  const [product] = await withSettlementEstimates(platform).settle(shop, f.products, f.fetchImpl, {
+    onSettlementResult: row => f.reports.push(row),
+  });
+  assert.equal(product.settlement?.totalAmount, '111.00');
+  assert.equal(product.settlement?.kind, 'estimated');
+  assert.equal(f.reports[0].status, 'failed');
+  assert.equal(f.reports[0].estimated, true);
 });
 
 test('Next does not extrapolate a tiny zero-fee checkout to a site with no public fee rules', async () => {
@@ -485,15 +699,15 @@ test('Next rejects epay whose private gateway configuration can change the curre
 });
 
 const ccChannel = { id: 3, name: '支付宝', provider_type: 'epay', channel_type: 'alipay',
-  fee_policy: 'customer_surcharge', fee_rate: '2.95', fixed_fee: '0.00', min_amount: '0.00', max_amount: '0.00' };
+  fee_policy: 'customer_surcharge', fee_rate: '2.00', fixed_fee: '0.00', min_amount: '0.00', max_amount: '0.00' };
 
-for (const [total, quantity, expected] of [['111.00', 1, '114.27'], ['10.00', 1, '10.30'], ['20.00', 1, '20.59'], ['333.00', 3, '342.82']]) {
-  test(`CC applies the user-confirmed 2.95 percent to the source preview (${total}, quantity ${quantity})`, async () => {
-    const f = fixture({ url: 'https://cccrad.uk', channels: [ccChannel], total, quantity });
+for (const [total, quantity, expected] of [['111.00', 1, '113.22'], ['10.00', 1, '10.20'], ['20.00', 1, '20.40'], ['333.01', 3, '339.67']]) {
+  test(`CC applies the calibrated 2 percent to the source preview (${total}, quantity ${quantity})`, async () => {
+    const f = fixture({ url: 'https://cccrad.uk', version: 'v1.5.1-custom', channels: [ccChannel], total, quantity });
     const [product] = await f.run();
     assert.equal(product.settlement.totalAmount, expected);
     assert.equal(product.settlement.quantity, quantity);
-    if (quantity === 3) assert.equal(product.settlement.price, '114.273333333333');
+    if (quantity === 3) assert.equal(product.settlement.price, '113.223333333333');
   });
 }
 
@@ -502,10 +716,11 @@ for (const options of [
   { url: 'https://shop.cccrad.uk' }, { url: 'http://cccrad.uk' }, { url: 'https://cccrad.uk:8443' },
   { channels: [{ ...ccChannel, fee_rate: '3.00' }] }, { channels: [{ ...ccChannel, fixed_fee: '0.01' }] },
   { channels: [{ ...ccChannel, fee_policy: undefined }] }, { channels: [{ ...ccChannel, channel_type: 'wechat' }] },
+  { version: 'v1.5.0', channels: [{ ...ccChannel, fee_rate: '2.95' }] },
   { currency: 'USD' }, { preview: { currency: 'USD' } },
   { preview: { items: [{ product_id: 1, sku_id: 2, quantity: 2 }] } },
 ]) test(`CC refuses anything outside the confirmed domain and fee contract ${JSON.stringify(options)}`, async () => {
-  const f = fixture({ url: 'https://cccrad.uk', channels: [ccChannel], ...options });
+  const f = fixture({ url: 'https://cccrad.uk', version: 'v1.5.1-custom', channels: [ccChannel], ...options });
   const [product] = await f.run();
   assert.equal(product.settlement, undefined);
   assert.equal(f.reports.some(row => row.status === 'verified'), false);

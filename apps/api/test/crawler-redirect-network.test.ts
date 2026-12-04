@@ -4,6 +4,94 @@ import { createRunFetchFactory } from '../src/crawler/fetch-client.js';
 import { ProxyPool } from '../src/crawler/proxy-pool.js';
 import { createQualityFetch, getQualityRequest } from '../src/quality/quality-network.js';
 import { HostRateLimiter } from '../src/crawler/rate-limiter.js';
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
+import net from 'node:net';
+import tls from 'node:tls';
+
+for (const scenario of ['pinned', 'redirected', 'both-fail', 'ipv4-only', 'ipv6-first', 'tls-mismatch', 'selected-second'] as const) test(`verified address recovery: ${scenario}`, { timeout: 5000 }, async t => {
+  const redirected = scenario === 'redirected';
+  const unreachable = scenario === 'selected-second' ? '104.21.52.46' : scenario === 'ipv6-first' ? '[2606:4700:4700::1111]' : '172.67.195.96';
+  const fixture = JSON.parse(readFileSync(new URL('./fixtures/quality-proxy-tls.json', import.meta.url), 'utf8'));
+  const certificates = tls.getCACertificates();
+  tls.setDefaultCACertificates([...certificates, fixture.cert]);
+  const tunnels: string[] = [], hosts: string[] = [], names: string[] = [], lookups: string[] = [];
+  const sockets = new Set<net.Socket>();
+  const origin = createHttpsServer(fixture, (request, response) => {
+    hosts.push(request.headers.host!);
+    names.push(String((request.socket as tls.TLSSocket).servername));
+    assert.equal(request.headers['proxy-authorization'], undefined);
+    if (request.url === '/start') {
+      response.writeHead(302, { location: 'https://user-endpoint.example/goods' }).end();
+    } else response.writeHead(200, { 'content-type': 'application/json' }).end('{"code":0,"products":[1,2,3]}');
+  });
+  const server = createServer();
+  server.on('connection', socket => {
+    sockets.add(socket);
+    socket.on('error', () => {});
+    socket.on('close', () => sockets.delete(socket));
+  });
+  server.on('connect', (request, socket, head) => {
+    tunnels.push(request.url!);
+    socket.on('end', () => socket.end());
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    if (request.url === `${unreachable}:443` || scenario === 'both-fail') { socket.destroy(); return; }
+    if (head.length) socket.unshift(head);
+    origin.emit('connection', socket);
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const proxyUrl = `http://test-user:test-secret@127.0.0.1:${(server.address() as net.AddressInfo).port}`;
+  const pool = new ProxyPool([proxyUrl]);
+  const events: unknown[] = [];
+  const run = createRunFetchFactory({
+    pool, publicProxyUrl: proxyUrl,
+    limiter: { acquire: async () => {}, pause: async () => {} } as never,
+    logger: { warn: (...args) => { events.push(args); } },
+  })(new AbortController().signal);
+  const client = await createQualityFetch(undefined, {
+    serverProxyUrl: proxyUrl, fetchImpl: run as typeof fetch,
+    targetAddress: scenario === 'selected-second' ? '104.21.52.46' : undefined,
+    lookup: async hostname => {
+      lookups.push(hostname);
+      // Any additional lookup would rebind to a private destination.
+      if (lookups.length > (redirected ? 2 : 1)) return [{ address: '127.0.0.1', family: 4 }];
+      if (hostname === 'localhost') return [{ address: '8.8.8.8', family: 4 }];
+      if (scenario === 'ipv6-first') return [{ address: '2606:4700:4700::1111', family: 6 }, { address: '104.21.52.46', family: 4 }];
+      if (scenario === 'ipv4-only') return [{ address: '172.67.195.96', family: 4 }, { address: '2606:4700:4700::1111', family: 6 }];
+      return [
+        { address: '172.67.195.96', family: 4 },
+        { address: '2606:4700:4700::1111', family: 6 },
+        { address: '172.67.195.96', family: 4 },
+        { address: '104.21.52.46', family: 4 },
+      ];
+    },
+  });
+  t.after(async () => {
+    await client.close();
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    tls.setDefaultCACertificates(certificates);
+  });
+  const pending = client.fetch(redirected ? 'https://localhost/start'
+    : scenario === 'tls-mismatch' ? 'https://wrong-host.example/goods' : 'https://user-endpoint.example/goods');
+  if (['both-fail', 'ipv4-only', 'tls-mismatch'].includes(scenario)) {
+    await assert.rejects(pending, scenario === 'tls-mismatch' ? /ERR_TLS_CERT_ALTNAME_INVALID/ : /ECONNRESET/);
+    assert.deepEqual(tunnels, ['172.67.195.96:443', scenario === 'ipv4-only' ? '172.67.195.96:443' : '104.21.52.46:443']);
+    assert.deepEqual(hosts, []);
+    return;
+  }
+  const response = await pending;
+  assert.deepEqual(await response.json(), { code: 0, products: [1, 2, 3] });
+  assert.deepEqual(tunnels, [...(redirected ? ['8.8.8.8:443'] : []), `${unreachable}:443`,
+    scenario === 'selected-second' ? '172.67.195.96:443' : '104.21.52.46:443']);
+  assert.deepEqual(hosts, redirected ? ['localhost', 'user-endpoint.example'] : ['user-endpoint.example']);
+  assert.deepEqual(names, hosts);
+  assert.deepEqual(lookups, redirected ? ['localhost', 'user-endpoint.example'] : ['user-endpoint.example']);
+  assert.equal(pool.snapshot().proxy_connection_failure ?? 0, 0);
+  assert.doesNotMatch(JSON.stringify(events), /test-user|test-secret/);
+  await assert.rejects(client.fetch('https://user-endpoint.example/goods'), /公网/);
+});
 
 const proxy = 'http://user:secret@proxy.example:8080';
 function fixture(reply: (url: URL, init: any) => Response, address = '8.8.8.8', maxResponseBytes?: number) {

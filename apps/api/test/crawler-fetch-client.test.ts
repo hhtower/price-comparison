@@ -5,6 +5,7 @@ import { platformForUrl } from '../src/platforms/index.js';
 import { ProxyPool, type ProxyLease } from '../src/crawler/proxy-pool.js';
 import { HostRateLimiter } from '../src/crawler/rate-limiter.js';
 import { createQualityFetch } from '../src/quality/quality-network.js';
+import { ProxyEndpointError } from '../src/common/transport-error.js';
 
 function fakeLease(url: string | null) {
   const events: string[] = [];
@@ -41,6 +42,88 @@ function harness(responses: Array<() => Response | Error>) {
 }
 
 const jsonOk = () => new Response('{"code":1}', { headers: { 'content-type': 'application/json' } });
+
+for (const scenario of ['single-address', 'ipv4-with-ipv6', 'proxy-endpoint'] as const) {
+  test(`${scenario} preserves the original pinned dispatcher on recovery`, async t => {
+    const proxy = fakeLease('http://proxy');
+    const used: unknown[] = [];
+    const addresses = [{ address: '172.67.195.96', family: 4 }];
+    if (scenario === 'ipv4-with-ipv6') addresses.push({ address: '2606:4700:4700::1111', family: 6 });
+    if (scenario === 'proxy-endpoint') addresses.push({ address: '104.21.52.46', family: 4 });
+    const run = createRunFetchFactory({
+      publicProxyUrl: 'http://proxy',
+      pool: { acquire: async (_signal: AbortSignal, _preferred: unknown, admit?: () => Promise<void>) => { await admit?.(); return proxy.lease; } } as never,
+      limiter: { acquire: async () => {}, pause: async () => {} } as never,
+      fetchImpl: (async (_url: unknown, init: any) => {
+        used.push(init.dispatcher);
+        if (used.length === 1) {
+          const error = Object.assign(new Error('connection secret'), { code: 'ECONNRESET' });
+          throw scenario === 'proxy-endpoint' ? new ProxyEndpointError(error) : error;
+        }
+        return jsonOk();
+      }) as never,
+    })(new AbortController().signal);
+    const client = await createQualityFetch(undefined, {
+      lookup: async () => addresses, serverProxyUrl: 'http://proxy', fetchImpl: run as typeof fetch,
+    });
+    t.after(() => client.close());
+    assert.equal((await client.fetch('https://shop.example/goods')).status, 200);
+    assert.equal(used.length, 2);
+    assert.equal(used[0], used[1]);
+    assert.deepEqual(proxy.events, scenario === 'proxy-endpoint' ? ['failure:connection', 'success'] : ['success']);
+  });
+}
+
+for (const status of [403, 407, 429, 500]) test(`pinned HTTP ${status} never rotates verified addresses`, async t => {
+  let sent = 0;
+  const proxy = fakeLease('http://proxy');
+  const run = createRunFetchFactory({
+    publicProxyUrl: 'http://proxy', pool: { acquire: async () => proxy.lease } as never,
+    limiter: { acquire: async () => {}, pause: async () => {} } as never,
+    fetchImpl: (async () => { sent++; return new Response(null, { status }); }) as never,
+  })(new AbortController().signal);
+  const client = await createQualityFetch(undefined, {
+    serverProxyUrl: 'http://proxy', fetchImpl: run as typeof fetch,
+    lookup: async () => [{ address: '172.67.195.96', family: 4 }, { address: '104.21.52.46', family: 4 }],
+  });
+  t.after(() => client.close());
+  const pending = client.fetch('https://shop.example/goods');
+  if (status === 500) assert.equal((await pending).status, 500);
+  else await assert.rejects(pending, error => {
+    assert.ok(error instanceof Error && error.cause instanceof Error);
+    assert.equal(error.cause.name, status === 407 ? 'ProxyAuthenticationError' : 'CrawlerBlockedError');
+    return true;
+  });
+  assert.equal(sent, 1);
+  assert.deepEqual(proxy.events, status === 407 ? ['failure:authentication'] : ['success']);
+});
+
+for (const action of ['cancel', 'timeout'] as const) test(`pinned ${action} does not spend an alternate-address attempt`, async t => {
+  const controller = new AbortController();
+  let sent = 0;
+  const run = createRunFetchFactory({
+    pool: {} as never, requestTimeoutMs: 20,
+    limiter: { acquire: async () => {}, pause: async () => {} } as never,
+    fetchImpl: (async (_url: unknown, init: RequestInit) => {
+      sent++;
+      return new Promise((_resolve, reject) => {
+        init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
+        if (action === 'cancel') controller.abort(new Error('user cancelled'));
+      });
+    }) as never,
+  })(controller.signal);
+  const client = await createQualityFetch(undefined, {
+    fetchImpl: run as typeof fetch,
+    lookup: async () => [{ address: '172.67.195.96', family: 4 }, { address: '104.21.52.46', family: 4 }],
+  });
+  t.after(() => client.close());
+  await assert.rejects(client.fetch('https://shop.example/goods'), error => {
+    assert.ok(error instanceof Error && error.cause instanceof Error);
+    assert.match(error.cause.message, action === 'cancel' ? /user cancelled/ : /timed out/);
+    return true;
+  });
+  assert.equal(sent, 1);
+});
 
 test('an unproven target connection failure pauses only its domain without poisoning the proxy', async () => {
   const proxy = fakeLease('http://proxy');

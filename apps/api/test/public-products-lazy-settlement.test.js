@@ -49,6 +49,20 @@ test('Next finishes the first verified quote before preparing the next product',
   assert.ok(f.events.indexOf('1:1:verified') < f.events.indexOf('/api/v1/public/products/item-2'));
 });
 
+test('Next member-only and channel-restricted products do not suppress other verified products', async () => {
+  const f = fixture(4);
+  f.details[1].purchase_type = 'member';
+  f.details[2].payment_channel_ids = [99];
+  await f.run();
+  assert.deepEqual(f.products.map(product => product.settlement?.totalAmount), ['10.00', undefined, undefined, '10.00']);
+  assert.deepEqual(f.reports, [
+    { externalId: '1:1', status: 'verified', retryable: false },
+    { externalId: '2:1', status: 'failed', reason: 'login_required', retryable: false },
+    { externalId: '3:1', status: 'failed', reason: 'payment_channel_restricted', retryable: false },
+    { externalId: '4:1', status: 'verified', retryable: false },
+  ]);
+});
+
 test('Next finishes the admitted quote before yielding at its request budget', async () => {
   const f = fixture(20);
   let requests = 0;

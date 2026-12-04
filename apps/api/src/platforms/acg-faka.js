@@ -20,28 +20,52 @@ const price = value => {
   return text;
 };
 
+function configurationVariables(script) {
+  let rest = script.trim();
+  if (!/^(?:setVar\s*\(|window\s*\.\s*_data_var\s*[.=])/.test(rest)) return [];
+  if (!/\bsetVar\s*\(\s*(["'])(?:CURRENCY|CAT_ID)\1\s*,|\bwindow\s*\.\s*_data_var\s*\.\s*(?:CURRENCY|CAT_ID)\s*=/.test(rest)) return [];
+  rest = rest.replace(/^window\s*\.\s*_data_var\s*=\s*window\s*\.\s*_data_var\s*\|\|\s*\{\}\s*;\s*/, '');
+  const variables = [];
+  // Accept only whole data-only blocks; quoted punctuation is data, never another declaration.
+  while (rest) {
+    const call = rest.match(/^setVar\s*\(\s*(["'])([A-Z_]+)\1\s*,\s*((?:"(?:[^"\\]|\\.)*"|[^";])+?)\s*\)\s*(?:;|$)/);
+    const assignment = call ? null : rest.match(/^window\s*\.\s*_data_var\s*\.\s*([A-Z_]+)\s*=\s*((?:"(?:[^"\\]|\\.)*"|[^";])+?)\s*(?:;|$)/);
+    if (!call && !assignment) fail('invalid currency configuration');
+    let value;
+    try { value = JSON.parse(call ? call[3] : assignment[2]); } catch { fail('invalid currency configuration'); }
+    variables.push({ key: call ? call[2] : assignment[1], value });
+    rest = rest.slice((call ?? assignment)[0].length).trim();
+  }
+  return variables;
+}
+
 function pageCurrency(html) {
   const document = parse(html, { sourceCodeLocationInfo: true });
   if (!document.childNodes.find(node => node.tagName === 'html')?.sourceCodeLocation?.endTag) fail('incomplete currency page');
   const scripts = node => node.tagName === 'script'
     ? [node]
     : (node.childNodes ?? []).flatMap(scripts);
-  const nodes = scripts(document);
-  const code = nodes.map(node => node.childNodes?.map(child => child.value ?? '').join('') ?? '');
-  const declared = code.flatMap(script => [...script.matchAll(/\bsetVar\s*\(\s*["']CURRENCY["']\s*,/g)]).length;
-  const declarations = code.flatMap(script =>
-    [...script.matchAll(/\bsetVar\s*\(\s*["']CURRENCY["']\s*,\s*([^;]*?)\s*\)\s*;?/g)]);
-  if (declared !== declarations.length) fail('invalid currency');
+  const nodes = scripts(document).filter(node => {
+    const attrs = Object.fromEntries((node.attrs ?? []).map(attr => [attr.name, attr.value]));
+    const type = (attrs.type ?? (attrs.language ? `text/${attrs.language}` : '')).trim().toLowerCase();
+    return node.namespaceURI === 'http://www.w3.org/1999/xhtml' && !Object.hasOwn(attrs, 'nomodule')
+      && ['', 'text/javascript', 'application/javascript'].includes(type);
+  });
+  const variables = nodes.filter(node => !node.attrs?.some(attr => attr.name === 'src'))
+    .flatMap(node => configurationVariables(node.childNodes?.map(child => child.value ?? '').join('') ?? ''));
+  const declarations = variables.filter(variable => variable.key === 'CURRENCY');
   if (!declarations.length) {
     // Only the pre-multicurrency ACG shell proves legacy CNY; arbitrary HTML does not.
-    const legacy = nodes.some(node => node.attrs?.some(attr => attr.name === 'src'
-      && /^\/assets\/common\/js\/ready\.js\?v=3\.[0-6]\.\d+$/.test(attr.value)))
-      && code.some(script => /\bsetVar\s*\(\s*["']CAT_ID["']\s*,\s*\d+\s*\)/.test(script));
+    const legacy = nodes.some(node => node.attrs?.some(attr => {
+      if (attr.name !== 'src' || !/^(?:https:\/\/yiciyuan\.hk\.static\.haocunai\.cn)?\/assets\/common\/js\/ready(?:\.language-layout-20261103-v2)?\.js\?/.test(attr.value)) return false;
+      const versions = new URL(attr.value, 'https://acg.invalid').searchParams.getAll('v');
+      return versions.length === 1 && /^3\.[0-6]\.\d+(?:\.\d+)*$/.test(versions[0]);
+    }))
+      && variables.some(variable => variable.key === 'CAT_ID' && Number.isSafeInteger(variable.value) && variable.value >= 0);
     return legacy ? 'CNY' : undefined;
   }
   if (declarations.length !== 1) fail('conflicting currency');
-  let config;
-  try { config = JSON.parse(declarations[0][1]); } catch { fail('invalid currency'); }
+  const config = declarations[0].value;
   if (!['CNY', 'USD'].includes(config?.code)) fail('unsupported currency');
   return config.code;
 }

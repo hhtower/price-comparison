@@ -36,6 +36,9 @@ test('unknown payment costs add six percent once to the order total with exact c
   assert.match(quote.paymentMethod, /预估.*6%/);
   assert.equal(quote.kind, 'estimated');
   assert.equal(estimates.estimateSettlement(shop, product({ price: '0.25' }), 1).totalAmount, '0.27');
+  for (const [price, total] of [['0.00', '0.00'], ['0.08', '0.08'], ['0.09', '0.10']]) {
+    assert.equal(estimates.estimateSettlement(shop, product({ price }), 1).totalAmount, total);
+  }
   assert.equal(estimates.estimateSettlement(shop, product({ price: '999999999999.99' }), 1), undefined);
   for (const price of ['-1', 'NaN', '1e3', '1.001', '1000000000000.00']) {
     assert.equal(estimates.estimateSettlement(shop, product({ price }), 1), undefined, price);
@@ -89,7 +92,7 @@ test('unpublished fees use six percent regardless of historical shop rules or or
 });
 
 test('public fees including zero override the default six percent', () => {
-  for (const [fee, expected] of [[0n, '100.00'], [400n, '104.00']]) {
+  for (const [fee, expected] of [[0n, '100.00'], [400n, '104.00'], [600n, '106.00']]) {
     const quote = estimates.estimateSettlement(shop, product(), 1, [{
       min: 0n, max: 0n, cost: () => fee, label: 'Published fee',
     }]);
