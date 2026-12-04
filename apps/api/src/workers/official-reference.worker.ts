@@ -17,9 +17,10 @@ import { fetchReferenceRegion, ReferenceUnavailableError } from '../official-ref
 import { fetchSourceText, parseExchangeRates } from '../official-reference/official-reference.sources.js';
 import { fetchWebsiteReference } from '../official-reference/official-reference.website.js';
 import { REFERENCE_WEBSITES } from '@price-comparison/catalog/official-reference';
+import { FX_URL } from '../platforms/exchange-rate.js';
 import { WorkerRuntime } from './worker-runtime.js';
 
-export const REFERENCE_FX_URL = 'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/cny.json';
+export const REFERENCE_FX_URL = FX_URL;
 
 export function createOfficialReferenceHandler(
   store: Pick<OfficialReferenceRepository, 'publish' | 'markUnavailable'>,
@@ -74,7 +75,7 @@ async function main(): Promise<void> {
     const pool = new ProxyPool([config.proxyUrl], { dispatcherFactory: url => {
       const dispatcher = createDispatcher(url); dispatchers.push(dispatcher); return dispatcher;
     } });
-    const limiter = new HostRateLimiter(new Map([['apps.apple.com', 1000], ['cdn.jsdelivr.net', 1000],
+    const limiter = new HostRateLimiter(new Map([['apps.apple.com', 1000], [new URL(REFERENCE_FX_URL).hostname, 1000],
       ...REFERENCE_WEBSITES.map(source => [new URL(source.website).hostname, 1000] as [string, number])]));
     worker = new WorkerRuntime({ service: repository, kind: 'fetch_run', workerId: 'official-reference-' + randomUUID(),
       concurrency: config.concurrency, pollMs: 1000, transientMaxAttempts: 3,

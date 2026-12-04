@@ -897,7 +897,7 @@ describe('complete shop snapshot synchronization', () => {
     const fetchImpl: typeof fetch = async input => {
       const url = new URL(String(input));
       const json = (data: unknown) => Response.json({ code: 200, data });
-      if (url.hostname === 'cdn.jsdelivr.net') {
+      if (url.hostname === 'latest.currency-api.pages.dev') {
         if (failRate) throw new Error('FX unavailable');
         return Response.json({ cny: { usd: rate } });
       }

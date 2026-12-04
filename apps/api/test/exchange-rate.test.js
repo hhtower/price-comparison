@@ -14,7 +14,8 @@ test('USD conversion divides by USD-per-CNY and rounds decimal ties without floa
   }
 });
 
-test('FX requests use the existing feed and reject missing, nonpositive or malformed rates', async () => {
+test('FX requests use the Cloudflare feed and reject missing, nonpositive or malformed rates', async () => {
+  assert.equal(FX_URL, 'https://latest.currency-api.pages.dev/v1/currencies/cny.json');
   const rate = await usdPerCnyRate(async (url, options) => {
     assert.equal(url, FX_URL);
     assert.equal(options.redirect, 'error');

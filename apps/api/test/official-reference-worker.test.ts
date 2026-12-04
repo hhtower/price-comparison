@@ -51,7 +51,7 @@ test('reference config reuses AI proxy and allows a dedicated override without e
 test('worker atomically publishes only a complete validated FX response through injected transport', async () => {
   const published: unknown[] = [];
   const handler = createOfficialReferenceHandler({ ...availableOnly, publish: async (_job, value) => { published.push(value); } },
-    signal => async (url, init) => { assert.equal(new URL(url).hostname, 'cdn.jsdelivr.net'); assert.ok(init?.signal); assert.ok(signal); return Response.json({ date: '2026-09-27', cny: { cny: 1, usd: 0.14 } }); });
+    signal => async (url, init) => { assert.equal(String(url), 'https://latest.currency-api.pages.dev/v1/currencies/cny.json'); assert.ok(init?.signal); assert.ok(signal); return Response.json({ date: '2026-09-27', cny: { cny: 1, usd: 0.14 } }); });
   await handler(job(true), new AbortController().signal);
   assert.equal(published.length, 1);
   const bad = createOfficialReferenceHandler({ ...availableOnly, publish: async () => { throw new Error('must not publish'); } },

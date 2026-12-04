@@ -102,7 +102,7 @@ describe('independent settlement evidence and progress', () => {
       const url = new URL(String(input));
       state.calls.push(url.pathname + url.search);
       state.clock += state.requestMs;
-      if (url.hostname === 'cdn.jsdelivr.net') return Response.json({ cny: { usd: 0.125 } });
+      if (url.hostname === 'latest.currency-api.pages.dev') return Response.json({ cny: { usd: 0.125 } });
       if (url.pathname === '/') return new Response(`<html><script>setVar("CURRENCY",{"code":"${currency}"});</script></html>`);
       if (url.pathname === '/user/api/index/data') return json([]);
       if (url.pathname === '/user/api/index/commodity') return Response.json({
