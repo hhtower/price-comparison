@@ -108,7 +108,7 @@ describe('AI identity standardization publication', () => {
           await seedAttributePublication(database, batch.id,
             input.inputs.map(row => ({ productId: row.productId, tags: [], rejectedTags: [], reviewed: true,
               membershipKind: 'account' as const, membershipRefs: [0], classificationReviewed: true,
-              membershipReview: { classificationDecision: true, code: null, refs: [] } })));
+              membershipReview: { classificationDecision: true, code: null, refs: [0] } })));
           await repository.publishTagExtractionBatch(batch.id, { workerId: 'integration', attempt: 1n, token: 'feature-claim' });
         }
       }

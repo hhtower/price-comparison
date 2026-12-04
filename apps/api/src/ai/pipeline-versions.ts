@@ -14,7 +14,7 @@ import { PRODUCT_TEXT_REVIEW_PROMPT_VERSION } from './product-text-review-reques
 import { REVIEW_WORKFLOW_VERSION } from './review-workflow.js';
 
 export const EVIDENCE_PROJECTION_VERSION = 'evidence-task-projections-20261123-v4';
-export const CANDIDATE_RETRIEVAL_VERSION = 'title-priority-retrieval-20261203-v7';
+export const CANDIDATE_RETRIEVAL_VERSION = 'title-priority-retrieval-20261204-v8';
 export const EVIDENCE_VALIDATION_VERSION = 'title-priority-identity-boundary-20261201-v3';
 export const TAG_VALIDATION_VERSION = 'tag-explicit-warranty-20261117-v5';
 export const STANDARDIZATION_POLICY_VERSION = 'standardization-evidence-review-20261203-v6';

@@ -100,7 +100,7 @@ test('feature audits expose durable diagnostic refs and the shared repair round 
     { id: 12n, reference_snapshot: { reviewStage: 'review', proposalBatchId: '11', repairReviewBatchId: '10', reviewRepairRound: 1 },
       request_estimate: null, response_diagnostic: null, validated_decision: { items: [{
         productId: '2', membershipKind: 'account', membershipRefs: [2], reviewed: true, classificationReviewed: true,
-        membershipReview: { classificationDecision: true, code: null, refs: [] }, tags: [], rejectedTags: [],
+        membershipReview: { classificationDecision: true, code: null, refs: [0] }, tags: [], rejectedTags: [],
       }] } },
   ]);
   t.after(() => f.db.destroy());
@@ -109,7 +109,7 @@ test('feature audits expose durable diagnostic refs and the shared repair round 
   assert.deepEqual(audit.batches[0].classification_feedback, feedback);
   assert.equal(audit.batches[1].proposed_membership_kind, 'account');
   assert.equal(audit.batches[1].classification_feedback, null);
-  assert.deepEqual(audit.batches[2].classification_feedback, { classificationDecision: true, code: null, refs: [] });
+  assert.deepEqual(audit.batches[2].classification_feedback, { classificationDecision: true, code: null, refs: [0] });
   assert.deepEqual(audit.batches.map((batch: { reviewRepairRound: number }) => batch.reviewRepairRound), [0, 1, 1]);
   assert.deepEqual(audit.batches.map((batch: { stage: string }) => batch.stage), ['review', 'repair', 'review']);
   assert.deepEqual(audit.batches.map((batch: { proposal_batch_id: string | null }) => batch.proposal_batch_id), ['9', null, '11']);

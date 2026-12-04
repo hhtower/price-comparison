@@ -35,15 +35,30 @@ test('online examples fit real batch limits and keep the full regression bank ou
   }
 });
 
-test('unknown delivery with sufficient protection uses a delivery diagnosis', () => {
+test('activation-only warranty is rejected despite a nominal three-month subscription', () => {
   const examples = promptExamples(MEMBERSHIP_FEATURE_REVIEW_PROMPT);
   const sample = examples.flatMap(({ input, output }) => input.inputs.map((item: { id: string; lines: Array<{ text: string }> }) =>
     ({ item, result: output.items.find((row: { id: string }) => row.id === item.id) })))
     .find(({ item }: { item: { lines: Array<{ text: string }> } }) =>
-      item.lines.some(line => line.text.includes('质保订阅30天') && line.text.includes('CDK')));
+      item.lines.some(line => line.text.includes('仅保开通成功') && line.text.includes('CDK')));
   assert.ok(sample);
   assert.equal(sample.result.classificationDecision, false);
-  assert.equal(sample.result.code, 'delivery_mismatch');
+  assert.equal(sample.result.code, 'protection_mismatch');
+});
+
+test('both stages check warranty scope, limits and remedy before account delivery', () => {
+  for (const request of [buildMembershipFeatureRequest(inputs, 'mock'),
+    buildMembershipFeatureReviewRequest(inputs, proposals, 'mock')]) {
+    const policy = request.messages[0]!.content;
+    assert.match(policy, /protection object, its time\/count limit, and what happens if it fails/u);
+    assert.match(policy, /质保一次订阅/u);
+    assert.match(policy, /one-hour coverage bounds/u);
+    assert.match(policy, /Preserve an explicit title value such as "质保25天"/u);
+    assert.match(policy, /exclusions concerning another layer/u);
+  }
+  const review = buildMembershipFeatureReviewRequest(inputs, proposals, 'mock').messages[0]!.content;
+  assert.match(review, /approval without source references is invalid/u);
+  assert.doesNotMatch(review, /refs must be empty/u);
 });
 
 test('title-based rejections cite the decisive title in teaching examples', () => {
@@ -108,7 +123,7 @@ test('classification parses exactly one allowed category per unique product ID',
 });
 
 test('review requires a strict verdict and diagnostic per unique ID without replacement categories', () => {
-  const items = [{ id: '7', classificationDecision: true, code: null, refs: [] },
+  const items = [{ id: '7', classificationDecision: true, code: null, refs: [0] },
     { id: '8', classificationDecision: false, code: 'source_conflict', refs: [0] }];
   assert.deepEqual(parseMembershipFeatureReviewResponse(JSON.stringify({ items })), { items });
   for (const invalid of [
@@ -119,7 +134,7 @@ test('review requires a strict verdict and diagnostic per unique ID without repl
     { items: [{ id: '7', classificationDecision: true }] },
     { items: [{ id: '7', classificationDecision: false }] },
     { items: [{ ...items[0], code: 'delivery_mismatch' }] },
-    { items: [{ ...items[0], refs: [0] }] },
+    { items: [{ ...items[0], refs: [] }] },
     { items: [{ ...items[1], code: null }] },
     { items: [{ ...items[1], code: 'other' }] },
     { items: [{ ...items[1], refs: [] }] },
@@ -167,7 +182,7 @@ test('repair maps rejected checkpoints to the same original lines without mutati
     [{ ...previous[0]!, productId: 99n }, previous[1]!],
     [{ ...previous[0]!, membershipReview: undefined }, previous[1]!],
     [{ ...previous[0]!, classificationReviewed: true }, previous[1]!],
-    [{ ...previous[0]!, membershipReview: { classificationDecision: true, code: null, refs: [] } }, previous[1]!],
+    [{ ...previous[0]!, membershipReview: { classificationDecision: true, code: null, refs: [0] } }, previous[1]!],
     [{ ...previous[0]!, membershipReview: { classificationDecision: false, code: 'delivery_mismatch' as const, refs: [99] } }, previous[1]!],
   ]) assert.throws(() => buildMembershipFeatureRequest(inputs, 'mock', invalid));
 });
@@ -218,7 +233,7 @@ test('generation, independent review and correction use one ordered classificati
     return policy;
   });
   assert.equal(new Set(policies).size, 1);
-  assert.match(requests[1]!.messages[0]!.content, /Determine the supported category[\s\S]*then compare/u);
+  assert.match(requests[1]!.messages[0]!.content, /Independently check[\s\S]*before reading the proposed category/u);
   assert.deepEqual(JSON.parse(requests[2]!.messages[1]!.content).inputs,
     JSON.parse(requests[0]!.messages[1]!.content).inputs);
 });

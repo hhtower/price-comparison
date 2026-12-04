@@ -5,6 +5,46 @@ import { VersionedCandidateIndex } from '../src/standardization/versioned-candid
 import { buildCanonicalStandardKey } from '../src/standardization/canonical-key.js';
 import { buildCandidateSearchQuery, buildExtractionPayload, estimateInputSize, planAdaptiveBatches } from '../src/ai/adaptive-batching.js';
 import { identityGuardRegressions } from './fixtures/identity-guard-regressions.js';
+import { candidateQuerySupplement } from '../src/standardization/candidate-query-supplement.js';
+
+test('plan comparisons recall the sold Team tier without changing original evidence', () => {
+  const documents: CandidateDocument[] = [
+    { id: '1', family: 'openai', product: 'chatgpt', tier: 'team', displayName: 'ChatGPT Team', aliases: [] },
+    { id: '2', family: 'anthropic', product: 'claude', tier: 'team', displayName: 'Claude Team Standard 标准席位', aliases: [] },
+    { id: '3', family: 'openai', product: 'chatgpt', tier: 'plus', displayName: 'ChatGPT Plus', aliases: [] },
+    { id: '4', family: 'google', product: 'email', tier: 'standard', displayName: 'Google 邮箱', aliases: [] },
+  ];
+  for (const name of [
+    '长效Team标准账号平替plus | 已接马 | 发账密2FA | 质保25天',
+    'Team 标准账号，相当于 Plus，质保25天',
+    'Team 成品账号 对标Pro',
+  ]) {
+    const input = { id: '7', name, spec: '卖家提供标准Team账号；额度和Plus一样，不是5x。' };
+    const before = structuredClone(input);
+    const query = buildCandidateSearchQuery(buildExtractionPayload(input));
+    assert.equal(candidateQuerySupplement(query), buildCanonicalStandardKey(documents[0]!));
+    for (const index of [
+      new BoundedCandidateIndex(documents, { maxCompared: 2, topK: 2 }),
+      VersionedCandidateIndex.build({ version: 1n, aliasPolicyVersion: 'test', documents }, { maxCompared: 2, topK: 2 }),
+    ]) {
+      assert.ok(index.search(query).candidates.some(c => c.id === '1'), name);
+    }
+    assert.deepEqual(input, before);
+  }
+});
+
+test('comparison recall does not choose a plan from a menu or override an explicit other brand', () => {
+  for (const name of [
+    'Team / Plus 账号可选', 'Team账号 + Plus账号组合套餐',
+    'Claude Team 标准账号平替Plus', 'Gemini Pro账号相当于Plus',
+    'Team 平替Plus 教程', 'Plus 平替工具',
+    'Team账号平替Plus 5x/标准席位可选',
+    '不是Team账号，是平替Plus的其他订阅账号',
+    'Team账号相当于Pro 20x/标准席位可选',
+  ]) {
+    assert.equal(candidateQuerySupplement({ text: name, primaryText: name }), undefined, name);
+  }
+});
 
 test('reviewed Team account credentials recall their own tier under a one-candidate budget', () => {
   const documents: CandidateDocument[] = [

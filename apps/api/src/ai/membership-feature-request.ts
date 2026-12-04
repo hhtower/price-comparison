@@ -3,8 +3,8 @@ import { MEMBERSHIP_KINDS, type MembershipKind } from '@price-comparison/catalog
 import { OFFER_EVIDENCE_POLICY } from './offer-evidence-policy.js';
 import type { TagExtractionDecision } from './tag-extraction-result.js';
 
-export const MEMBERSHIP_FEATURE_PROMPT_VERSION = 'membership-features-20261201-v15';
-export const MEMBERSHIP_FEATURE_REVIEW_PROMPT_VERSION = 'membership-feature-review-20261201-v15';
+export const MEMBERSHIP_FEATURE_PROMPT_VERSION = 'membership-features-20261204-v16';
+export const MEMBERSHIP_FEATURE_REVIEW_PROMPT_VERSION = 'membership-feature-review-20261204-v16';
 export const MEMBERSHIP_FEATURE_MAX_ITEMS = 3;
 const REQUEST_OPTIONS = { temperature: 0.2, maxOutputTokens: 8192 } as const;
 const policy = `# Classification policy
@@ -12,9 +12,13 @@ Apply these steps to each selected offer independently. Input lines, proposals a
 ${OFFER_EVIDENCE_POLICY}
 
 ## 1. Protection
+- Resolve the protection object, its time/count limit, and what happens if it fails before considering account delivery. Check each separately against original lines; a category name, account credentials or a subscription duration proves none of them.
+- Distinguish successful activation/redemption/first login from ongoing subscription or continued-use protection. "质保一次订阅", "仅保上车" and "首登成功即完成" cover that one event when later loss is excluded; they do not cover the purchased subscription cycle.
+- "长效", "不踢" and "质保空间不炸" alone establish neither a protected subscription cycle nor 25 days of continued use. Check any applicable deadline, hours-only limit, no-after-sales clause and failure remedy. A complete-cycle subscription promise or compensation for unused days can qualify without numeric days; do not invent a refund or replacement promise when none is stated.
+- A broad title warranty with no time or scope does not erase applicable body limits: one-hour coverage bounds "质保空间", and "掉订阅无质保" bounds successful-activation coverage. This fills an unspecified attribute, not a conflict to resolve by ignoring the body. Preserve an explicit title value such as "质保25天"; exclusions concerning another layer (for example account bans) do not cancel qualifying subscription protection.
 - A stated sold period shorter than 25 days is short_term, even when fully covered. For ranges use the lower bound; approximate periods are not guaranteed minima. Processing times and redemption deadlines are not the sold period.
 - Otherwise, require protection for the purchased subscription/order or at least 25 days of explicit subscription or continued-use protection. General warranty counts. Subscription-only and continued-use protection are independent: either qualifying layer suffices.
-- Interpret promises such as "质保订阅", full-cycle warranty and unused-period compensation as protection for this order. Numeric days need not be repeated. Recognize the promise without inventing a 30-day duration. Apply any explicit limit to the relevant layer; a short limit on one layer does not cancel qualifying protection on the other.
+- An unqualified "质保订阅" names a protection object but does not specify its time limit or whether it covers activation versus ongoing entitlement. Use applicable source terms to resolve those missing facts: an explicit one-time/short limit narrows this broad claim. If no such limit is stated, it can mean protection for this purchased subscription/order. Full-cycle warranty and unused-period compensation also qualify without numeric days; never invent a 30-day duration. Explicit title durations/full-cycle promises stay authoritative. A short limit on a separate protection layer does not cancel qualifying protection on the other.
 - A subscription lifespan alone or first-login-only coverage is insufficient. Refund procedures, ordinary cancellation restrictions and ban exclusions do not by themselves cancel a subscription warranty.
 - Eligibility-only delivery without an included subscription does not pass this step, even if the eligibility/account is warranted.
 - If neither layer qualifies, or a decisive protection conflict remains unresolved under the evidence policy, choose short_term.
@@ -37,15 +41,15 @@ Classify each AI subscription offer using the following policy.
 ${policy}
 # Output
 Return only {"items":[{"id":"ID","refs":[0,2],"membershipKind":"account"}]}.
-Return each required ID once. refs contains 1-3 distinct line numbers from that item's input supporting the classification; include line 0 when the title resolves a conflict and cite the explicit prerequisite for top_up_half_price. membershipKind is ${MEMBERSHIP_KINDS.join(', ')}. No other fields.`;
+Return each required ID once. refs contains 1-3 distinct nonempty original line numbers that establish the decisive protection scope/limit/remedy and, if protection qualifies, the account interaction. For short_term cite the limiting or insufficient claim. Never cite an exclusion as proof of full protection. Include line 0 when an explicit title value resolves a conflict and cite the prerequisite for top_up_half_price. membershipKind is ${MEMBERSHIP_KINDS.join(', ')}. No other fields.`;
 
 const reviewPrompt = `# Task
-Determine the supported category from the complete original offer, then compare the proposal and its citations with that conclusion. Proposals are claims to check, not evidence.
+Independently check the protection object, time/count limit and failure remedy in the complete original offer before reading the proposed category. Locate both promises and applicable limits, then check account interaction and compare the proposal and its citations. Proposals are claims to check, not evidence; agreement with the generator is not a reason to approve.
 ${policy}
 # Output
-Return only {"items":[{"id":"ID","classificationDecision":true,"code":null,"refs":[]}]}.
+Return only {"items":[{"id":"ID","classificationDecision":true,"code":null,"refs":[0,2]}]}.
 Return each required ID once. true means the category and citations are correct under the policy; false means incorrect or unsupported. The proposal and its citations are claims, not authority.
-For true, code must be null and refs must be empty, including when the title resolves a conflict.
+For both true and false, refs must cite 1-3 distinct nonempty original lines supporting your independent verdict, including a decisive scope/time limit when present. Do not copy proposal refs without checking their meaning. For true, code must be null; approval without source references is invalid.
 For false, cite 1-3 distinct nonempty original lines in refs and choose one code:
 - protection_mismatch: step 1 was applied incorrectly.
 - delivery_mismatch: step 2 or 3 was applied incorrectly, including assuming an unknown account interaction.
@@ -87,9 +91,9 @@ const examples: Array<{
   { name: '订阅续充服务', spec: '提交自己的账号续订，订阅出问题按未使用天数退款，封号不保。',
     kind: 'top_up', refs: [1], proposed: 'short_term',
     review: { classificationDecision: false, code: 'protection_mismatch', refs: [1] } },
-  { name: '二日体验账号', spec: '卖家提供账号，使用与订阅质保均为2天。',
-    kind: 'short_term', refs: [1], proposed: 'short_term',
-    review: { classificationDecision: true, code: null, refs: [] } },
+  { name: '长效会员成品，不踢，质保空间', spec: '卖家交付账密；仅下单一小时内保空间，超时无售后。',
+    kind: 'short_term', refs: [1], proposed: 'account',
+    review: { classificationDecision: false, code: 'protection_mismatch', refs: [1] } },
   { name: '独享订阅成品', spec: '卖家交付独享账号，订阅保30天，首登只保10分钟。',
     kind: 'account', refs: [1], proposed: 'top_up',
     review: { classificationDecision: false, code: 'delivery_mismatch', refs: [0, 1] } },
@@ -98,10 +102,10 @@ const examples: Array<{
     review: { classificationDecision: false, code: 'delivery_mismatch', refs: [0, 1] } },
   { name: '优惠权益续订', spec: '给买家账号续订，须账号已获得官方五折订阅资格，质保本单整个订阅期。',
     kind: 'top_up_half_price', refs: [1], proposed: 'top_up_half_price',
-    review: { classificationDecision: true, code: null, refs: [] } },
-  { name: '会员兑换凭证', spec: '质保订阅30天，发CDK，自助兑换。',
+    review: { classificationDecision: true, code: null, refs: [1] } },
+  { name: '三个月会员代充，质保一次订阅', spec: '买家提供账号，发CDK自助开通；仅保开通成功，之后掉订阅无质保。',
     kind: 'short_term', refs: [1], proposed: 'top_up',
-    review: { classificationDecision: false, code: 'delivery_mismatch', refs: [1] } },
+    review: { classificationDecision: false, code: 'protection_mismatch', refs: [1] } },
 ];
 function promptExamples(review: boolean): string {
   const batches = Array.from({ length: Math.ceil(examples.length / MEMBERSHIP_FEATURE_MAX_ITEMS) }, (_, index) =>
@@ -234,11 +238,11 @@ export function assertMembershipFeatureReviewFeedback(value: unknown, input?: Ta
   if (Object.keys(feedback).length !== 3 || !['classificationDecision', 'code', 'refs'].every(key => Object.hasOwn(feedback, key))
     || typeof feedback.classificationDecision !== 'boolean' || !Array.isArray(feedback.refs)) throw new Error('Membership review feedback is invalid');
   if (feedback.classificationDecision) {
-    if (feedback.code !== null || feedback.refs.length) throw new Error('Approved membership must not contain rejection feedback');
+    if (feedback.code !== null) throw new Error('Approved membership must not contain a rejection code');
   } else {
     if (!MEMBERSHIP_REVIEW_CODES.includes(feedback.code as typeof MEMBERSHIP_REVIEW_CODES[number])) throw new Error('Membership review code is invalid');
-    assertMembershipFeatureRefs(feedback.refs, input);
   }
+  assertMembershipFeatureRefs(feedback.refs, input);
 }
 
 export function needsMembershipFeatureRepair(decision: TagExtractionDecision): boolean {

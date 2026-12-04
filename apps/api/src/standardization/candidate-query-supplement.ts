@@ -23,6 +23,12 @@ export function candidateQuerySupplement(query: CandidateSearchQuery): string | 
       .replace(/(?<![a-z])(?:google|gmail|gamil|outlook|hotmail|icloud)|谷歌/gu, (brand, offset: number, text: string) =>
         /^\s*(?:邮箱|邮件|登录邮箱)/u.test(text.slice(offset + brand.length)) ? '' : brand);
     if (!OTHER_PLATFORM.test(subscription) && !/(?<![a-z])cc(?![a-z])|谷歌|未知品牌/u.test(subscription)) {
+      if (/(?:不是|并非|不含|非)\s*(?:team|business)(?![a-z])/u.test(subscription)) return undefined;
+      // 比较档位只影响召回提示，不改写原文，也不消除并列售卖的套餐。
+      subscription = subscription
+        .replace(/(?:平替|相当于|媲美|对标)\s*(?:plus|pro|max|team|business)(?![a-z]|\s*\d+(?:\.\d+)?\s*[x×倍])/giu, '')
+        .replace(/(?:额度|配额|用量)(?:与|和)\s*(?:plus|pro|max|team|business)(?![a-z])\s*(?:一样|相同|相当)/giu, '')
+        .replace(/(?:不是|并非|不含)\s*\d+(?:\.\d+)?\s*[x×倍]/giu, '');
       if (/(?<![a-z])(?:team|business)(?![a-z])/u.test(subscription)) {
         subscription = subscription
           .replace(/(?:额度|配额|用量)(?:是|为)?\s*plus\s*(?:的)?\s*(?:两|2|双)倍/gu, '')

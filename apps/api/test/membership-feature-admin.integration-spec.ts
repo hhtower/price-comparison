@@ -94,7 +94,7 @@ test('feature admin previews published AI products, creates a separate job and e
     reference_snapshot: jsonb({ reviewStage: 'review' }),
     validated_decision: jsonb({ items: [{
       productId: String(member.input_id), tags: [], rejectedTags: [], membershipKind: 'account', membershipRefs: [0], reviewed: true, classificationReviewed: true,
-      membershipReview: { classificationDecision: true, code: null, refs: [] },
+      membershipReview: { classificationDecision: true, code: null, refs: [0] },
     }] }),
   }).execute();
   const audit = await adminController.featureAudit(String(jobId), String(item.id));
@@ -105,7 +105,7 @@ test('feature admin previews published AI products, creates a separate job and e
   assert.equal(audit.batches[0].classification_feedback, null);
   assert.equal(audit.batches[1].proposed_membership_kind, 'account');
   assert.equal(audit.batches[1].classification_decision, true);
-  assert.deepEqual(audit.batches[1].classification_feedback, { classificationDecision: true, code: null, refs: [] });
+  assert.deepEqual(audit.batches[1].classification_feedback, { classificationDecision: true, code: null, refs: [0] });
   for (const [output, accepted, rejected] of [
     [{ ...historicalOutput, classification: null }, 0, 0],
     [{ ...historicalOutput, outcome: 'skipped' }, 0, 0],

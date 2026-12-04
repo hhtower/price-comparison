@@ -17,13 +17,13 @@ import {
 // Synthetic protocol controls, never persisted or presented as model observations.
 const generation = (membershipKind: string, refs = [0, 1], id = '1') =>
   JSON.stringify({ items: [{ id, refs, membershipKind }] });
-const review = (classificationDecision: boolean, code: string | null, refs = classificationDecision ? [] : [0, 1]) =>
+const review = (classificationDecision: boolean, code: string | null, refs = [0, 1]) =>
   JSON.stringify({ items: [{ id: '1', classificationDecision, code, refs }] });
 const accepted = { id: '101', generation: generation('top_up'), review: review(true, null) };
 const total = membershipFeatureCases.length;
 
 test('offline fixtures retain legacy IDs and diagnostic expectations separately from online examples', () => {
-  assert.equal(total, 41);
+  assert.equal(total, 49);
   assert.deepEqual(membershipFeatureCases.slice(0, 29).map(item => item.id), Array.from({ length: 29 }, (_, index) => String(index + 101)));
   assert.equal(new Set(membershipFeatureCases.map(item => item.id)).size, membershipFeatureCases.length);
   for (const item of membershipFeatureCases) {
@@ -57,6 +57,14 @@ test('corrected offers and near neighbors have explicit offline labels and score
     { id: '139', expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'delivery_mismatch' },
     { id: '140', expectedKind: 'top_up', proposedKind: 'top_up_half_price', reviewCode: 'delivery_mismatch' },
     { id: '141', expectedKind: 'top_up', proposedKind: 'top_up_half_price', reviewCode: 'delivery_mismatch' },
+    { id: '142', expectedKind: 'short_term', proposedKind: 'top_up', reviewCode: 'protection_mismatch' },
+    { id: '143', expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch' },
+    { id: '144', expectedKind: 'account', proposedKind: 'short_term', reviewCode: 'protection_mismatch' },
+    { id: '145', expectedKind: 'top_up', proposedKind: 'short_term', reviewCode: 'protection_mismatch' },
+    { id: '146', expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch' },
+    { id: '147', expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch' },
+    { id: '148', expectedKind: 'account', proposedKind: 'account', reviewCode: null },
+    { id: '149', expectedKind: 'short_term', proposedKind: 'top_up', reviewCode: 'protection_mismatch' },
   ];
   for (const expected of expectations) {
     const fixture = membershipFeatureCases.find(item => item.id === expected.id);
@@ -66,14 +74,14 @@ test('corrected offers and near neighbors have explicit offline labels and score
   }
   // Deliberately wrong synthetic classifications test scoring, not model accuracy.
   const report = evaluateMembershipFeatures({ cases: expectations.map(item => ({
-    id: item.id, generation: generation(item.proposedKind), review: review(false, item.reviewCode),
+    id: item.id, generation: generation(item.proposedKind), review: review(item.reviewCode === null, item.reviewCode),
   })) });
   for (const expected of expectations) {
     const row = report.cases.find(item => item.id === expected.id)!;
     assert.equal(row.status, 'valid', expected.id);
-    assert.equal(row.classificationCorrect, false, expected.id);
+    assert.equal(row.classificationCorrect, expected.expectedKind === expected.proposedKind, expected.id);
     assert.equal(row.reviewCorrect, true, expected.id);
-    assert.equal(row.passed, false, expected.id);
+    assert.equal(row.passed, expected.expectedKind === expected.proposedKind, expected.id);
     assert.deepEqual(row.proposalRefs, [0, 1]);
     assert.equal(row.split, expected.id === '117' ? 'regression' : 'heldOut');
   }
@@ -131,7 +139,7 @@ test('held-out scores exclude examples that appeared in the previous prompt', ()
     { id: '130', generation: generation('top_up'), review: review(false, 'protection_mismatch') },
   ] });
   assert.deepEqual(report.splits.regression, { total: 29, provided: 1, classificationCorrect: 1, reviewCorrect: 1, passed: 1 });
-  assert.deepEqual(report.splits.heldOut, { total: 12, provided: 1, classificationCorrect: 1, reviewCorrect: 1, passed: 1 });
+  assert.deepEqual(report.splits.heldOut, { total: 20, provided: 1, classificationCorrect: 1, reviewCorrect: 1, passed: 1 });
   assert.deepEqual(report.cases.filter(item => item.split === 'heldOut').map(item => item.id), MEMBERSHIP_FEATURE_HELD_OUT_IDS);
 });
 
@@ -153,7 +161,7 @@ test('protocol failures are isolated by stage and reject invalid JSON, IDs, refs
     { id: '102', generation: generation('top_up'), review: review(false, 'delivery_mismatch', [2]) },
     { id: '103', generation: generation('account', [0, 1], '103'), review: '{"items":[]}' },
     { id: '104', generation: generation('rental', [2]), review: review(true, 'delivery_mismatch') },
-    { id: '105', generation: generation('invalid'), review: '{"items":[{"id":"1","classificationDecision":true,"code":null,"refs":[],"extra":1}]}' },
+    { id: '105', generation: generation('invalid'), review: '{"items":[{"id":"1","classificationDecision":true,"code":null,"refs":[0],"extra":1}]}' },
     { id: '106', generation: generation('short_term', [0, 0]), review: review(false, 'invalid') },
   ] });
   assert.deepEqual(report.protocolErrors, { cases: 6, generation: 5, review: 5 });

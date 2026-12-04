@@ -28,9 +28,9 @@ test('feature evidence removes category metadata, preserves complete original li
   assert.deepEqual(review.proposals.items.map((item: { id: string }) => item.id), ['1', '2']);
   const output = { items: [{ id: '2', refs: [1], membershipKind: 'rental' }, { id: '1', refs: [3], membershipKind: 'account' }] };
   assert.deepEqual(parseMembershipFeatureResponse(JSON.stringify(output), inputs).items.map(item => item.id), ['8', inputs[0]!.id]);
-  assert.deepEqual(parseMembershipFeatureReviewResponse('{"items":[{"id":"2","classificationDecision":false,"code":"source_conflict","refs":[1]},{"id":"1","classificationDecision":true,"code":null,"refs":[]}]}', inputs).items,
+  assert.deepEqual(parseMembershipFeatureReviewResponse('{"items":[{"id":"2","classificationDecision":false,"code":"source_conflict","refs":[1]},{"id":"1","classificationDecision":true,"code":null,"refs":[0]}]}', inputs).items,
     [{ id: '8', classificationDecision: false, code: 'source_conflict', refs: [1] },
-      { id: inputs[0]!.id, classificationDecision: true, code: null, refs: [] }]);
+      { id: inputs[0]!.id, classificationDecision: true, code: null, refs: [0] }]);
   assert.deepEqual({ inputs, proposals }, before);
 });
 

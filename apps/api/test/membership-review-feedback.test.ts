@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildMembershipFeatureRequest, parseMembershipFeatureReviewResponse } from '../src/ai/membership-feature-request.js';
 const inputs = [{ id: '42', name: 'Monthly account', spec: 'Seller account. Warranty: first login only.' }];
+test('approved membership review must independently cite nonempty source evidence', () => {
+  const approved = (refs: unknown) => JSON.stringify({ items: [{ id: '1', classificationDecision: true, code: null, refs }] });
+  assert.deepEqual(parseMembershipFeatureReviewResponse(approved([1]), inputs).items[0],
+    { id: '42', classificationDecision: true, code: null, refs: [1] });
+  for (const refs of [[], [99], [0, 0], ['1']])
+    assert.throws(() => parseMembershipFeatureReviewResponse(approved(refs), inputs));
+});
 test('membership review requires a diagnostic and source references for a rejection', () => {
   const result = parseMembershipFeatureReviewResponse(JSON.stringify({ items: [{
     id: '1', classificationDecision: false, code: 'protection_mismatch', refs: [1],
@@ -12,7 +19,7 @@ test('membership review requires a diagnostic and source references for a reject
     { classificationDecision: false, code: 'protection_mismatch', refs: [9] },
     { classificationDecision: false, code: 'invented', refs: [0] },
     { classificationDecision: true, code: 'protection_mismatch', refs: [0] },
-    { classificationDecision: true, code: null, refs: [0] },
+    { classificationDecision: true, code: null, refs: [] },
     { classificationDecision: false },
   ]) assert.throws(() => parseMembershipFeatureReviewResponse(JSON.stringify({ items: [{ id: '1', ...feedback }] }), inputs));
 });

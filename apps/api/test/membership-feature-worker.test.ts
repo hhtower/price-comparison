@@ -26,10 +26,10 @@ const extraction = { items: [
 const proposals = { items: extraction.items.map((item, i) => ({ ...item, id: payloads[i]!.id, tags: [] })) };
 // Review order deliberately differs from the inputs and checkpoint proposals.
 const review = { items: [
-  { id: '4', classificationDecision: true, code: null, refs: [] },
+  { id: '4', classificationDecision: true, code: null, refs: [0] },
   { id: '2', classificationDecision: false, code: 'source_conflict', refs: [1] },
-  { id: '1', classificationDecision: true, code: null, refs: [] },
-  { id: '3', classificationDecision: true, code: null, refs: [] },
+  { id: '1', classificationDecision: true, code: null, refs: [0] },
+  { id: '3', classificationDecision: true, code: null, refs: [0] },
 ] };
 const extracted = [
   { productId: 11n, tags: [], rejectedTags: [], membershipKind: 'account', membershipRefs: [0, 1] },
@@ -40,7 +40,7 @@ const extracted = [
 const reviewed = extracted.map(item => ({ ...item, reviewed: true, classificationReviewed: item.productId !== 12n,
   membershipReview: item.productId === 12n
     ? { classificationDecision: false, code: 'source_conflict', refs: [1] }
-    : { classificationDecision: true, code: null, refs: [] } }));
+    : { classificationDecision: true, code: null, refs: [0] } }));
 const previousDecisions: TagExtractionDecision[] = extracted.map(item => ({ ...item, membershipKind: 'short_term',
   reviewed: true, classificationReviewed: false,
   membershipReview: { classificationDecision: false, code: 'protection_mismatch', refs: [1] } }));
@@ -152,7 +152,7 @@ for (const stage of ['generate', 'review', 'repair'] as const) {
       invalid.push(['legacy boolean-only verdict', { items: review.items.map(({ id, classificationDecision }) => ({ id, classificationDecision })) }]);
       for (const feedback of [
         { classificationDecision: true, code: 'delivery_mismatch', refs: [] },
-        { classificationDecision: true, code: null, refs: [1] },
+        { classificationDecision: true, code: null, refs: [] },
         { classificationDecision: false, code: null, refs: [1] },
         { classificationDecision: false, code: 'other', refs: [1] },
         { classificationDecision: false, code: 'evidence_mismatch', refs: [] },

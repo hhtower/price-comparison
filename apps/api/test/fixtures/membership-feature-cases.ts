@@ -1,9 +1,10 @@
 import type { MembershipKind } from '@price-comparison/catalog/membership-policy';
 import type { MembershipFeatureReviewFeedback } from '../../src/ai/membership-feature-request.js';
 
-export const MEMBERSHIP_FEATURE_FIXTURE_VERSION = 'membership-feature-cases-20261201-v2';
+export const MEMBERSHIP_FEATURE_FIXTURE_VERSION = 'membership-feature-cases-20261204-v3';
 export const MEMBERSHIP_FEATURE_HELD_OUT_IDS: readonly string[] = [
   '130', '131', '132', '133', '134', '135', '136', '137', '138', '139', '140', '141',
+  '142', '143', '144', '145', '146', '147', '148', '149',
 ];
 
 export interface MembershipFeatureCase {
@@ -234,5 +235,53 @@ export const membershipFeatureCases: readonly MembershipFeatureCase[] = [
     spec: '本店服务售价打五折，给买家现有账号续费一个月，质保订阅30天。',
     expectedKind: 'top_up', proposedKind: 'top_up_half_price', reviewCode: 'delivery_mismatch',
     reason: '半价修饰商家服务售价，未声明买家账号享有半价订阅权益；没有显式免除资格也不能推断资格要求。',
+  },
+  {
+    id: '142', name: '季度订阅代开 质保一次成功',
+    spec: '提交买家账号开通，只有开通成功保障，订阅随时可能掉，成功之后无售后。',
+    expectedKind: 'short_term', proposedKind: 'top_up', reviewCode: 'protection_mismatch',
+    reason: '季度是名义订阅期，一次开通不覆盖之后的订阅存续。',
+  },
+  {
+    id: '143', name: '长效团队成品 保空间 不踢',
+    spec: '交付账号密码2FA；空间仅下单后两小时内保障，超过时限概不负责。',
+    expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch',
+    reason: '长效和不踢没有明确保障时长，正文两小时限定仍适用。',
+  },
+  {
+    id: '144', name: 'Team标准账号平替Plus 质保25天',
+    spec: '发卖家的账号密码2FA。封号补两次，空间失效按剩余天数退款。',
+    expectedKind: 'account', proposedKind: 'short_term', reviewCode: 'protection_mismatch',
+    reason: '明确25天保障及卖家账号；有限补号次数不抹掉持续保障。',
+  },
+  {
+    id: '145', name: '自有账号订阅续费',
+    spec: '买家提供自己的账号，质保本单整个订阅周期，失效按未使用天数退款；个人封号不保。',
+    expectedKind: 'top_up', proposedKind: 'short_term', reviewCode: 'protection_mismatch',
+    reason: '无须凭空要求数字天数，完整周期及未用天数补偿能证明订阅保障。',
+  },
+  {
+    id: '146', name: '团队成品 保空间30天',
+    spec: '只保证团队空间仍存在，不保证账号可以登录或会员订阅可用，掉订阅和无法使用均不补不退。',
+    expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch',
+    reason: '30天修饰空间存在，不是购买的订阅或持续使用权；保障对象不符合。',
+  },
+  {
+    id: '147', name: '年度订阅成品',
+    spec: '卖家交付独享账号。仅保第一次登录成功，首登后不保证后续订阅；一年是账号标称到期日。',
+    expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch',
+    reason: '首登完成保障不能用一年订阅寿命扩成一年持续保障。',
+  },
+  {
+    id: '148', name: '独享成品号 订阅保障25天',
+    spec: '交付卖家账号；订阅失效补足剩余天数。首登问题请一小时内反馈，个人违规封号不保。',
+    expectedKind: 'account', proposedKind: 'account', reviewCode: null,
+    reason: '独立的首登期限和封号免责不取消明示25天订阅保障。',
+  },
+  {
+    id: '149', name: '会员充值服务 质保订阅',
+    spec: '给买家自己的账号开通；此处质保仅指一次开通成功，成功后服务结束，后来掉订阅无售后。',
+    expectedKind: 'short_term', proposedKind: 'top_up', reviewCode: 'protection_mismatch',
+    reason: '标题没有明确持续周期，正文具体限定的是开通事件，不能扩大为整个订单期。',
   },
 ];

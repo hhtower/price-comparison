@@ -166,7 +166,7 @@ for (const kind of ['membership_features', 'tag_extraction', 'text_review'] as c
         ? { subscription_warranty: 14, subscription_warranty_t: 'day', usage_warranty: null, usage_warranty_t: null }
         : { items: [kind === 'membership_features' ? sends === 1
           ? { id: '1', membershipKind: 'account', refs: [0] }
-          : { id: '1', classificationDecision: true, code: null, refs: [] }
+          : { id: '1', classificationDecision: true, code: null, refs: [0] }
           : kind === 'tag_extraction' ? sends === 2 ? { id: String(f.id), tags: [] }
             : { id: String(f.id), accepted: [], complete: true, feedback: '' }
           : { id: String(f.id), textReview: {

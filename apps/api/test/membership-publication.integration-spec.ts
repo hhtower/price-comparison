@@ -106,7 +106,7 @@ function reviewedFeature(task: Awaited<ReturnType<typeof featureTask>>, kind: Me
   tags: TagExtractionDecision['tags'] = []): TagExtractionDecision {
   return { productId: task.input.input_id, tags, rejectedTags: [], reviewed: true,
     membershipKind: kind, membershipRefs: [0], classificationReviewed: true,
-    membershipReview: { classificationDecision: true, code: null, refs: [] } };
+    membershipReview: { classificationDecision: true, code: null, refs: [0] } };
 }
 
 async function saveFeature(task: Awaited<ReturnType<typeof featureTask>>, kind: MembershipKind, classificationReviewed = true,
@@ -115,7 +115,7 @@ async function saveFeature(task: Awaited<ReturnType<typeof featureTask>>, kind: 
   await seedAttributePublication(db, task.batch.id,
     [{ ...reviewed, membershipKind: kind, classificationReviewed, membershipReview: {
       classificationDecision: classificationReviewed, code: classificationReviewed ? null : 'source_conflict',
-      refs: classificationReviewed ? [] : [0],
+      refs: [0],
     } }]);
   await task.repo.publishTagExtractionBatch(task.batch.id, task.claim);
 }
@@ -189,7 +189,7 @@ test('compact feature batch streams extraction and mixed review through real che
     { id: '1', refs: [0], membershipKind: 'account' },
   ] };
   const review = { items: [
-    { id: '1', classificationDecision: true, code: null, refs: [] },
+    { id: '1', classificationDecision: true, code: null, refs: [0] },
     { id: '2', classificationDecision: false, code: 'source_conflict', refs: [0] },
   ] };
   async function claimBatch(batchId: bigint): Promise<ClaimedJob> {
@@ -276,7 +276,7 @@ test('compact feature batch streams extraction and mixed review through real che
   ]);
   for (const [productId, kind, decision] of [[accepted.product.id, 'account', true], [rejected.product.id, 'rental', false]] as const) {
     const audit = await repo.tagProductAudit(job.id, productId);
-    assert.deepEqual(audit.member.output.review, { mode: 'membership_binary', decision, code: decision ? null : 'source_conflict', refs: decision ? [] : [0] });
+    assert.deepEqual(audit.member.output.review, { mode: 'membership_binary', decision, code: decision ? null : 'source_conflict', refs: [0] });
     assert.equal(audit.member.output.classificationReviewed, decision);
     assert.equal(audit.batches[0].proposed_membership_kind, kind);
     assert.equal(audit.batches[1].classification_decision, decision);
@@ -433,7 +433,7 @@ test('first empty-fact short-term classification is updated, repeated kind uncha
     assert.deepEqual(snapshot?.tags, []);
     const result = await task.repo.tagProductAudit(task.job.id, f.product.id);
     assert.equal(result.member.output.outcome, outcome);
-    assert.deepEqual(result.member.output.review, { mode: 'membership_binary', decision: approved, code: approved ? null : 'source_conflict', refs: approved ? [] : [0] });
+    assert.deepEqual(result.member.output.review, { mode: 'membership_binary', decision: approved, code: approved ? null : 'source_conflict', refs: [0] });
     assert.equal(result.member.output.textReview, undefined);
     const listed = await task.repo.listTagJobResults({ jobId: task.job.id, limit: 10 });
     assert.equal(listed.items[0]?.acceptedCount, Number(approved));

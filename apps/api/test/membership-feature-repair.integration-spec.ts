@@ -103,7 +103,7 @@ const reference = (batch: { reference_snapshot: JsonValue }) => batch.reference_
 const rejected = (code: MembershipFeatureReviewFeedback['code']) => ({
   id: '1', classificationDecision: false, code, refs: [1],
 });
-const approved = { id: '1', classificationDecision: true, code: null, refs: [] };
+const approved = { id: '1', classificationDecision: true, code: null, refs: [0] };
 
 async function beginReview(count = 1) {
   const f = await fixture(count);
@@ -166,7 +166,7 @@ for (const code of ['protection_mismatch', 'delivery_mismatch', 'evidence_mismat
     const product = await db.selectFrom('products').selectAll().where('id', '=', f.products[0]!.id).executeTakeFirstOrThrow();
     assert.equal(readCurrentMembershipFeatures(product.membership_features, await withMembershipSource(db, product))?.decision.kind, 'account');
     const audit = await restarted.tagProductAudit(f.job.id, product.id);
-    assert.deepEqual(audit.member.output.review, { mode: 'membership_binary', decision: true, code: null, refs: [] });
+    assert.deepEqual(audit.member.output.review, { mode: 'membership_binary', decision: true, code: null, refs: [0] });
     assert.equal(audit.member.output.outcome, 'updated');
     const batches = await f.batches();
     assert.equal(batches.length, 4);
@@ -224,7 +224,7 @@ test('review checkpoint rejects changed proposals and legacy feedback atomically
   const input = await f.repo.getTagExtractionBatchInputs(f.review.id);
   const decision: TagExtractionDecision = {
     productId: input.inputs[0]!.productId, tags: [], rejectedTags: [], membershipKind: 'short_term', membershipRefs: [0, 1],
-    reviewed: true, classificationReviewed: true, membershipReview: { classificationDecision: true, code: null, refs: [] },
+    reviewed: true, classificationReviewed: true, membershipReview: { classificationDecision: true, code: null, refs: [0] },
   };
   const before = await f.batches();
   for (const changed of [
