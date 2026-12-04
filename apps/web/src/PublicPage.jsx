@@ -471,7 +471,7 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, b
           <span className="offer-shop-identity"><span className={`offer-rank ${rankClass}`} aria-label={`第 ${rank} 条报价`}>{rank}</span><span className="offer-shop">{offer.shop || '未知商铺'}</span><ShopScore offer={offer} /><ShopBadge offer={offer} /></span>
           <span className="offer-availability">
             <span className="offer-stock" data-available={offer.inStock !== false} title="采集时显示有货，实际库存以商家页面为准">{offer.inStock !== false && Number.isSafeInteger(offer.stockQuantity) && offer.stockQuantity > 0 ? `库存 ${offer.stockQuantity}` : '有货'}</span>
-            {Number.isSafeInteger(offer.soldCount) && offer.soldCount >= 0 ? <span className="offer-sales" title="商家公示商品总销量，仅供参考">已售 {offer.soldCount.toLocaleString('zh-CN')}</span> : null}
+            {Number.isSafeInteger(offer.soldCount) && offer.soldCount > 0 ? <span className="offer-sales" title="商家公示商品总销量，仅供参考">已售 {offer.soldCount.toLocaleString('zh-CN')}</span> : null}
           </span>
           <span className="offer-updated">{formatRelativeTime(offer.capturedAt)}</span>
         </span>

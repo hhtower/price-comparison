@@ -65,6 +65,27 @@ test('catcard expands every spec product and never copies aggregated display pri
   assert.ok(!JSON.stringify(b.sourceData).includes('1193'));
 });
 
+test('catcard keeps each detail sales counter instead of catalog or specification group totals', async () => {
+  const rows = await run(api({ catalog: [grouped({ sales_count: 1193 })], details: new Map([
+    [62, groupedDetail(62, { sales_count: 17 })],
+    [61, groupedDetail(61, { sales_count: 23 })],
+  ]) }));
+  assert.deepEqual(rows.map(row => row.soldCount), [17, 23]);
+});
+
+for (const [value, expected] of [
+  [386, 386], ['27', 27], [0, 0], ['0', 0], [null, null], [undefined, null],
+  ['', null], [-1, null], [1.5, null], [true, null], ['unknown', null],
+  [Number.MAX_SAFE_INTEGER + 1, null],
+]) {
+  test(`catcard preserves valid public sales and leaves invalid counters unknown: ${String(value)}`, async () => {
+    const fetchImpl = api({ details: new Map([[44, product(44, { sales_count: value })]]) });
+    for (const rows of [await run(fetchImpl), await probe(shop, fetchImpl)]) {
+      assert.equal(rows[0].soldCount, expected);
+    }
+  });
+}
+
 test('catcard groups specification details by their raw catalog parent and rejects conflicting evidence', async () => {
   const { captureRatingText, buildRatingManifest } = await import('../src/platforms/source-evidence.js');
   const title = '  【中转站额度】\n', body = ' <p>Full\n\nbody</p> ';

@@ -1,4 +1,4 @@
-import { buildSourceEvidence, captureRatingText, rawProductContent } from './source-evidence.js';
+import { buildSourceEvidence, captureRatingText, rawProductContent, publicSoldCount } from './source-evidence.js';
 import { specificationText } from '../products/product-spec.js';
 
 export const id = 'catcard';
@@ -117,6 +117,7 @@ async function detail(shop, entry, categories, fetchImpl, signal) {
     imageUrl: image && ['http:', 'https:'].includes(image.protocol) ? image.href : null,
     inStock: item.stock > 0 && !item.supply_paused,
     stockQuantity: item.stock,
+    soldCount: publicSoldCount(item.sales_count),
   };
 }
 

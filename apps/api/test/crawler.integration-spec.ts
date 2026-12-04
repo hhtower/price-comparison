@@ -135,6 +135,10 @@ describe('complete shop snapshot synchronization', () => {
             return new Response(null, { status: 302, headers: { location: `https://${target}/moved${url.pathname}` } });
           }
           assert.equal(url.hostname, 'third-storefront.example');
+          // Later runs reuse the public route; make that destination redirect to the private target.
+          if (target === 'private-storefront.example') {
+            return new Response(null, { status: 302, headers: { location: `https://${target}${url.pathname}` } });
+          }
           if (url.pathname.endsWith('/goods/list')) return Response.json({ code: 1, data: { list: [listing('redirected', 'ChatGPT Plus', 12)] } });
           if (url.pathname.endsWith('/shop/detail')) return Response.json({ code: 1, data: {
             shop_alias: body.shop_no, merchant: { deposit_money: '100.00', sales_count_text: '1000人付款' },
@@ -271,6 +275,32 @@ describe('complete shop snapshot synchronization', () => {
       const page = await new CatalogRepository(database).search({ shopId: String(s.id), tags: [], limit: 10 });
       if (quantity === 0) assert.equal(page.items.length, 0);
       else assert.equal(page.items[0]?.offers[0]?.stockQuantity, quantity < 0 ? null : quantity);
+    }
+  });
+
+  test('16688 payment text becomes numeric sales through persistence and every quote view', async () => {
+    const s = await shop();
+    const first = [{ ...listing('sales-text'), sales_count_text: '29人付款' }];
+    await refresh(s.id, first);
+    const original = await publish(s.id, 'sales-text');
+    for (const [text, expected] of [['29人付款', 29], ['2人付款', 2], ['0人付款', 0], ['', null]] as const) {
+      const items = [{ ...listing('sales-text'), sales_count_text: text }];
+      await refresh(s.id, items);
+      const product = await database.selectFrom('products').selectAll().where('id', '=', original.id).executeTakeFirstOrThrow();
+      assert.equal(product.content_version, original.content_version);
+      assert.equal((await database.selectFrom('offers').select('sold_count')
+        .where('product_id', '=', original.id).executeTakeFirstOrThrow()).sold_count, expected === null ? null : BigInt(expected));
+      await publishChanges();
+      const repository = new CatalogRepository(database);
+      const standardProductId = (await repository.search({ shopId: String(s.id), tags: [], limit: 10 })).items[0]!.id;
+      for (const detailKind of [undefined, 'offers', 'shops'] as const) {
+        const page = await repository.search({ standardProductId, shopId: String(s.id), tags: [], limit: 10, detailKind });
+        const item = page.items[0]!;
+        assert.equal(item.offers[0]?.soldCount, expected);
+        if (detailKind) assert.equal(item.detail?.kind, detailKind);
+        if (item.detail?.kind === 'offers') assert.equal(item.detail.entries[0]?.soldCount, expected);
+        if (item.detail?.kind === 'shops') assert.equal(item.detail.entries[0]?.offer.soldCount, expected);
+      }
     }
   });
 

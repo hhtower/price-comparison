@@ -1,4 +1,4 @@
-import { buildSourceEvidence, specificationText, captureRatingText, rawProductContent } from './source-evidence.js';
+import { buildSourceEvidence, specificationText, captureRatingText, rawProductContent, publicSoldCount } from './source-evidence.js';
 import { observeShop } from './shop-observation.js';
 import { collectSettlements, settlementJson, minimumPurchaseQuantity, usablePaymentChannel } from './settlement.js';
 import { PLATFORM_16688_HOSTS } from './platform-host.js';
@@ -62,6 +62,8 @@ function normalizeListings(items) {
     const ratingText = captureRatingText(externalId, item.name, item.description);
     const rawStock = item.stock_available_quantity;
     const stock = typeof rawStock === 'number' || typeof rawStock === 'string' ? Number(rawStock) : NaN;
+    const paymentCount = typeof item.sales_count_text === 'string'
+      ? /^(\d+)人付款$/.exec(item.sales_count_text.trim()) : null;
     const product = {
       externalId,
       name: item.name,
@@ -76,6 +78,7 @@ function normalizeListings(items) {
       url: `https://www.16688.store/goods/${encodeURIComponent(externalId)}`,
       imageUrl: item.image || null,
       stockQuantity: Number.isSafeInteger(stock) && stock >= 0 ? stock : null,
+      soldCount: publicSoldCount(paymentCount?.[1]),
       // -1 is the platform's undisclosed quantity; an explicit sold-out flag wins.
       inStock: item.stock_available_status !== 'out' && Number.isFinite(stock)
         && (stock === -1 || stock >= (minimumPurchaseQuantity(item, 'limit_quantity') ?? 1))

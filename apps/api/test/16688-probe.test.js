@@ -26,6 +26,21 @@ function fixture(items) {
   return { calls, fetchImpl, quotes: () => calls.filter(call => call.path.endsWith('/quotePrice')) };
 }
 
+for (const [value, expected] of [
+  ['29人付款', 29], [' 2人付款 ', 2], ['0人付款', 0],
+  ['', null], [undefined, null], [null, null], [29, null], [true, null],
+  ['-1人付款', null], ['1.5人付款', null], ['1万人付款', null],
+  ['29件已售', null], ['29人付款中', null], ['9007199254740992人付款', null],
+]) {
+  test(`16688 reads only exact public product payment counts: ${String(value)}`, async () => {
+    const item = { ...listings()[0], sales_count_text: value };
+    for (const products of [
+      await crawl(null, shop, fixture([item]).fetchImpl),
+      await probe(shop, fixture([item]).fetchImpl),
+    ]) assert.equal(products[0].soldCount, expected);
+  });
+}
+
 test('16688 probe selects three listings before settlement and never observes a complete shop', async () => {
   const f = fixture(listings());
   const products = await probe(shop, f.fetchImpl);

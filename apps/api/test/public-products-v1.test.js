@@ -3,6 +3,23 @@ import assert from 'node:assert/strict';
 import { crawl, probe } from '../src/platforms/public-products-v1.js';
 import { buildSourceEvidence, captureRatingText } from '../src/platforms/source-evidence.js';
 
+for (const [sold_count, expected] of [[545, 545], ['29', 29], [0, 0], [undefined, null],
+  [null, null], ['', null], [-1, null], [1.5, null], [true, null], [Number.MAX_SAFE_INTEGER + 1, null]]) {
+  test(`public products share only the explicit parent sales counter across SKUs: ${String(sold_count)}`, async () => {
+    const item = { id: 1, slug: 'one', title: 'One', sold_count,
+      manual_stock_sold: 900, auto_stock_sold: 800,
+      skus: [2, 3].map(id => ({ id, is_active: true, stock_status: 'in_stock',
+        price_amount: '5', spec_values: {}, manual_stock_sold: 700 })) };
+    const fetchImpl = async input => Response.json({ status_code: 0,
+      data: new URL(input).search ? [item] : item,
+      pagination: { page: 1, page_size: 12, total: 1, total_page: 1 } });
+    for (const rows of [
+      await crawl(null, { url: 'https://example.test' }, fetchImpl, { settlementProductIds: new Set() }),
+      await probe({ url: 'https://example.test' }, fetchImpl),
+    ]) assert.deepEqual(rows.map(row => row.soldCount), [expected, expected]);
+  });
+}
+
 test('product links follow the storefront route while API detail paths stay unchanged', async () => {
   const item = { id: 1, slug: 'claude pro/30', title: 'Claude Pro',
     skus: [{ id: 2, is_active: true, stock_status: 'in_stock', price_amount: '5', spec_values: {} }] };

@@ -102,14 +102,17 @@ test.each([false, true])('product sales appear in previews and quote details (me
   expect(await within(dialog).findAllByText('已售 1,234')).toHaveLength(5);
 });
 
-test.each([0, null, undefined, -1, 1.5, '16', Number.MAX_SAFE_INTEGER + 1])('sales distinguish zero from missing or invalid values: %s', async soldCount => {
+test.each([0, null, undefined, -1, 1.5, '16', Number.MAX_SAFE_INTEGER + 1])('zero, missing and invalid sales stay hidden in previews and details: %s', async soldCount => {
   mount(false, undefined, true, 16, 'estimated', soldCount);
   const trigger = await screen.findByRole('button', { name: 'ChatGPT Plus' });
   fireEvent.click(trigger);
   const card = within(trigger.closest('article'));
-  if (soldCount === 0) expect(card.getAllByText('已售 0')).toHaveLength(4);
-  else expect(card.queryByText(/^已售/)).not.toBeInTheDocument();
+  expect(card.queryByText(/^已售/)).not.toBeInTheDocument();
   expect(card.queryByText('销量未提供')).not.toBeInTheDocument();
+  fireEvent.click(card.getByRole('button', { name: '9 条报价' }));
+  const dialog = await screen.findByRole('dialog', { name: 'ChatGPT Plus · 报价' });
+  await within(dialog).findAllByText('库存 16');
+  expect(within(dialog).queryByText(/^已售/)).not.toBeInTheDocument();
 });
 
 test('all products start collapsed with prices and counts, then independently show at most four quotes', async () => {

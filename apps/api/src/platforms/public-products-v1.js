@@ -1,4 +1,4 @@
-import { buildSourceEvidence, captureRatingText, rawProductContent, settlementEvidence } from './source-evidence.js';
+import { buildSourceEvidence, captureRatingText, rawProductContent, settlementEvidence, publicSoldCount } from './source-evidence.js';
 import { collectSettlements, minimumPurchaseQuantity, settlementJson, settlementCents, SettlementUnavailableError } from './settlement.js';
 import { isDeepStrictEqual } from 'node:util';
 import { specificationText } from '../products/product-spec.js';
@@ -121,6 +121,7 @@ function normalizeProduct(item, shop) {
       sourceCategory: localized(item.category?.name), sourceData, price,
       url: new URL(`${productPathPrefix(shop)}${encodeURIComponent(item.slug)}`, shop.url).href,
       imageUrl: image && ['https:', 'http:'].includes(image.protocol) ? image.href : null,
+      soldCount: publicSoldCount(item.sold_count),
       inStock: item.is_sold_out !== true && item.stock_status !== 'out_of_stock' && sku.is_sold_out !== true && available,
       stockQuantity: sku.stock_quantity_hidden !== true && item.stock_quantity_hidden !== true
         && sku.stock_status !== 'unlimited' && item.stock_status !== 'unlimited'

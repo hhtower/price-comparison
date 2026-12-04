@@ -24,6 +24,31 @@ const checkout = (slug = 'chatgpt-pro-5x-warranty') => `<html><body>
       <span>USDT(Polygon)</span><small>¥685.00 · 免手续费</small>
     </button>
   </form></body></html>`;
+
+for (const [summary, expected] of [
+  ['<small>销量 <!-- -->5258</small>', 5258],
+  ['<small>销量 0</small>', 0],
+  ['<small>销量 -1</small>', null],
+  ['<small>销量 1.5</small>', null],
+  ['<small>销量 9007199254740992</small>', null],
+  ['<small>库存 29</small><small>已售罄</small>', null],
+  ['<small>销量 29</small><small>销量 30</small>', null],
+  ['', null],
+]) {
+  test(`xingbao reads only the product summary sales counter: ${summary}`, async () => {
+    const { crawl, probe } = await import('../src/platforms/xingbao.js');
+    const html = product('x').replace('</html>', `<body>
+      <small>销量 9999</small><p>最近销量 8888</p>
+      <div class="other-glass-summary-grid"><small>销量 7777</small></div>
+      <div class="glass-summary-grid extra">${summary}</div></body></html>`);
+    const fixture = network({ slugs: ['x'], home: '<html><a href="/products/x">Product</a></html>', pages: { x: html } });
+    for (const rows of [
+      await crawl(null, shop, fixture.fetch, { settlementProductIds: new Set() }),
+      await probe(shop, fixture.fetch),
+    ]) assert.equal(rows[0].soldCount, expected);
+  });
+}
+
 function network({ slugs = ['chatgpt-plus-cover', 'claude-pro-ni'], pages = {}, home = product('chatgpt-plus-cover') } = {}) {
   const calls = [];
   const byPath = { '/sitemap.xml': sitemap(slugs), '/': home, ...pages };

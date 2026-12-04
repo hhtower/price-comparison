@@ -25,7 +25,7 @@ test('16688 crawl reads products from the goods API', async () => {
   assert.deepEqual(JSON.parse(request.options.body), { shop_no: 'S620172', sort: 'default' });
   assert.deepEqual(products, [{
     externalId: 'G1', name: '商品 A', sourceName: '商品 A', description: '', spec: '', price: 12.5,
-    url: 'https://www.16688.store/goods/G1', imageUrl: 'https://img/a.png', inStock: true, stockQuantity: 3
+    url: 'https://www.16688.store/goods/G1', imageUrl: 'https://img/a.png', inStock: true, stockQuantity: 3, soldCount: null
   }]);
 });
 

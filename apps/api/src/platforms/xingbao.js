@@ -1,4 +1,4 @@
-import { buildSourceEvidence, captureRatingText, rawProductContent, settlementEvidence } from './source-evidence.js';
+import { buildSourceEvidence, captureRatingText, rawProductContent, settlementEvidence, publicSoldCount } from './source-evidence.js';
 import { parse } from 'parse5';
 import { collectSettlements, settlementCents } from './settlement.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -113,6 +113,9 @@ function parseProduct({ html, baseUrl }, slug, origin) {
       && !(url.origin === expected.origin && url.pathname === expected.pathname)) fail('invalid product URL');
   }
   const image = Array.isArray(product.image) && typeof product.image[0] === 'string' ? new URL(product.image[0], baseUrl) : null;
+  const sales = nodes(parse(html), node => attr(node, 'class')?.split(/\s+/).includes('glass-summary-grid'))
+    .flatMap(summary => nodes(summary, node => node.tagName === 'small'))
+    .map(node => /^销量\s*(\d+)$/.exec(text(node).trim())).filter(Boolean);
   return {
     externalId: slug,
     name: product.name.trim(),
@@ -124,6 +127,7 @@ function parseProduct({ html, baseUrl }, slug, origin) {
     price, url: `${origin}/products/${slug}`,
     imageUrl: image && ['https:', 'http:'].includes(image.protocol) ? image.href : null,
     inStock: AVAILABILITY[offers.availability],
+    soldCount: sales.length === 1 ? publicSoldCount(sales[0][1]) : null,
   };
 }
 
