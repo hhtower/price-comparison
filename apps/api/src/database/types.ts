@@ -540,6 +540,7 @@ export interface DatabaseSchema {
   offers: OfferTable;
   offer_price_history: OfferPriceHistoryTable;
   fetch_runs: FetchRunTable;
+  crawler_redirect_origins: { platform_host: string; target_origin: string; updated_at: GeneratedTimestamp };
   ai_jobs: AiJobTable;
   ai_job_inputs: AiJobInputTable;
   ai_job_input_members: AiJobInputMemberTable;

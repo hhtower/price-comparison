@@ -1,4 +1,8 @@
 import { Module } from '@nestjs/common';
+import type { Kysely } from 'kysely';
+import { DATABASE } from '../database/database.providers.js';
+import type { DatabaseSchema } from '../database/types.js';
+import { DatabaseRedirectOrigins } from '../crawler/redirect-origins.js';
 import { readCrawlerConfig } from '../config/env.js';
 import { CRAWLER_METRICS_REDIS, type CrawlerRedisClient, CrawlerRedisModule } from '../crawler/crawler-redis.module.js';
 import { createSharedHostRateLimiter } from '../crawler/rate-limiter.js';
@@ -15,8 +19,9 @@ export function detectionProxyOptions(environment: NodeJS.ProcessEnv = process.e
 @Module({
   imports: [CrawlerRedisModule],
   providers: [
-    { provide: PROTOCOL_DETECTION_OPTIONS, inject: [CRAWLER_METRICS_REDIS],
-      useFactory: (redis: CrawlerRedisClient | undefined) => ({ ...detectionProxyOptions(),
+    { provide: PROTOCOL_DETECTION_OPTIONS, inject: [CRAWLER_METRICS_REDIS, DATABASE],
+      useFactory: (redis: CrawlerRedisClient | undefined, database: Kysely<DatabaseSchema>) => ({ ...detectionProxyOptions(),
+        redirectOrigins: new DatabaseRedirectOrigins(database),
         limiter: createSharedHostRateLimiter(readCrawlerConfig().hostMinIntervalMs, redis) }) },
     ProtocolDetectionService,
   ],

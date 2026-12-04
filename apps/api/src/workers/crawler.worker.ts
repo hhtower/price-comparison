@@ -38,6 +38,7 @@ import { CrawlRunMetrics } from '../crawler/run-metrics.js';
 import type { CrawlerRequestEvent } from '../crawler/fetch-client.js';
 import { crawlClaim, runSettlementRetry, settlementReport, settlementError as describeSettlementError } from '../crawler/settlement-retry.js';
 import { enqueueDueSettlements } from '../crawler/settlement-scheduler.js';
+import { DatabaseRedirectOrigins } from '../crawler/redirect-origins.js';
 import { mergeShopObservation, summarizeProductSales, type ShopObservation } from '../shops/shop-rating.js';
 
 type WorkerFactoryOptions = Omit<Partial<WorkerRuntimeOptions>, 'service' | 'kind'>;
@@ -364,7 +365,8 @@ async function main(): Promise<void> {
   const pool = new ProxyPool(config.proxies, {
     onEvent: event => logger.warn('crawler.proxy_health', event),
   });
-  const fetchFactory = createRunFetchFactory({ limiter, pool, metrics, logger, publicProxyUrl: config.proxies[0] });
+  const fetchFactory = createRunFetchFactory({ limiter, pool, metrics, logger, publicProxyUrl: config.proxies[0],
+    redirectOrigins: new DatabaseRedirectOrigins(context.get(DATABASE)) });
   const jobs = context.get(JobsRepository);
   jobs.setFetchAdmission(crawlerProxyAdmission(pool, config));
   const worker = createCrawlerWorker(jobs, {

@@ -6,7 +6,7 @@ import { classifyResponse, isChallengeHtml } from './response-guard.js';
 import { boundedResponse } from './response-body.js';
 import { isProxyEndpointFailure, transportDetails, transportError } from '../common/transport-error.js';
 import { createQualityFetch, getQualityRequest, resolvePublicAddresses, type QualityLookup } from '../quality/quality-network.js';
-import { createRedirectFetch, type RedirectContext } from './redirect-fetch.js';
+import { createRedirectFetch, type RedirectContext, type RedirectOriginStore, type RouteHint } from './redirect-fetch.js';
 import { canonicalPlatformHost } from '../platforms/platform-host.js';
 
 export type CrawlerFetch = (url: string | URL, init?: RequestInit) => Promise<Response>;
@@ -28,6 +28,7 @@ export class CrawlerBlockedError extends Error {
 }
 
 export interface RunFetchFactoryOptions {
+  readonly redirectOrigins?: RedirectOriginStore;
   readonly limiter: HostRateLimiter;
   readonly pool: ProxyPool;
   readonly metrics?: { incrementCrawlerCounter(key: string): void };
@@ -42,10 +43,11 @@ export interface RunFetchFactoryOptions {
 
 /** Keep run affinity, but lease each request separately so only one recovery probe can run. */
 export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal: AbortSignal, observe?: (event: CrawlerRequestEvent) => void) => CrawlerFetch {
+  const redirectHints = new Map<string, RouteHint>();
   return (signal: AbortSignal, observe?: (event: CrawlerRequestEvent) => void): CrawlerFetch => {
     let preferredProxy: string | null | undefined;
     const redirectedFetch = createRedirectFetch((url, init, context) =>
-      request(url, init, init.signal!, context));
+      request(url, init, init.signal!, context), redirectHints, options.redirectOrigins);
     return (url, init = {}) => {
       const quality = getQualityRequest(init);
       return redirectedFetch(url, { ...init, ...(quality ? { redirect: quality.redirect } : {}),

@@ -1,3 +1,5 @@
+import { canonicalPlatformHost, PLATFORM_16688_HOSTS } from '../platforms/platform-host.js';
+
 export interface RedirectContext {
   readonly sourceUrl: URL;
   readonly sourceInit: RequestInit;
@@ -11,10 +13,16 @@ const redirectStatuses = new Set([301, 302, 303, 307, 308]);
 const hintTtlMs = 5 * 60_000;
 const maxHints = 256;
 
-interface RouteHint {
+export interface RouteHint {
   url: string;
   expires: number;
   crossedOrigin: boolean;
+}
+
+export interface RedirectOriginStore {
+  get(origin: string): Promise<string | null>;
+  set(origin: string, target: string): Promise<void>;
+  delete(origin: string, target: string): Promise<void>;
 }
 
 function checkedUrl(input: string | URL, base?: URL): URL {
@@ -52,8 +60,9 @@ function redirectHeaders(headers: Headers, destination: URL, stripCredentials: b
 }
 
 /** The caller admits only read-only POSTs; send owns per-hop public transport and body limits. */
-export function createRedirectFetch(send: RedirectSend): (url: string | URL, init?: RequestInit) => Promise<Response> {
-  const hints = new Map<string, RouteHint>();
+export function createRedirectFetch(
+  send: RedirectSend, hints = new Map<string, RouteHint>(), origins?: RedirectOriginStore,
+): (url: string | URL, init?: RequestInit) => Promise<Response> {
   return async (url, init = {}) => {
     const sourceUrl = checkedUrl(url);
     const originalMethod = (init.method ?? 'GET').toUpperCase();
@@ -64,19 +73,8 @@ export function createRedirectFetch(send: RedirectSend): (url: string | URL, ini
     const signal = AbortSignal.any([AbortSignal.timeout(5 * 60_000), ...(init.signal ? [init.signal] : [])]);
     signal.throwIfAborted();
     const automatic = init.redirect !== 'manual' && init.redirect !== 'error';
-    const key = `${originalMethod} ${sourceUrl.href}`;
-    for (const [entry, hint] of hints) if (hint.expires <= Date.now()) hints.delete(entry);
-    const hint = automatic ? hints.get(key) : undefined;
-    let current = hint ? checkedUrl(hint.url) : sourceUrl;
-    let redirected = !!hint;
-    let crossedOrigin = hint?.crossedOrigin ?? false;
-    let method = originalMethod;
-    let body = init.body;
-    const headers = new Headers(init.headers);
-    if (hint) redirectHeaders(headers, current, crossedOrigin);
-    const visited = new Set<string>([`${method} ${current.href}`]);
-    let redirects = 0;
     let activeResponse: Response | undefined;
+    let forgetHint = async () => {};
     let onAbort = () => {};
     const interrupted = new Promise<never>((_resolve, reject) => {
       onAbort = () => {
@@ -86,6 +84,37 @@ export function createRedirectFetch(send: RedirectSend): (url: string | URL, ini
       signal.addEventListener('abort', onAbort, { once: true });
     });
     try {
+      const key = `${originalMethod} ${sourceUrl.href}`;
+      const originKey = `origin ${sourceUrl.origin}`;
+      const store = automatic && PLATFORM_16688_HOSTS.includes(sourceUrl.hostname) ? origins : undefined;
+      const preferred = store ? await Promise.race([store.get(sourceUrl.origin), interrupted]) : undefined;
+      signal.throwIfAborted();
+      if (preferred) {
+        const target = checkedUrl(preferred);
+        if (target.origin !== preferred || canonicalPlatformHost(target.hostname) !== canonicalPlatformHost(sourceUrl.hostname)) {
+          throw new Error('Invalid persisted platform origin');
+        }
+      }
+      for (const [entry, hint] of hints) if (hint.expires <= Date.now()) hints.delete(entry);
+      const hintKey = preferred ? originKey : hints.has(key) ? key : originKey;
+      const hint = preferred ? preferred === sourceUrl.origin ? undefined
+        : { url: preferred, expires: Infinity, crossedOrigin: true }
+        : automatic ? hints.get(hintKey) : undefined;
+      forgetHint = async () => {
+        if (preferred) await Promise.race([store!.delete(sourceUrl.origin, preferred), interrupted]);
+        if (hint && hints.get(hintKey) === hint) hints.delete(hintKey);
+      };
+      let current = hint ? checkedUrl(hintKey === originKey
+        ? `${hint.url}${sourceUrl.pathname}${sourceUrl.search}` : hint.url) : sourceUrl;
+      let originMove = !hint || hintKey === originKey;
+      let redirected = !!hint;
+      let crossedOrigin = hint?.crossedOrigin ?? false;
+      let method = originalMethod;
+      let body = init.body;
+      const headers = new Headers(init.headers);
+      if (hint) redirectHeaders(headers, current, crossedOrigin);
+      const visited = new Set<string>([`${method} ${current.href}`]);
+      let redirects = 0;
       while (true) {
         signal.throwIfAborted();
         const outgoing: RequestInit & { dispatcher?: unknown } = {
@@ -103,13 +132,19 @@ export function createRedirectFetch(send: RedirectSend): (url: string | URL, ini
           const result = activeResponse;
           if (redirected) provenance.set(result, { source: sourceUrl.href, target: current.href });
           if (automatic) {
-            if (!result.ok || method !== originalMethod || current.href === sourceUrl.href) hints.delete(key);
+            if (result.ok && method === originalMethod && originMove && redirected && store) {
+              if (redirects > 0) await Promise.race([store.set(sourceUrl.origin, current.origin), interrupted]);
+            } else if (!result.ok || method !== originalMethod || current.href === sourceUrl.href && redirected) await forgetHint();
             else if (redirected) {
-              hints.delete(key);
+              await forgetHint();
+              const cacheKey = originMove ? originKey : key;
+              hints.delete(cacheKey);
               if (hints.size >= maxHints) hints.delete(hints.keys().next().value!);
-              hints.set(key, { url: current.href, expires: hint?.expires ?? Date.now() + hintTtlMs, crossedOrigin });
+              hints.set(cacheKey, { url: originMove ? current.origin : current.href,
+                expires: hint?.expires ?? Date.now() + hintTtlMs, crossedOrigin });
             }
           }
+          signal.throwIfAborted();
           return result;
         }
         const status = activeResponse.status;
@@ -122,6 +157,10 @@ export function createRedirectFetch(send: RedirectSend): (url: string | URL, ini
         if (++redirects > 5) throw new Error('Crawler redirect limit exceeded');
         if (!location?.trim()) throw new Error('Crawler redirect is missing Location');
         const next = checkedUrl(location, current);
+        // Only known platform aliases can establish an origin-wide move from one endpoint.
+        originMove &&= (status === 301 || status === 308) && next.origin !== current.origin
+          && canonicalPlatformHost(next.hostname) === canonicalPlatformHost(current.hostname)
+          && next.pathname === current.pathname && next.search === current.search;
         if (status === 303 && method !== 'HEAD') {
           method = 'GET';
           body = undefined;
@@ -138,8 +177,8 @@ export function createRedirectFetch(send: RedirectSend): (url: string | URL, ini
         redirected = true;
       }
     } catch (error) {
-      if (automatic) hints.delete(key);
       if (activeResponse) void release(activeResponse);
+      if (automatic && !signal.aborted) await forgetHint();
       throw signal.aborted ? signal.reason : error;
     } finally {
       signal.removeEventListener('abort', onAbort);

@@ -5,13 +5,13 @@ import type { HostRateLimiter } from '../crawler/rate-limiter.js';
 import { boundedResponse } from '../crawler/response-body.js';
 import { mergeDefaultHeaders } from '../crawler/fetch-client.js';
 import { platforms, type CrawlProduct } from './index.js';
-import { createRedirectFetch } from '../crawler/redirect-fetch.js';
+import { createRedirectFetch, type RedirectOriginStore } from '../crawler/redirect-fetch.js';
 import { canonicalPlatformHost } from './platform-host.js';
 
 export const PROTOCOL_DETECTION_OPTIONS = Symbol('PROTOCOL_DETECTION_OPTIONS');
 /** Deployment-owned proxy exits; destinations are validated and pinned to public addresses. */
 export interface DetectionEgress { proxyUrl?: string; proxyDns?: boolean }
-interface DetectionOptions { fetchImpl?: typeof fetch; lookup?: QualityLookup; timeoutMs?: number; maxResponseBytes?: number; egresses?: readonly DetectionEgress[]; limiter?: HostRateLimiter }
+interface DetectionOptions { fetchImpl?: typeof fetch; lookup?: QualityLookup; timeoutMs?: number; maxResponseBytes?: number; egresses?: readonly DetectionEgress[]; limiter?: HostRateLimiter; redirectOrigins?: RedirectOriginStore }
 export interface ProtocolDetection {
   status: 'matched' | 'unknown' | 'failed' | 'ambiguous';
   protocol: string | null;
@@ -84,7 +84,7 @@ export class ProtocolDetectionService {
         }
       }
       return boundedResponse(response, init.signal ?? signal, this.options.maxResponseBytes);
-    });
+    }, undefined, this.options.redirectOrigins);
     const fetchImpl: typeof fetch = async (input, init) => {
       const target = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
       if (target.origin !== url.origin) throw new Error('协议探测请求超出范围');

@@ -117,9 +117,10 @@ for (const [source, target] of [
   const result = await detector.detect(`https://${source}/shop/S1`, '16688');
   assert.equal(result.status, 'matched');
   assert.equal(result.products[0]?.settlement?.price, '10.50');
-  assert.deepEqual(resolved, [source, target, source, target, source, target]);
+  assert.deepEqual(resolved, source === 'original.example'
+    ? [source, target, source, target, source, target] : [source, target, target, target]);
   assert.deepEqual(admitted, source === 'original.example'
-    ? Array.from({ length: 3 }, () => [source, source, target]).flat() : Array(6).fill(source));
+    ? Array.from({ length: 3 }, () => [source, source, target]).flat() : Array(4).fill(source));
 });
 
 test('detection rechecks public DNS for every redirected host, including literal addresses', async () => {
