@@ -140,7 +140,8 @@ test('xingbao crawls the sitemap and parses ld+json products', async () => {
   assert.equal(preview[0].externalId, 'claude-pro-ni');
 });
 
-const candidate = () => ({ externalId: 'chatgpt-pro-5x-warranty', spec: '', price: '685.00',
+const candidate = () => ({ externalId: 'chatgpt-pro-5x-warranty', name: '商品 chatgpt-pro-5x-warranty',
+  sourceCategory: 'ChatGPT', sourceData: { evidence: '官方渠道卡密自动发货' }, spec: '', price: '685.00',
   url: origin + '/products/chatgpt-pro-5x-warranty', inStock: true });
 const checkoutNetwork = (html = checkout(), details = product('chatgpt-pro-5x-warranty', { price: '685.00' })) =>
   async url => new Response(new URL(url).pathname.startsWith('/products/') ? details : html);

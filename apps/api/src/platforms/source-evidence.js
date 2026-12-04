@@ -1,5 +1,14 @@
 import { createHash } from 'node:crypto';
+import { normalizeProductEvidence } from '../standardization/fingerprint.js';
 export { specificationText } from '../products/product-spec.js';
+
+/** Settlement compares the same full description stored by product persistence. */
+export function settlementEvidence(product) {
+  return normalizeProductEvidence({
+    ...product,
+    sourceData: { ...product.sourceData, evidence: product.description ?? product.sourceData?.evidence ?? '' },
+  });
+}
 
 /** Only explicit public counters qualify; missing or malformed values stay unknown. */
 export function publicSoldCount(value, initial = 0) {

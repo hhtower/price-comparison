@@ -9,6 +9,7 @@ import type { CrawlHostMetrics, CrawlMetricsData } from './run-metrics.js';
 
 type RequestCounts = Pick<CrawlHostMetrics, 'requests' | 'retries' | 'list' | 'channel' | 'settlement'>;
 
+/** List-round capacity from successful list samples; excludes standalone verification and queue waits. */
 export interface HostBudget extends RequestCounts {
   host: string;
   shops: number;
@@ -110,13 +111,12 @@ export class DiagnosticsRepository {
         join standard_products sp on sp.id = latest.standard_product_id and sp.verification_state = 'verified' and not sp.hidden and sp.merged_into_id is null
         where latest.available group by latest.shop_id`.execute(this.database),
       this.database.selectFrom('shops').select(['id', 'platform', 'url', 'last_success_at']).where('enabled', '=', true).where('deleted_at', 'is', null).execute(),
-      sql<{ shop_id: bigint; list_metrics: CrawlMetricsData; settlement_metrics: CrawlMetricsData | null }>`
-        select sh.id as shop_id, latest.crawl_metrics as list_metrics, retry.crawl_metrics as settlement_metrics
+      sql<{ shop_id: bigint; list_metrics: CrawlMetricsData }>`
+        select sh.id as shop_id, latest.crawl_metrics as list_metrics
         from shops sh
-        join lateral (select id, crawl_metrics from fetch_runs
+        join lateral (select crawl_metrics from fetch_runs
           where shop_id = sh.id and task_type = 'list' and status = 'succeeded' and crawl_metrics is not null
           order by finished_at desc nulls last, id desc limit 1) latest on true
-        left join fetch_runs retry on retry.source_fetch_run_id = latest.id and retry.task_type = 'settlement' and retry.crawl_metrics is not null
         where sh.enabled and sh.deleted_at is null`.execute(this.database),
     ]);
 
@@ -198,7 +198,7 @@ export class DiagnosticsRepository {
 
   private budgets(
     shops: readonly { id: bigint; platform: string; url: string }[],
-    samples: readonly { shop_id: bigint; list_metrics: CrawlMetricsData; settlement_metrics: CrawlMetricsData | null }[],
+    samples: readonly { shop_id: bigint; list_metrics: CrawlMetricsData }[],
     spacing: ReadonlyMap<string, number>, concurrency: number,
   ): HostBudget[] {
     const budgets = new Map<string, { shops: Set<bigint>; sampled: Set<bigint>; platforms: Set<string>; counts: RequestCounts; networkMs: number }>();
@@ -217,18 +217,16 @@ export class DiagnosticsRepository {
     const platformByShop = new Map(shops.map(shop => [shop.id, shop.platform]));
     const primaryHostByShop = new Map(shops.map(shop => [shop.id, shopHost(shop.url)]));
     for (const sample of samples) {
-      const metrics = [sample.list_metrics, sample.settlement_metrics];
-      for (const data of metrics) {
-        if (!validMetrics(data)) continue;
-        for (const [rawHost, hostMetrics] of Object.entries(data.hosts ?? {})) {
-          const host = canonicalPlatformHost(rawHost);
-          const budget = entry(host);
-          budget.sampled.add(sample.shop_id);
-          const platform = platformByShop.get(sample.shop_id);
-          if (platform && primaryHostByShop.get(sample.shop_id) !== host) budget.platforms.add(platform);
-          for (const key of Object.keys(budget.counts) as Array<keyof RequestCounts>) budget.counts[key] += metric(hostMetrics[key]);
-          budget.networkMs += metric(hostMetrics.networkMs);
-        }
+      const data = sample.list_metrics;
+      if (!validMetrics(data)) continue;
+      for (const [rawHost, hostMetrics] of Object.entries(data.hosts ?? {})) {
+        const host = canonicalPlatformHost(rawHost);
+        const budget = entry(host);
+        budget.sampled.add(sample.shop_id);
+        const platform = platformByShop.get(sample.shop_id);
+        if (platform && primaryHostByShop.get(sample.shop_id) !== host) budget.platforms.add(platform);
+        for (const key of Object.keys(budget.counts) as Array<keyof RequestCounts>) budget.counts[key] += metric(hostMetrics[key]);
+        budget.networkMs += metric(hostMetrics.networkMs);
       }
     }
     for (const budget of budgets.values()) {

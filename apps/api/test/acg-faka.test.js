@@ -4,6 +4,7 @@ import { crawl, probe } from '../src/platforms/acg-faka.js';
 import * as acg from '../src/platforms/acg-faka.js';
 import { normalizeProductEvidence } from '../src/standardization/fingerprint.js';
 import { withSettlementEstimates } from '../src/platforms/settlement-estimate.js';
+import { SettlementDeferredError, SettlementUnavailableError } from '../src/platforms/settlement.js';
 
 const shop = { url: 'https://douyiner.cn/' };
 const listing = (id = 17) => ({ id, name: 'GPT成品账号免费版', cover: '/cover.png', status: 1,
@@ -88,6 +89,40 @@ test('ACG supplemental estimates reject a changed currency even when the numeric
       ? new Response('<html><script>setVar("CURRENCY",{"code":"USD","rate":"6.66"});</script></html>') : undefined,
   }), { cnyPerUsd: '0.125' }), /currency|converted price/i);
   assert.equal(product.settlement, undefined);
+});
+
+test('ACG USD estimates honor product admission and retain completed results when yielding', async () => {
+  const source = api({ pages: [[listing(17), listing(18)]], total: 2,
+    intercept: url => url.pathname === '/' ? new Response('<html><script>setVar("CURRENCY",{"code":"USD"});</script></html>') : undefined });
+  const products = await crawl(null, shop, source, { cnyPerUsd: '0.125' });
+  for (const product of products) delete product.settlement;
+  const outcomes = [];
+  let admitted = 0;
+  await acg.settle(shop, products, source, {
+    cnyPerUsd: '0.125',
+    beforeSettlement: () => { if (admitted++ > 0) throw new SettlementDeferredError(); },
+    onSettlementResult: result => outcomes.push(result),
+  });
+  assert.equal(products[0].settlement.totalAmount, '42.40');
+  assert.equal(products[1].settlement, undefined);
+  assert.deepEqual(outcomes.map(row => [row.status, row.reason, row.retryable]),
+    [['estimated', 'estimated', false], ['skipped', 'deferred', false]]);
+});
+
+test('ACG USD hard item exhaustion is terminal without discarding an earlier estimate', async () => {
+  const source = api({ pages: [[listing(17), listing(18)]], total: 2,
+    intercept: url => url.pathname === '/' ? new Response('<html><script>setVar("CURRENCY",{"code":"USD"});</script></html>') : undefined });
+  const products = await crawl(null, shop, source, { cnyPerUsd: '0.125' });
+  for (const product of products) delete product.settlement;
+  const outcomes = [];
+  await acg.settle(shop, products, async (input, init) => {
+    if (String(input).includes('commodityId=18')) throw new SettlementUnavailableError('verification_budget_exceeded');
+    return source(input, init);
+  }, { cnyPerUsd: '0.125', onSettlementResult: result => outcomes.push(result) });
+  assert.equal(products[0].settlement.totalAmount, '42.40');
+  assert.equal(products[1].settlement, undefined);
+  assert.deepEqual(outcomes.map(row => [row.status, row.reason, row.retryable]),
+    [['estimated', 'estimated', false], ['failed', 'verification_budget_exceeded', false]]);
 });
 
 test('ACG never falls back to unconverted dollars when FX is missing or invalid', async () => {

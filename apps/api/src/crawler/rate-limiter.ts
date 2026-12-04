@@ -22,7 +22,33 @@ const PAUSE_HOST = `local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
 local until_at = math.max(tonumber(redis.call('GET', KEYS[1])) or 0, now + tonumber(ARGV[1]))
 redis.call('SET', KEYS[1], until_at, 'PX', math.max(until_at - now, 60000))
+redis.call('ZADD', KEYS[2], until_at, ARGV[2])
+redis.call('PEXPIRE', KEYS[2], math.max(redis.call('PTTL', KEYS[2]), until_at - now + 60000))
 return until_at`;
+
+const HOST_PAUSES_KEY = 'crawler:host-pauses:v1';
+const READ_HOST_PAUSES = `local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+return redis.call('ZRANGE', KEYS[1], 0, -1, 'WITHSCORES')`;
+
+export async function readBlockedCrawlerHosts(redis?: HostRateLimitRedis): Promise<ReadonlyMap<string, number>> {
+  if (!redis) return new Map();
+  const rows = await redis.eval(READ_HOST_PAUSES, 1, HOST_PAUSES_KEY);
+  if (!Array.isArray(rows) || rows.length % 2 !== 0) {
+    throw new Error('invalid shared crawler pause state');
+  }
+  const hosts = new Map<string, number>();
+  for (let index = 0; index < rows.length; index += 2) {
+    const host = rows[index], until = Number(rows[index + 1]);
+    if (typeof host !== 'string' || !host || !Number.isSafeInteger(until) || until < 1) {
+      throw new Error('invalid shared crawler pause state');
+    }
+    const canonical = canonicalPlatformHost(host);
+    hosts.set(canonical, Math.max(until, hosts.get(canonical) ?? 0));
+  }
+  return hosts;
+}
 
 export function createSharedHostRateLimiter(
   intervals: ReadonlyMap<string, number>,
@@ -36,7 +62,7 @@ export function createSharedHostRateLimiter(
       return delay;
     },
     async pause(host: string, delayMs: number): Promise<void> {
-      await redis.eval(PAUSE_HOST, 1, `crawler:host-rate:v1:${host}`, String(delayMs));
+      await redis.eval(PAUSE_HOST, 2, `crawler:host-rate:v1:${host}`, HOST_PAUSES_KEY, String(delayMs), host);
     },
   } : undefined;
   return new HostRateLimiter(intervals, Date.now, wait, store);
@@ -64,6 +90,7 @@ export class HostRateLimiter {
   }
 
   async pause(host: string, delayMs: number): Promise<void> {
+    if (!Number.isSafeInteger(delayMs) || delayMs < 1) throw new Error('host pause must be a positive integer');
     host = canonicalPlatformHost(host);
     if (this.store) await this.store.pause(host, delayMs);
     else this.pausedUntil.set(host, Math.max(this.pausedUntil.get(host) ?? 0, this.now() + delayMs));

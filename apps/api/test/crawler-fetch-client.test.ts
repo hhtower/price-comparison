@@ -42,6 +42,36 @@ function harness(responses: Array<() => Response | Error>) {
 
 const jsonOk = () => new Response('{"code":1}', { headers: { 'content-type': 'application/json' } });
 
+test('an unproven target connection failure pauses only its domain without poisoning the proxy', async () => {
+  const proxy = fakeLease('http://proxy');
+  const paused: string[] = [];
+  let calls = 0;
+  const fetch = createRunFetchFactory({
+    limiter: { acquire: async () => {}, pause: async (host: string) => { paused.push(host); } } as never,
+    pool: { acquire: async () => proxy.lease } as never,
+    fetchImpl: (async () => {
+      if (calls++ === 0) throw Object.assign(new Error('target reset'), { code: 'ECONNRESET' });
+      return jsonOk();
+    }) as never,
+  })(new AbortController().signal);
+  assert.equal((await fetch('https://a.invalid/goods')).status, 200);
+  assert.equal((await fetch('https://b.invalid/goods')).status, 200);
+  assert.deepEqual(proxy.events, ['success', 'success']);
+  assert.deepEqual(paused, ['a.invalid']);
+});
+
+test('ordinary captcha widgets do not block an explicitly requested shop HTML page', async () => {
+  const proxy = fakeLease('http://proxy');
+  const html = '<title>Shop</title><h1>ChatGPT Plus</h1><script>const trade_captcha = 0;</script>';
+  const fetch = createRunFetchFactory({
+    limiter: { acquire: async () => {}, pause: async () => assert.fail('ordinary HTML must not pause a domain') } as never,
+    pool: { acquire: async () => proxy.lease } as never,
+    fetchImpl: (async () => new Response(html, { headers: { 'content-type': 'text/html' } })) as never,
+  })(new AbortController().signal);
+  const response = await fetch('https://shop.invalid/', { headers: { accept: 'text/html' } });
+  assert.equal(await response.text(), html);
+});
+
 for (const phase of ['connect', 'body'] as const) test(`${phase} errors expose safe diagnostics without changing retries`, async () => {
   const logs: unknown[] = [];
   let sent = 0;
@@ -49,7 +79,7 @@ for (const phase of ['connect', 'body'] as const) test(`${phase} errors expose s
   const wrapped = Object.assign(new Error('wrapper secret', { cause: failure }), { code: 'PRIVATE_TOKEN', name: 'PRIVATE_TOKEN' });
   const proxy = fakeLease('http://proxy');
   const factory = createRunFetchFactory({
-    limiter: { acquire: async () => {} } as never,
+    limiter: { acquire: async () => {}, pause: async () => {} } as never,
     pool: { acquire: async () => proxy.lease } as never,
     logger: { warn: (...args) => { logs.push(args); } },
     fetchImpl: (async () => {
@@ -67,7 +97,7 @@ for (const phase of ['connect', 'body'] as const) test(`${phase} errors expose s
     return true;
   });
   assert.equal(sent, phase === 'connect' ? 2 : 1);
-  assert.deepEqual(proxy.events, phase === 'connect' ? ['failure:connection', 'failure:connection'] : []);
+  assert.deepEqual(proxy.events, []);
   assert.match(JSON.stringify(logs), /ECONNRESET/);
   assert.doesNotMatch(JSON.stringify(logs), /secret|password|private|PRIVATE_TOKEN|https?:/);
   for (const [, details] of logs as Array<[string, { stage: string; phase: string }]>) {
@@ -339,7 +369,7 @@ test('connection failure retries once on the next lease and switches the run', a
   const fetch = factory(new AbortController().signal);
   const first = await fetch('https://wzyp.cn/x');
   assert.equal(first.status, 200);
-  assert.deepEqual(leases[0]!.events, ['failure:connection']);
+  assert.deepEqual(leases[0]!.events, []);
   assert.deepEqual(leases[1]!.events, ['success']);
   await fetch('https://wzyp.cn/y'); // 本轮后续请求直接用 lease b，不再 acquire
   assert.equal(calls.length, 3);
@@ -350,7 +380,7 @@ test('a connection retry cannot bypass an unavailable shared host budget', async
   let admissions = 0, requests = 0;
   const proxy = fakeLease(null);
   const factory = createRunFetchFactory({
-    limiter: { acquire: async () => { if (++admissions === 2) throw new Error('shared host budget unavailable'); } } as never,
+    limiter: { acquire: async () => { if (++admissions === 2) throw new Error('shared host budget unavailable'); }, pause: async () => {} } as never,
     pool: { acquire: async (_signal: AbortSignal, _preferred: unknown, admit?: () => Promise<void>) => { await admit?.(); return proxy.lease; } } as never,
     fetchImpl: (async () => { if (++requests === 1) throw new TypeError('fetch failed'); return jsonOk(); }) as never,
   });
@@ -377,7 +407,7 @@ test('a cached proxy is reacquired after another request puts it in cooldown', a
   const first = factory(new AbortController().signal);
   await first('https://wzyp.cn/a');
   await pool.acquire(); // b
-  (await pool.acquire()).reportFailure('blocked');
+  (await pool.acquire()).reportFailure('connection');
   await first('https://wzyp.cn/b');
   assert.deepEqual(calls, [dispatchers.get('http://a'), dispatchers.get('http://b')]);
 });
@@ -393,7 +423,7 @@ test('requests released from proxy cooldown reserve host slots immediately befor
     now: () => clock, cooldownBaseMs: 100, dispatcherFactory: () => ({}) as never,
     sleep: async () => { if (++waiters === 2) bothWaiting(); await gate; },
   });
-  (await pool.acquire()).reportFailure('blocked');
+  (await pool.acquire()).reportFailure('connection');
   const limiter = new HostRateLimiter(new Map([['wzyp.cn', 20]]), () => clock, async ms => { clock += ms; });
   const starts: number[] = [];
   const factory = createRunFetchFactory({ pool, limiter, fetchImpl: (async () => { starts.push(clock); return jsonOk(); }) as never });
@@ -424,7 +454,7 @@ test('a proxy cooled during host admission is replaced before transmission', asy
   const pending = fetch('https://wzyp.cn/b');
   await entered;
   await pool.acquire(); // b
-  (await pool.acquire()).reportFailure('blocked'); // a
+  (await pool.acquire()).reportFailure('connection'); // a
   release();
   await pending;
   assert.deepEqual(used, [dispatchers.get('http://a'), dispatchers.get('http://b')]);
@@ -519,7 +549,7 @@ for (const phase of ['connection', 'body']) test(`request timeout cancels a hang
   const proxy = fakeLease('http://proxy');
   const factory = createRunFetchFactory({
     pool: { acquire: async (_signal: AbortSignal, _preferred: unknown, admit?: () => Promise<void>) => { await admit?.(); return proxy.lease; } } as never,
-    limiter: { acquire: async () => {} } as never,
+    limiter: { acquire: async () => {}, pause: async () => {} } as never,
     requestTimeoutMs: 20,
     fetchImpl: (async (_url: unknown, init: RequestInit) => {
       requests++;

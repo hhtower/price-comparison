@@ -56,7 +56,7 @@ export default function CrawlerOverview({ status, error, loading, onRefresh }) {
       </div> : <dl className="crawler-metrics">
         <Metric label="待执行" value={queue?.queued} />
         <Metric label="进行中" value={queue?.running} />
-        <Metric label="等待重试" value={diagnostics?.deferred} />
+        <Metric label="延后执行" value={diagnostics?.deferred} title="包含域名冷却和重试退避" />
         <Metric label="最长排队" value={diagnostics?.oldestQueuedMs != null ? duration(diagnostics.oldestQueuedMs)
           : queue?.queued === 0 ? '无排队' : '未知'} />
         <Metric label="近1小时失败" value={queue?.failedRecent} title="含列表抓取与报价补采" />
@@ -74,7 +74,7 @@ export default function CrawlerOverview({ status, error, loading, onRefresh }) {
         {hasSupplement ? <dl>
           <Metric label="待执行" value={supplement.queued} />
           <Metric label="进行中" value={supplement.running} />
-          <Metric label="等待重试" value={supplement.deferred} />
+          <Metric label="延后执行" value={supplement.deferred} title="包含域名冷却和重试退避" />
           <Metric label="近1小时失败" value={supplement.failedRecent} />
         </dl> : <span className="ai-field-help">暂无补采任务</span>}
       </section> : null}
@@ -119,10 +119,11 @@ export default function CrawlerOverview({ status, error, loading, onRefresh }) {
       {budgets.length ? <section className="crawler-hosts">
         <h4>域名负载</h4>
         {diagnostics?.targetIntervalMs ? <p className="ai-field-help">
-          预计一轮与目标周期 {duration(diagnostics.targetIntervalMs)} 对比，仅作容量参考，不自动调整并发或限速。
+          按最近成功列表样本估算列表一轮，与目标周期 {duration(diagnostics.targetIntervalMs)} 对比；
+          不含核验工作和排队等待，仅作容量参考，不自动调整并发或限速。
         </p> : null}
         <div className="data-table-wrap"><table className="crawler-budget-table" aria-label="域名抓取负载">
-          <thead><tr><th scope="col">域名</th><th scope="col">样本请求</th><th scope="col" aria-sort="descending">预计一轮 ↓</th></tr></thead>
+          <thead><tr><th scope="col">域名</th><th scope="col">样本请求</th><th scope="col" aria-sort="descending">预计列表一轮 ↓</th></tr></thead>
           <tbody>{budgets.map(item => <tr key={item.host}>
             <td>{item.host}</td><td>{count(item.requests)}</td><td>{duration(item.estimatedMs)}
               {item.estimatedMs > diagnostics?.targetIntervalMs

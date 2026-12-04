@@ -6,7 +6,6 @@ test('readCrawlerConfig returns defaults when env is empty', () => {
   const config = readCrawlerConfig({});
   assert.deepEqual(config.proxies, []);
   assert.equal(config.targetIntervalMs, 3_600_000);
-  assert.equal(config.minIntervalMs, undefined);
   assert.equal(config.concurrency, 2);
   assert.equal(config.hostConcurrency, 2);
   assert.equal(config.hostMinIntervalMs.get('wzyp.cn'), 500);
@@ -25,30 +24,15 @@ test('readCrawlerConfig validates independent host concurrency', () => {
   }
 });
 
-test('readCrawlerConfig preserves an explicit refresh interval upper bound', () => {
+test('readCrawlerConfig preserves an explicit refresh target period', () => {
   assert.equal(readCrawlerConfig({ CRAWLER_TARGET_INTERVAL_MS: '1200000' }).targetIntervalMs, 1_200_000);
-  assert.throws(() => readCrawlerConfig({ CRAWLER_TARGET_INTERVAL_MS: '0' }), /positive integer/);
+  for (const value of ['0', '-1', '1000.5', 'NaN', 'Infinity', 'invalid', '9007199254740992']) {
+    assert.throws(() => readCrawlerConfig({ CRAWLER_TARGET_INTERVAL_MS: value }), /CRAWLER_TARGET_INTERVAL_MS.*positive integer/);
+  }
 });
 
 test('retired settlement cadence does not block startup or change list scheduling', () => {
   assert.deepEqual(readCrawlerConfig({ CRAWLER_SETTLEMENT_INTERVAL_MS: '0' }), readCrawlerConfig({}));
-});
-
-test('readCrawlerConfig accepts explicit refresh bounds and an omitted or blank minimum', () => {
-  const config = readCrawlerConfig({ CRAWLER_MIN_INTERVAL_MS: '600000', CRAWLER_TARGET_INTERVAL_MS: '2700000' });
-  assert.equal(config.minIntervalMs, 600_000);
-  assert.equal(config.targetIntervalMs, 2_700_000);
-  assert.equal(readCrawlerConfig({ CRAWLER_MIN_INTERVAL_MS: ' ' }).minIntervalMs, undefined);
-  assert.equal(readCrawlerConfig({ CRAWLER_MIN_INTERVAL_MS: '600000' }).targetIntervalMs, 3_600_000);
-  assert.equal(readCrawlerConfig({ CRAWLER_MIN_INTERVAL_MS: '600000', CRAWLER_TARGET_INTERVAL_MS: '600000' }).minIntervalMs, 600_000);
-});
-
-test('readCrawlerConfig rejects invalid minimums and inverted refresh bounds', () => {
-  for (const minimum of ['0', '-1', '999', '1000.5', 'NaN', 'Infinity', 'invalid', '9007199254740992', '2700001']) {
-    assert.throws(() => readCrawlerConfig({
-      CRAWLER_MIN_INTERVAL_MS: minimum, CRAWLER_TARGET_INTERVAL_MS: '2700000',
-    }), /CRAWLER_MIN_INTERVAL_MS/);
-  }
 });
 
 test('readCrawlerConfig parses mixed proxy protocols', () => {

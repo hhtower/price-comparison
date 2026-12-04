@@ -85,9 +85,9 @@ describe('independent settlement expiry scheduling', () => {
       },
     });
     await handler((await new JobsRepository(db).claimNext('fetch_run', 'expiry', 120000))!);
-    assert.equal(requests.length, 100);
+    assert.equal(requests.length, 31);
     const offers = await db.selectFrom('offers').selectAll().execute();
-    assert.equal(offers.filter(row => row.settlement_price === '11.30').length, 100);
+    assert.equal(offers.filter(row => row.settlement_price === '11.30').length, 31);
     assert.ok(offers.every(row => row.captured_at.getTime() === now.getTime()));
     assert.ok(offers.filter(row => row.settlement_price === '11.30').every(row =>
       row.settlement_refresh_at!.getTime() === row.settlement_verified_at!.getTime() + ttlMs));
@@ -96,7 +96,7 @@ describe('independent settlement expiry scheduling', () => {
       shop.next_fetch_at.getTime());
   });
 
-  test('large SaaS shops recover one hundred prices per queue turn while custom storefront batches stay small', async () => {
+  test('large SaaS candidate batches yield within the request budget while custom storefront batches stay small', async () => {
     const shop = await fixture(125);
     await enqueueDueSettlements(db, 32, now, ttlMs);
     let run = await db.selectFrom('fetch_runs').selectAll().executeTakeFirstOrThrow();
@@ -106,10 +106,10 @@ describe('independent settlement expiry scheduling', () => {
       if (String(url).endsWith('/payment/list')) return Response.json({ code: 1, data: { list: [{ id: 1, show_name: 'Alipay' }] } });
       quotes++; return Response.json({ code: 1, data: { total_amount: '11.30' } });
     } })((await new JobsRepository(db).claimNext('fetch_run', 'large-shop', 120000))!);
-    assert.equal(quotes, 100);
+    assert.equal(quotes, 31);
     assert.equal(await enqueueDueSettlements(db), 1);
     run = await db.selectFrom('fetch_runs').selectAll().where('status', '=', 'queued').executeTakeFirstOrThrow();
-    assert.equal((run.settlement_payload as any).products.length, 25);
+    assert.equal((run.settlement_payload as any).products.length, 94);
     await db.deleteFrom('fetch_runs').execute();
     await db.updateTable('shops').set({ protocol: 'public-products-v1', url: 'https://suqiai.cc/' }).where('id', '=', shop.id).execute();
     await db.updateTable('offers').set({ settlement_refresh_at: now }).where('settlement_verified_at', '<', now).execute();
@@ -191,7 +191,7 @@ describe('independent settlement expiry scheduling', () => {
     assert.equal(await enqueueDueSettlements(db), 0);
   });
 
-  test('estimate-only FX failure preserves diagnostics but cancels old supplements without creating a retry', async () => {
+  test('estimate-only list reuses its FX conversion and cancels obsolete supplements without another checkout', async () => {
     const shop = await fixture();
     await db.updateTable('shops').set({ protocol: 'prism', url: 'https://shop.558686.xyz/', platform: '独立站' })
       .where('id', '=', shop.id).execute();
@@ -217,19 +217,83 @@ describe('independent settlement expiry scheduling', () => {
     })(job);
     const run = await db.selectFrom('fetch_runs').selectAll().where('id', '=', job.id).executeTakeFirstOrThrow();
     assert.equal(run.status, 'succeeded');
-    assert.equal((run.settlement_report as any).failed, 1);
-    assert.equal((run.settlement_report as any).retryable, 1);
+    assert.equal(rates, 1);
+    assert.equal((run.settlement_report as any).failed, 0);
+    assert.equal((run.settlement_report as any).retryable, 0);
     assert.equal((run.settlement_report as any).estimated, 1);
-    assert.equal((run.settlement_report as any).reasons.request_failed, 1);
+    assert.equal((run.settlement_report as any).reasons.not_selected, 1);
     assert.equal((await db.selectFrom('fetch_runs').select('status').where('id', '=', old.id).executeTakeFirstOrThrow()).status, 'cancelled');
     assert.equal((await db.selectFrom('fetch_runs').select('id').where('status', 'in', ['queued', 'running']).execute()).length, 0);
     assert.equal((await db.selectFrom('offers').select('settlement_refresh_at').executeTakeFirstOrThrow()).settlement_refresh_at, null);
   });
 
+  test('verification is scheduled shortly before expiry while sufficiently fresh quotes wait', async () => {
+    await fixture(2);
+    const offers = await db.selectFrom('offers').selectAll().orderBy('id').execute();
+    await db.updateTable('offers').set({
+      settlement_verified_at: new Date(now.getTime() - ttlMs + 120_000),
+      settlement_refresh_at: new Date(now.getTime() + 120_000),
+    }).where('id', '=', offers[0]!.id).execute();
+    await db.updateTable('offers').set({
+      settlement_verified_at: new Date(now.getTime() - ttlMs + 600_000),
+      settlement_refresh_at: new Date(now.getTime() + 600_000),
+    }).where('id', '=', offers[1]!.id).execute();
+    assert.equal(await enqueueDueSettlements(db, 32, now, ttlMs), 1);
+    const run = await db.selectFrom('fetch_runs').selectAll().executeTakeFirstOrThrow();
+    assert.deepEqual((run.settlement_payload as any).products.map((row: any) => row.productId), [String(offers[0]!.product_id)]);
+  });
+
+  test('settlement HTTP budgets persist completed quotes and leave untouched work for another fair turn', async () => {
+    await fixture(80);
+    assert.equal(await enqueueDueSettlements(db, 32, now, ttlMs), 1);
+    let requests = 0;
+    const handler = createCrawlerHandler(db, new ProductsRepository(db), {
+      fetchFactory: () => async url => {
+        requests++;
+        if (String(url).endsWith('/payment/list')) return Response.json({ code: 1, data: { list: [{ id: 1, show_name: 'Alipay' }] } });
+        return Response.json({ code: 1, data: { total_amount: '11.30' } });
+      },
+    });
+    await runAttempt(handler);
+    assert.equal(requests, 32, 'channel and quote calls share one request budget');
+    const run = await db.selectFrom('fetch_runs').selectAll().executeTakeFirstOrThrow();
+    assert.equal(run.status, 'succeeded');
+    assert.equal((run.settlement_report as any).verified, 31);
+    assert.equal((run.settlement_report as any).failed, 0);
+    assert.equal((run.settlement_report as any).retryable, 0);
+    assert.equal((run.settlement_report as any).reasons.deferred, 49);
+    assert.equal(await enqueueDueSettlements(db), 1);
+    const next = await db.selectFrom('fetch_runs').selectAll().where('status', '=', 'queued').executeTakeFirstOrThrow();
+    assert.equal((next.settlement_payload as any).products.length, 49);
+  });
+
+  test('settlement time slices stop new requests and commit completed work without burning a retry', async context => {
+    await fixture(20);
+    await enqueueDueSettlements(db, 32, now, ttlMs);
+    let clock = Date.now(), requests = 0;
+    context.mock.method(Date, 'now', () => clock);
+    const handler = createCrawlerHandler(db, new ProductsRepository(db), {
+      fetchFactory: () => async url => {
+        requests++;
+        clock += 11_000;
+        if (String(url).endsWith('/payment/list')) return Response.json({ code: 1, data: { list: [{ id: 1, show_name: 'Alipay' }] } });
+        return Response.json({ code: 1, data: { total_amount: '11.30' } });
+      },
+    });
+    await runAttempt(handler);
+    assert.equal(requests, 3);
+    const run = await db.selectFrom('fetch_runs').selectAll().executeTakeFirstOrThrow();
+    assert.equal(run.status, 'succeeded');
+    assert.equal(run.attempts, 1n);
+    assert.equal((run.settlement_report as any).verified, 2);
+    assert.equal((run.settlement_report as any).failed, 0);
+    assert.equal((run.settlement_report as any).reasons.deferred, 18);
+  });
+
   test('future, fresh, stale, sold-out and unpublished quotes do not generate requests', async () => {
     await fixture(5);
     const rows = await db.selectFrom('offers').selectAll().orderBy('id').execute();
-    await db.updateTable('offers').set({ settlement_refresh_at: new Date(now.getTime() + 1000) }).where('id', '=', rows[0]!.id).execute();
+    await db.updateTable('offers').set({ settlement_refresh_at: new Date(now.getTime() + 600_000) }).where('id', '=', rows[0]!.id).execute();
     await db.updateTable('offers').set({ settlement_verified_at: now }).where('id', '=', rows[1]!.id).execute();
     await db.updateTable('offers').set({ captured_at: new Date(now.getTime() - ttlMs) }).where('id', '=', rows[2]!.id).execute();
     await db.updateTable('offers').set({ stock_available: false }).where('id', '=', rows[3]!.id).execute();
@@ -237,7 +301,7 @@ describe('independent settlement expiry scheduling', () => {
     assert.equal(await enqueueDueSettlements(db, 32, now, ttlMs), 0);
   });
 
-  test('a large list bounds native requests and estimates remaining prices in the same snapshot', async () => {
+  test('a large list stores a complete snapshot and schedules all native verification independently', async () => {
     const shop = await fixture(25);
     await db.updateTable('offers').set({ settlement_price: null, settlement_quantity: null, settlement_total_amount: null, settlement_verified_at: null,
       settlement_payment_method: null }).execute();
@@ -255,22 +319,22 @@ describe('independent settlement expiry scheduling', () => {
       assert.ok(String(url).endsWith('/payment/quotePrice'));
       quotes++; return Response.json({ code: 1, data: { total_amount: '11.30' } });
     } })((await new JobsRepository(db).claimNext('fetch_run', 'bounded-list', 120000))!);
-    assert.equal(quotes, 5);
+    assert.equal(quotes, 0);
     assert.equal(observations, 1);
     const run = await db.selectFrom('fetch_runs').selectAll().executeTakeFirstOrThrow();
     assert.equal(run.status, 'succeeded');
     assert.equal(run.item_count, 25n);
-    assert.equal((run.settlement_report as any).verified, 5);
-    assert.equal((run.settlement_report as any).estimated, 20);
-    assert.equal((run.settlement_report as any).reasons.deferred, 20);
+    assert.equal((run.settlement_report as any).verified, 0);
+    assert.equal((run.settlement_report as any).estimated, 25);
+    assert.equal((run.settlement_report as any).reasons.not_selected, 25);
     assert.equal((run.settlement_report as any).failed, 0);
     const rows = await db.selectFrom('offers').selectAll().execute();
-    assert.equal(rows.filter(row => row.settlement_price === '11.30').length, 5);
-    assert.equal(rows.filter(row => row.settlement_price === '10.60' && row.settlement_payment_method!.includes('预估')).length, 20);
-    assert.equal(rows.filter(row => row.settlement_refresh_at! <= new Date()).length, 20);
+    assert.equal(rows.filter(row => row.settlement_price === '11.30').length, 0);
+    assert.equal(rows.filter(row => row.settlement_price === '10.60' && row.settlement_payment_method!.includes('预估')).length, 25);
+    assert.equal(rows.filter(row => row.settlement_refresh_at! <= new Date()).length, 25);
     assert.equal(await enqueueDueSettlements(db), 1);
     const queued = await db.selectFrom('fetch_runs').selectAll().where('status', '=', 'queued').executeTakeFirstOrThrow();
-    assert.equal((queued.settlement_payload as any).products.length, 20);
+    assert.equal((queued.settlement_payload as any).products.length, 25);
   });
 
   test('concurrent schedulers create one task per shop and queued lists do not prevent expiry admission', async () => {
@@ -517,7 +581,7 @@ describe('independent settlement expiry scheduling', () => {
     assert.equal(await enqueueDueSettlements(db), 0);
   });
 
-  test('legacy oversized supplement bounds real quotes and estimates the remaining prices', async () => {
+  test('oversized supplement bounds real quotes and preserves untouched prices for later work', async () => {
     const shop = await fixture(125);
     await enqueueDueSettlements(db, 32, now, ttlMs);
     const candidates = await db.selectFrom('products as p').innerJoin('offers as o', 'o.product_id', 'p.id')
@@ -534,11 +598,11 @@ describe('independent settlement expiry scheduling', () => {
     await createCrawlerHandler(db, new ProductsRepository(db), { fetchFactory: () => async url => {
       if (String(url).endsWith('/payment/list')) return Response.json({ code: 1, data: { list: [{ id: 1, show_name: 'Alipay' }] } });
       quotes++; return Response.json({ code: 1, data: { total_amount: '11.30' } });
-    } })((await new JobsRepository(db).claimNext('fetch_run', 'legacy', 120000))!);
-    assert.equal(quotes, 100);
+    } })((await new JobsRepository(db).claimNext('fetch_run', 'oversized', 120000))!);
+    assert.equal(quotes, 31);
     const due = await db.selectFrom('offers').select('id').where('settlement_refresh_at', '<=', new Date()).execute();
-    assert.equal(due.length, 25);
-    assert.equal((await db.selectFrom('offers').select('id').where('settlement_price', '=', '10.30').execute()).length, 25);
+    assert.equal(due.length, 94);
+    assert.equal((await db.selectFrom('offers').select('id').where('settlement_price', '=', '10.30').execute()).length, 94);
     assert.equal(await enqueueDueSettlements(db), 1);
   });
 });

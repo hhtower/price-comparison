@@ -62,7 +62,7 @@ describe('crawler diagnostics over PostgreSQL', () => {
       { shop_id: shop.id, started_at: fresh, finished_at: fresh, status: 'failed', error: null, task_type: 'list' },
       { shop_id: shop.id, started_at: fresh, finished_at: fresh, status: 'failed', error: null, task_type: 'settlement' },
       { shop_id: shop.id, started_at: fresh, status: 'queued', error: null, task_type: 'list', available_at: fresh },
-      { shop_id: shop.id, started_at: fresh, status: 'queued', error: null, task_type: 'settlement', available_at: later },
+      { shop_id: shop.id, started_at: fresh, status: 'queued', error: null, task_type: 'settlement', available_at: later, attempts: 0n },
     ]).execute();
 
     const diagnostics = await new DiagnosticsRepository(database).snapshot();
@@ -89,24 +89,37 @@ describe('crawler diagnostics over PostgreSQL', () => {
     assert.deepEqual(diagnostics.coverage, { eligible: 3, verified: 1 });
   });
 
-  test('host budget includes targeted retry requests and scales only matching shop hosts', async () => {
+  test('host budget estimates only the latest successful list round, excluding linked and standalone verification', async () => {
     const shops = await database.insertInto('shops').values([
       { platform: 'budget', url: 'https://budget.example/a', name: 'Budget A', last_error: null },
       { platform: 'budget', url: 'https://budget.example/b', name: 'Budget B', last_error: null },
     ]).returning('id').execute();
-    const list = await database.insertInto('fetch_runs').values({
-      shop_id: shops[0]!.id, started_at: new Date(), finished_at: new Date(), status: 'succeeded', error: null, task_type: 'list',
-      crawl_metrics: jsonb({ version: 1, attempts: 1, listSucceeded: 1, listFailed: 0, leaseFailures: 0, requests: 4, retries: 1, durations: {}, hosts: { 'budget.example': { requests: 4, retries: 1, list: 2, channel: 1, settlement: 1, networkMs: 100 } } }),
-    }).returning('id').executeTakeFirstOrThrow();
+    const now = Date.now();
+    const expensiveMetrics = jsonb({ version: 1, hosts: {
+      'budget.example': { requests: 100, retries: 10, list: 0, channel: 20, settlement: 80, networkMs: 600_000 },
+      'verification.example': { requests: 100, settlement: 100, networkMs: 600_000 },
+    } });
     await database.insertInto('fetch_runs').values({
-      shop_id: shops[0]!.id, started_at: new Date(), finished_at: new Date(), status: 'failed', error: null, task_type: 'settlement', source_fetch_run_id: list.id,
-      crawl_metrics: jsonb({ version: 1, attempts: 1, listSucceeded: 0, listFailed: 0, leaseFailures: 0, requests: 2, retries: 1, durations: {}, hosts: { 'budget.example': { requests: 2, retries: 1, list: 0, channel: 1, settlement: 1, networkMs: 50 } } }),
+      shop_id: shops[0]!.id, started_at: new Date(now - 120_000), finished_at: new Date(now - 120_000),
+      status: 'succeeded', error: null, task_type: 'list', crawl_metrics: expensiveMetrics,
     }).execute();
+    const list = await database.insertInto('fetch_runs').values({
+      shop_id: shops[0]!.id, started_at: new Date(now - 60_000), finished_at: new Date(now - 60_000), status: 'succeeded', error: null, task_type: 'list',
+      crawl_metrics: jsonb({ version: 1, attempts: 1, listSucceeded: 1, listFailed: 0, leaseFailures: 0, requests: 4, retries: 1, durations: {}, hosts: { 'budget.example': { requests: 4, retries: 1, list: 4, channel: 0, settlement: 0, networkMs: 100 } } }),
+    }).returning('id').executeTakeFirstOrThrow();
+    await database.insertInto('fetch_runs').values([
+      { shop_id: shops[0]!.id, started_at: new Date(now), finished_at: new Date(now), status: 'failed', error: null, task_type: 'list', crawl_metrics: expensiveMetrics },
+      { shop_id: shops[0]!.id, started_at: new Date(now), finished_at: new Date(now), status: 'failed', error: null, task_type: 'settlement', source_fetch_run_id: list.id, crawl_metrics: expensiveMetrics },
+      { shop_id: shops[0]!.id, started_at: new Date(now), finished_at: new Date(now), status: 'succeeded', error: null, task_type: 'settlement', source_fetch_run_id: null, crawl_metrics: expensiveMetrics },
+      { shop_id: shops[1]!.id, started_at: new Date(now), finished_at: new Date(now), status: 'succeeded', error: null, task_type: 'settlement', source_fetch_run_id: null, crawl_metrics: expensiveMetrics },
+    ]).execute();
     const diagnostics = await new DiagnosticsRepository(database).snapshot();
     assert.deepEqual(diagnostics.budgets.find(budget => budget.host === 'budget.example'), {
-      host: 'budget.example', shops: 2, sampledShops: 1, requests: 6, retries: 2,
-      list: 2, channel: 2, settlement: 2, estimatedMs: 15000, recommendedIntervalMs: 15000,
+      host: 'budget.example', shops: 2, sampledShops: 1, requests: 4, retries: 1,
+      list: 4, channel: 0, settlement: 0, estimatedMs: 10000, recommendedIntervalMs: 10000,
     });
+    assert.equal(diagnostics.budgets.some(budget => budget.host === 'verification.example'), false);
+    assert.equal(diagnostics.health.find(item => item.host === 'budget.example')?.settlementFailed, 1);
     assert.equal(diagnostics.budgets.find(budget => budget.host === 'example.com')?.shops, 1);
   });
 

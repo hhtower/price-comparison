@@ -73,6 +73,28 @@ test('bounded settlement work defers untouched candidates without losing the com
   assert.equal(outcomes.filter(row => row.status === 'failed').length, 0);
 });
 
+test('settlement admission yields between completed products without a failure or retry', async () => {
+  assert.equal(typeof settlement.SettlementDeferredError, 'function');
+  const outcomes = [];
+  let requests = 0;
+  const products = ['one', 'two', 'three'].map(externalId => ({ externalId, inStock: true }));
+  await collectSettlements(products, {
+    quantity: () => 1,
+    channel: async () => ({ show_name: 'Alipay' }),
+    quote: async () => {
+      requests++;
+      return { code: 1, data: { total_amount: '1.00' } };
+    },
+  }, {
+    beforeSettlement: () => { if (requests) throw new settlement.SettlementDeferredError(); },
+    onSettlementResult: outcome => outcomes.push(outcome),
+  });
+  assert.equal(outcomes.filter(row => row.status === 'verified').length, 1);
+  assert.equal(outcomes.filter(row => row.reason === 'deferred').length, 2);
+  assert.ok(outcomes.every(row => row.status !== 'failed' && !row.retryable));
+  assert.equal(requests, 1);
+});
+
 test('a channel business failure applies to every candidate instead of deferring the same failure in batches', async () => {
   const outcomes = [];
   await collectSettlements(Array.from({ length: 25 }, (_, index) => ({ externalId: String(index), inStock: true })), {

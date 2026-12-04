@@ -1,5 +1,24 @@
 type TransportStage = 'dns' | 'connect' | 'tls' | 'proxy' | 'headers' | 'body';
 
+export class ProxyEndpointError extends Error {
+  constructor(cause: Error) {
+    super('Proxy endpoint connection failed', { cause });
+  }
+}
+
+export function isProxyEndpointFailure(error: unknown): boolean {
+  const pending = [error], seen = new Set<Error>();
+  for (let index = 0; index < pending.length && index < 32; index++) {
+    const cause = pending[index];
+    if (!(cause instanceof Error) || seen.has(cause)) continue;
+    if (cause instanceof ProxyEndpointError) return true;
+    seen.add(cause);
+    if (cause.cause !== undefined && pending.length < 32) pending.push(cause.cause);
+    if (cause instanceof AggregateError && Array.isArray(cause.errors)) pending.push(...cause.errors.slice(0, 32 - pending.length));
+  }
+  return false;
+}
+
 class TransportError extends Error {
   constructor(message: string, cause: unknown, readonly stage?: TransportStage) {
     super(message, { cause });

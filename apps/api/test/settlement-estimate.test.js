@@ -340,10 +340,16 @@ for (const reason of ['blocked', 'proxy_authentication']) test(`Next detail ${re
   const items = ['1', '2', 'new'].map(id => product({ externalId: `${id}:1`, url: `${shop.url}/products/plus-${id}` }));
   await platformForUrl(shop.url, 'public-products-v1').settle(shop, items, async url => {
     calls.push(new URL(url).pathname);
+    if (new URL(url).pathname === '/api/v1/public/config') {
+      return Response.json({ status_code: 0, data: {
+        currency: 'CNY', app_version: 'v1.5.0', wallet_only_payment: false,
+        payment_channels: [{ id: 1, name: 'Alipay', provider_type: 'official', channel_type: 'alipay' }],
+      } });
+    }
     if (reason === 'blocked') return new Response('', { status: 403 });
     throw Object.assign(new Error('proxy credentials rejected'), { name: 'ProxyAuthenticationError' });
   }, { settlementProductIds: new Set(['1:1', '2:1']), onSettlementResult: result => outcomes.push(result) });
-  assert.deepEqual(calls, ['/api/v1/public/products/plus-1']);
+  assert.deepEqual(calls, ['/api/v1/public/config', '/api/v1/public/products/plus-1']);
   assert.ok(items.every(item => item.settlement?.totalAmount === '106.00'));
   assert.deepEqual(outcomes, [{ externalId: 'new:1', status: 'skipped', reason: 'not_selected', retryable: false, estimated: true },
     ...items.slice(0, 2).map(item => ({

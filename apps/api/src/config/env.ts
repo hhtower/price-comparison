@@ -54,7 +54,6 @@ export interface CrawlerConfig {
   /** 自建独立站专用出口；缺省回退 proxies[0]。 */
   readonly selfHostedProxyUrl?: string;
   readonly targetIntervalMs: number;
-  readonly minIntervalMs?: number;
   readonly hostMinIntervalMs: ReadonlyMap<string, number>;
   readonly concurrency: number;
   readonly hostConcurrency: number;
@@ -70,11 +69,6 @@ function assertProxyUrl(name: string, value: string): void {
 
 export function readCrawlerConfig(environment: NodeJS.ProcessEnv = process.env): CrawlerConfig {
   const targetIntervalMs = positiveEnv('CRAWLER_TARGET_INTERVAL_MS', DEFAULT_CRAWLER_TARGET_INTERVAL_MS, environment);
-  const minIntervalMs = environment.CRAWLER_MIN_INTERVAL_MS?.trim()
-    ? positiveEnv('CRAWLER_MIN_INTERVAL_MS', 1_000, environment) : undefined;
-  if (minIntervalMs !== undefined && (minIntervalMs < 1_000 || minIntervalMs > targetIntervalMs)) {
-    throw new Error('CRAWLER_MIN_INTERVAL_MS must be >= 1000 and <= CRAWLER_TARGET_INTERVAL_MS');
-  }
   const proxies = (environment.CRAWLER_PROXIES ?? '').split(',').map(item => item.trim()).filter(Boolean);
   for (const proxy of proxies) assertProxyUrl('CRAWLER_PROXIES', proxy);
   const selfHostedProxyUrl = environment.CRAWLER_SELFHOSTED_PROXY_URL?.trim() || undefined;
@@ -97,7 +91,6 @@ export function readCrawlerConfig(environment: NodeJS.ProcessEnv = process.env):
     proxies,
     selfHostedProxyUrl,
     targetIntervalMs,
-    minIntervalMs,
     hostMinIntervalMs,
     concurrency: positiveEnv('CRAWLER_CONCURRENCY', 2, environment),
     hostConcurrency: positiveEnv('CRAWLER_HOST_CONCURRENCY', 2, environment),

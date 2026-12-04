@@ -116,7 +116,8 @@ test('shared host pause takes the maximum deadline across workers and admits oth
   let clock = 0;
   const next = new Map<string, number>();
   const waits: number[] = [];
-  const redis = { async eval(script: string, _keys: number, key: string, value: string) {
+  const redis = { async eval(script: string, keys: number, ...args: string[]) {
+    const key = args[0]!, value = args[keys]!;
     const current = next.get(key) ?? 0;
     if (script.includes('until_at')) {
       next.set(key, Math.max(current, clock + Number(value)));

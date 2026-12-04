@@ -6,6 +6,7 @@ import { Pool } from 'pg';
 import { migrateToLatest } from '../scripts/migrate.js';
 import { jsonb, type DatabaseSchema } from '../src/database/types.js';
 import { JobsRepository } from '../src/jobs/jobs.repository.js';
+import { crawlerProxyAdmission } from '../src/workers/crawler.worker.js';
 
 describe('host-fair fetch claims', () => {
   let database: Kysely<DatabaseSchema>;
@@ -73,6 +74,34 @@ describe('host-fair fetch claims', () => {
     assert.equal(claims.length, 4);
     assert.equal(claims.filter(claim => older.some(row => row.id === claim.id)).length, 2);
     assert.equal(claims.filter(claim => newer.some(row => row.id === claim.id)).length, 2);
+  });
+
+  test('proxy admission leaves unavailable routes queued while independent storefronts continue', async () => {
+    const native = await task(await shop('https://wzyp.cn'));
+    const pinned = await task(await shop('https://store.invalid'));
+    await database.updateTable('shops').set({ protocol: 'xingbao' }).where('id', '=', pinned.shop_id).execute();
+    let ready = false;
+    const isolated = new JobsRepository(database);
+    isolated.setFetchAdmission(crawlerProxyAdmission({ hasReadyEndpoint: () => ready },
+      { proxies: ['http://main.invalid'], selfHostedProxyUrl: 'http://independent.invalid' }));
+    assert.deepEqual((await isolated.claimAvailable('fetch', 'independent', 10)).map(row => row.id), [pinned.id]);
+    const queued = await database.selectFrom('fetch_runs').selectAll().where('id', '=', native.id).executeTakeFirstOrThrow();
+    assert.equal(queued.status, 'queued');
+    assert.equal(queued.attempts, 0n);
+    ready = true;
+    assert.deepEqual((await isolated.claimAvailable('fetch', 'recovered', 10)).map(row => row.id), [native.id]);
+  });
+
+  test('public storefront admission checks its pinned proxy instead of another healthy endpoint', async () => {
+    const native = await task(await shop('https://wzyp.cn'));
+    const pinned = await task(await shop('https://store.invalid'));
+    await database.updateTable('shops').set({ protocol: 'xingbao' }).where('id', '=', pinned.shop_id).execute();
+    const isolated = new JobsRepository(database);
+    isolated.setFetchAdmission(crawlerProxyAdmission({ hasReadyEndpoint: proxy => proxy === undefined },
+      { proxies: ['http://cooling.invalid', 'http://ready.invalid'], selfHostedProxyUrl: undefined }));
+    assert.deepEqual((await isolated.claimAvailable('fetch', 'ready-native', 10)).map(row => row.id), [native.id]);
+    assert.equal((await database.selectFrom('fetch_runs').select('attempts').where('id', '=', pinned.id)
+      .executeTakeFirstOrThrow()).attempts, 0n);
   });
 
   test('one head per host is admitted before a second slot on an older host', async () => {
@@ -182,6 +211,77 @@ describe('host-fair fetch claims', () => {
     const due = await burst('https://due.invalid', 4);
     const claims = await repository.claimAvailable('fetch', 'bounded-worker', 30);
     assert.deepEqual(claims.map(claim => claim.id), [due[0]!.id]);
+  });
+
+  test('each busy domain reserves three of four slots for lists and one for settlement', async () => {
+    process.env.CRAWLER_HOST_CONCURRENCY = '4';
+    await burst('https://weighted.invalid', 8, 'list');
+    await burst('https://weighted.invalid', 8, 'settlement');
+    const claims = await repository.claimAvailable('fetch', 'weighted-worker', 4);
+    assert.equal(claims.filter(row => row.row.task_type === 'list').length, 3);
+    assert.equal(claims.filter(row => row.row.task_type === 'settlement').length, 1);
+  });
+
+  test('task shares are domain-local even when another domain is using borrowed settlement slots', async () => {
+    process.env.CRAWLER_HOST_CONCURRENCY = '4';
+    await burst('https://other-type.invalid', 4, 'settlement');
+    assert.equal((await repository.claimAvailable('fetch', 'other-type-worker', 4)).length, 4);
+    await burst('https://own-share.invalid', 8, 'list');
+    await burst('https://own-share.invalid', 8, 'settlement');
+    const claims = await repository.claimAvailable('fetch', 'own-share-worker', 4);
+    assert.equal(claims.filter(row => row.row.task_type === 'list').length, 3);
+    assert.equal(claims.filter(row => row.row.task_type === 'settlement').length, 1);
+  });
+
+  for (const type of ['list', 'settlement'] as const) test(`unused ${type === 'list' ? 'settlement' : 'list'} slots can be borrowed then returned`, async () => {
+    process.env.CRAWLER_HOST_CONCURRENCY = '4';
+    await burst('https://borrow.invalid', 8, type);
+    const running = await repository.claimAvailable('fetch', 'borrow-worker', 4);
+    assert.equal(running.length, 4);
+    assert.ok(running.every(row => row.row.task_type === type));
+    const opposite = await task(await shop('https://borrow.invalid'), type === 'list' ? 'settlement' : 'list', 30_000);
+    const released = running[0]!;
+    await repository.complete('fetch_run', released.id, released.claimed_by, String(released.row.claim_token));
+    assert.equal((await repository.claimNext('fetch_run', 'returned-slot-worker', 30_000))?.id, opposite.id);
+  });
+
+  test('single-slot domains serve an older settlement before newer list work', async () => {
+    process.env.CRAWLER_HOST_CONCURRENCY = '1';
+    const settlement = await task(await shop('https://single-slot.invalid'), 'settlement', 120_000);
+    await burst('https://single-slot.invalid', 6, 'list', 60_000);
+    assert.equal((await repository.claimNext('fetch_run', 'single-slot-worker', 30_000))?.id, settlement.id);
+  });
+
+  test('ready lists prioritize the least recently refreshed shop over enqueue order', async () => {
+    process.env.CRAWLER_HOST_CONCURRENCY = '1';
+    const recent = await shop('https://freshness.invalid');
+    const stale = await shop('https://freshness.invalid');
+    await database.updateTable('shops').set({ last_success_at: new Date(Date.now() - 60_000) }).where('id', '=', recent).execute();
+    await database.updateTable('shops').set({ last_success_at: new Date(Date.now() - 86_400_000) }).where('id', '=', stale).execute();
+    await task(recent, 'list', 120_000);
+    const expected = await task(stale, 'list', 60_000);
+    const claims = await repository.claimAvailable('fetch', 'fresh-worker', 1);
+    assert.deepEqual(claims.map(row => row.id), [expected.id]);
+  });
+
+  test('paused domains remain queued without taking a lease while other domains advance', async () => {
+    const paused = await task(await shop('https://paused.invalid'));
+    const ready = await task(await shop('https://ready.invalid'));
+    const until = Date.now() + 60_000;
+    const guarded = new JobsRepository(database, undefined, { eval: async () => ['paused.invalid', String(until)] } as never);
+    const claims = await guarded.claimAvailable('fetch', 'guarded-worker', 4);
+    assert.deepEqual(claims.map(row => row.id), [ready.id]);
+    const untouched = await database.selectFrom('fetch_runs').select(['status', 'attempts', 'claimed_by', 'available_at'])
+      .where('id', '=', paused.id).executeTakeFirstOrThrow();
+    assert.deepEqual(untouched, { status: 'queued', attempts: 0n, claimed_by: null, available_at: new Date(until) });
+  });
+
+  test('unavailable admission state fails closed without spending a task attempt', async () => {
+    const pending = await task(await shop('https://redis-unavailable.invalid'));
+    const guarded = new JobsRepository(database, undefined, { eval: async () => { throw new Error('redis unavailable'); } } as never);
+    await assert.rejects(guarded.claimAvailable('fetch', 'closed-worker', 4), /redis unavailable/);
+    assert.deepEqual(await database.selectFrom('fetch_runs').select(['status', 'attempts', 'claimed_by'])
+      .where('id', '=', pending.id).executeTakeFirstOrThrow(), { status: 'queued', attempts: 0n, claimed_by: null });
   });
 
   test('locked heads are skipped without blocking claims on other shops', async () => {

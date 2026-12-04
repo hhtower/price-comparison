@@ -36,3 +36,29 @@ test('Redis atomically shares host slots across independent crawler clients', { 
     finally { first.disconnect(); second.disconnect(); inspector.disconnect(); }
   }
 });
+
+test('long host pauses are visible to independent task claimers and expire on Redis time', { skip: !url }, async () => {
+  const host = `paused-test-${randomUUID()}.invalid`;
+  const first = createCrawlerRedis({ REDIS_URL: url })!;
+  const inspector = new Redis(url!, { maxRetriesPerRequest: 1, connectTimeout: 5000, commandTimeout: 5000 });
+  inspector.on('error', () => {});
+  const key = 'crawler:host-pauses:v1';
+  try {
+    const limiter = createSharedHostRateLimiter(new Map([[host, 5]]), first);
+    await limiter.acquire(host);
+    assert.equal(await inspector.zscore(key, host), null, 'ordinary rate slots do not block task admission');
+    await limiter.pause(host, 20_000);
+    const until = Number(await inspector.zscore(key, host));
+    assert.ok(until > Date.now(), 'pause must be published separately from short request spacing');
+    const { readBlockedCrawlerHosts } = await import('../src/crawler/rate-limiter.js');
+    assert.ok((await readBlockedCrawlerHosts(first)).has(host));
+    await inspector.zadd(key, Date.now() - 1, host);
+    assert.equal((await readBlockedCrawlerHosts(first)).has(host), false);
+    assert.equal(await inspector.zscore(key, host), null);
+  } finally {
+    await inspector.del(`crawler:host-rate:v1:${host}`);
+    await inspector.zrem(key, host);
+    first.disconnect();
+    inspector.disconnect();
+  }
+});

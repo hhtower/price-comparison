@@ -1,7 +1,6 @@
-import { buildSourceEvidence, captureRatingText, rawProductContent, publicSoldCount } from './source-evidence.js';
+import { buildSourceEvidence, captureRatingText, rawProductContent, publicSoldCount, settlementEvidence } from './source-evidence.js';
 import { isDeepStrictEqual } from 'node:util';
-import { collectSettlements, minimumPurchaseQuantity, settlementJson, settlementCents, SettlementUnavailableError } from './settlement.js';
-import { normalizeProductEvidence } from '../standardization/fingerprint.js';
+import { collectSettlements, minimumPurchaseQuantity, settlementJson, settlementCents, SettlementUnavailableError, SettlementDeferredError } from './settlement.js';
 import { specificationText } from '../products/product-spec.js';
 import { parse } from 'parse5';
 import { usdPerCnyRate, usdToCny } from './exchange-rate.js';
@@ -354,22 +353,33 @@ export function paymentFee(channel, origin) {
 export async function settle(shop, products, fetchImpl = globalThis.fetch, options = {}, freshProducts = new Map(), pricing) {
   pricing ??= await readPricing(shop, fetchImpl, options, String(products[0]?.externalId).split(':')[0]);
   if (pricing.currency === 'USD') {
+    let deferred = false;
     for (const product of products) {
       options.signal?.throwIfAborted();
       if (!product.inStock) continue;
-      if (!freshProducts.has(product)) {
-        const [fresh] = await normalize(shop, { id: Number(String(product.externalId).split(':')[0]) },
-          fetchImpl, options, false, product, undefined, pricing);
-        if (!fresh?.inStock || cents(fresh.price) !== cents(product.price)
-          || !isDeepStrictEqual(normalizeProductEvidence({ ...fresh, sourceCategory: '' }),
-            normalizeProductEvidence({ ...product, sourceCategory: '' }))) fail('currency or converted price changed; recrawl required');
-      }
-      product.sourceCurrency = 'USD';
-      const quote = estimateSettlement(shop, product, estimatePurchaseQuantity(product));
-      if (quote) {
-        product.settlement = { ...quote, paymentMethod: 'USD 汇率折算（预估：含6%手续费）' };
-        options.onSettlementResult?.({ externalId: String(product.externalId), status: 'estimated',
-          reason: 'estimated', retryable: false, estimated: true });
+      try {
+        if (deferred) throw new SettlementDeferredError();
+        options.beforeSettlement?.();
+        if (!freshProducts.has(product)) {
+          const [fresh] = await normalize(shop, { id: Number(String(product.externalId).split(':')[0]) },
+            fetchImpl, options, false, product, undefined, pricing);
+          if (!fresh?.inStock || cents(fresh.price) !== cents(product.price)
+            || !isDeepStrictEqual(settlementEvidence({ ...fresh, sourceCategory: '' }),
+              settlementEvidence({ ...product, sourceCategory: '' }))) fail('currency or converted price changed; recrawl required');
+        }
+        product.sourceCurrency = 'USD';
+        const quote = estimateSettlement(shop, product, estimatePurchaseQuantity(product));
+        if (quote) {
+          product.settlement = { ...quote, paymentMethod: 'USD 汇率折算（预估：含6%手续费）' };
+          options.onSettlementResult?.({ externalId: String(product.externalId), status: 'estimated',
+            reason: 'estimated', retryable: false, estimated: true });
+        }
+      } catch (error) {
+        options.signal?.throwIfAborted();
+        if (!(error instanceof SettlementDeferredError) && !(error instanceof SettlementUnavailableError)) throw error;
+        deferred = error instanceof SettlementDeferredError;
+        options.onSettlementResult?.({ externalId: String(product.externalId),
+          status: deferred ? 'skipped' : 'failed', reason: deferred ? 'deferred' : error.reason, retryable: false });
       }
     }
     return products;
@@ -435,8 +445,9 @@ export async function settle(shop, products, fetchImpl = globalThis.fetch, optio
       if (!freshProducts.has(product)) {
         const [fresh] = await normalize(shop, { id: Number(item) }, fetchImpl, options, false, product);
         if (fresh && !fresh.inStock) unavailable();
-        if (!fresh?.inStock || !isDeepStrictEqual(normalizeProductEvidence({ ...fresh, sourceCategory: '' }),
-          normalizeProductEvidence({ ...product, sourceCategory: '' })) || cents(fresh.price) !== cents(product.price)) return undefined;
+        if (!fresh?.inStock || !isDeepStrictEqual(settlementEvidence({ ...fresh, sourceCategory: '' }),
+          settlementEvidence({ ...product, sourceCategory: '' }))
+          || cents(fresh.price) !== cents(product.price)) return undefined;
       }
       const form = new URLSearchParams({ item_id: item, num: '1' });
       if (selected.race) form.set('race', selected.race);

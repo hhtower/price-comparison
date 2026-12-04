@@ -72,6 +72,13 @@ export class SettlementUnavailableError extends Error {
   }
 }
 
+export class SettlementDeferredError extends Error {
+  constructor() {
+    super('settlement execution budget exhausted');
+    this.name = 'SettlementDeferredError';
+  }
+}
+
 export async function collectSettlements(products, transport, options = {}) {
   const maxProducts = options.maxSettlementProducts ?? Infinity;
   if (maxProducts !== Infinity && (!Number.isSafeInteger(maxProducts) || maxProducts < 1)) {
@@ -121,15 +128,25 @@ export async function collectSettlements(products, transport, options = {}) {
   let attempted = 0;
   for (const product of candidates) {
     options.signal?.throwIfAborted();
-    if (stoppedReason) { report(product, 'failed', stoppedReason, stoppedReason !== 'proxy_authentication'); continue; }
+    if (stoppedReason) {
+      report(product, stoppedReason === 'deferred' ? 'skipped' : 'failed', stoppedReason,
+        !['proxy_authentication', 'deferred'].includes(stoppedReason));
+      continue;
+    }
     if (attempted >= maxProducts) { report(product, 'skipped', 'deferred'); continue; }
-    attempted++;
     let quote;
     const quantity = transport.quantity(product);
     try {
+      options.beforeSettlement?.();
+      attempted++;
       quote = await transport.quote(product, channel, quantity);
       options.signal?.throwIfAborted();
     } catch (error) {
+      if (error instanceof SettlementDeferredError) {
+        report(product, 'skipped', 'deferred');
+        stoppedReason = 'deferred';
+        continue;
+      }
       if (error?.name === 'ProductUnavailableError' || error?.name === 'ProductOutOfStockError') {
         options.signal?.throwIfAborted();
         product.inStock = false;

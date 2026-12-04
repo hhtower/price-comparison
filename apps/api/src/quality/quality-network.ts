@@ -3,6 +3,7 @@ import { BlockList, connect as netConnect, isIP, type Socket } from 'node:net';
 import { Agent, Client, ProxyAgent, buildConnector, fetch as undiciFetch, type Dispatcher } from 'undici';
 import { socksConnector } from 'fetch-socks';
 import { transportError } from '../common/transport-error.js';
+import { proxyClientFactory, proxyEndpointConnector } from '../common/proxy-client.js';
 import type { ParsedIpTarget } from './quality-input.js';
 
 export type QualityLookup = (hostname: string) => Promise<Array<{ address: string; family: number }>>;
@@ -50,6 +51,7 @@ function createPinnedProxyAgent(proxyUrl: string, url: URL, address: string, reu
   return new ProxyAgent({
     uri: proxyUrl,
     proxyTunnel: true,
+    clientFactory: proxyClientFactory,
     proxyTls: { timeout: 10_000 },
     requestTls: { servername: hostname, timeout: 10_000 },
     factory(origin, options) {
@@ -97,7 +99,7 @@ export async function createQualityFetch(proxy?: ParsedIpTarget, options: { look
     let dispatcher = dispatchers.get(key);
     if (proxy && serverProxyUrl) {
       const upstream = new URL(serverProxyUrl);
-      upstreamClient ??= new Client(upstream.origin, { connect: { timeout: 10_000 }, headersTimeout: 10_000 });
+      upstreamClient ??= new Client(upstream.origin, { connect: proxyEndpointConnector(buildConnector({ timeout: 10_000 })), headersTimeout: 10_000 });
       const client = upstreamClient;
       const path = (proxyAddress!.family === 6 ? '[' + proxyAddress!.address + ']' : proxyAddress!.address) + ':' + proxy.port;
       const headers = upstream.username || upstream.password ? { 'proxy-authorization': 'Basic ' + Buffer.from(decodeURIComponent(upstream.username) + ':' + decodeURIComponent(upstream.password)).toString('base64') } : undefined;
@@ -166,7 +168,7 @@ export async function createQualityFetch(proxy?: ParsedIpTarget, options: { look
         // A request owns its cancellation signal; sharing this agent would reuse an expired signal.
         chainedDispatchers.add(dispatcher);
       } else if (options.proxyDns) {
-        dispatcher = new ProxyAgent({ uri: serverProxyUrl, proxyTunnel: true, proxyTls: { timeout: 10_000 }, requestTls: { timeout: 10_000 } });
+        dispatcher = new ProxyAgent({ uri: serverProxyUrl, proxyTunnel: true, clientFactory: proxyClientFactory, proxyTls: { timeout: 10_000 }, requestTls: { timeout: 10_000 } });
         dispatchers.set(key, dispatcher);
       } else {
         dispatcher = createPinnedProxyAgent(serverProxyUrl, url, resolved!.address, options.reuseConnections !== false);

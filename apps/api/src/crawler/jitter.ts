@@ -1,12 +1,12 @@
-const MIN_INTERVAL_RATIO = 0.75;
 const MIN_INTERVAL_MS = 1_000;
 
-/** Draw a fresh delay after each success; an omitted minimum retains the legacy 75% lower bound. */
-export function jitteredIntervalMs(targetIntervalMs: number, minIntervalMs?: number): number {
-  const maximumMs = Math.max(MIN_INTERVAL_MS, Math.round(targetIntervalMs));
-  if (minIntervalMs !== undefined && (!Number.isSafeInteger(minIntervalMs) || minIntervalMs < MIN_INTERVAL_MS || minIntervalMs > maximumMs)) {
-    throw new Error('minimum interval must be an integer >= 1000 and <= maximum interval');
+/** Draw a fresh integer delay within +/-10% of the target, with a one-second floor. */
+export function jitteredIntervalMs(targetIntervalMs: number): number {
+  const radiusMs = Math.floor(targetIntervalMs / 10);
+  const maximumMs = Math.max(MIN_INTERVAL_MS, targetIntervalMs + radiusMs);
+  if (!Number.isSafeInteger(targetIntervalMs) || targetIntervalMs < 1 || !Number.isSafeInteger(maximumMs)) {
+    throw new Error('target interval must be a positive safe integer with safe jitter bounds');
   }
-  const minimumMs = minIntervalMs ?? Math.max(MIN_INTERVAL_MS, Math.ceil(maximumMs * MIN_INTERVAL_RATIO));
+  const minimumMs = Math.max(MIN_INTERVAL_MS, targetIntervalMs - radiusMs);
   return minimumMs + Math.floor(Math.random() * (maximumMs - minimumMs + 1));
 }

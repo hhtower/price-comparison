@@ -14,6 +14,11 @@ import { readAiStandardizationFeatures } from '../ai/ai-standardization-features
 import { claimAssistantTurns, completeAssistantTurn, failAssistantTurn, heartbeatAssistantTurn } from './assistant-queue.js';
 import { protocolRepairFeedback } from '../ai/protocol-repair.js';
 import { canonicalPlatformHost } from '../platforms/platform-host.js';
+import { readBlockedCrawlerHosts } from '../crawler/rate-limiter.js';
+import { CRAWLER_METRICS_REDIS, type CrawlerRedisClient } from '../crawler/crawler-redis.module.js';
+import type { Shop } from '../shops/shops.repository.js';
+
+type FetchAdmission = (shop: Pick<Shop, 'url' | 'protocol'>) => boolean;
 
 export const QUEUE_TABLES = {
   fetch_run: 'fetch_runs',
@@ -41,7 +46,8 @@ export interface FailOptions {
   readonly claimToken?: string;
 }
 
-async function fairFetchClaimIds(transaction: Transaction<DatabaseSchema>, limit: number): Promise<bigint[]> {
+async function fairFetchClaimIds(transaction: Transaction<DatabaseSchema>, limit: number,
+  pausedHosts: ReadonlyMap<string, number>, admit: FetchAdmission): Promise<bigint[]> {
   const { hostConcurrency } = readCrawlerConfig();
   // Separate statement: READ COMMITTED must refresh its snapshot after the lock wait.
   // ponytail: serialize short fetch admission only; partition locks if claim throughput becomes limiting.
@@ -51,7 +57,10 @@ async function fairFetchClaimIds(transaction: Transaction<DatabaseSchema>, limit
     from fetch_runs q join shops s on s.id = q.shop_id
     where q.status = 'running' and q.lease_until > now()
   `.execute(transaction)).rows;
-  const candidates = (await sql<{ id: bigint; shop_id: bigint; task_type: string; url: string }>`
+  const candidates = (await sql<{
+    id: bigint; shop_id: bigint; task_type: string; url: string; protocol: string | null;
+    last_success_at: Date | null; available_at: Date;
+  }>`
     with heads as (
       select distinct on (q.shop_id, q.task_type) q.id
       from fetch_runs q
@@ -63,31 +72,53 @@ async function fairFetchClaimIds(transaction: Transaction<DatabaseSchema>, limit
         )
       order by q.shop_id, q.task_type, q.available_at, q.id
     )
-    select q.id, q.shop_id, q.task_type, s.url
+    select q.id, q.shop_id, q.task_type, s.url, s.protocol, s.last_success_at, q.available_at
     from heads h join fetch_runs q on q.id = h.id join shops s on s.id = q.shop_id
     order by q.available_at, q.id
     for update of q skip locked
-  `.execute(transaction)).rows.map(row => ({ ...row, host: fetchHost(row.url) }));
+  `.execute(transaction)).rows.filter(admit).map(row => ({ ...row, host: fetchHost(row.url) }));
+  const paused = candidates.filter(row => pausedHosts.has(row.host));
+  if (paused.length) {
+    await sql`update fetch_runs q set available_at = greatest(q.available_at, pause.until_at)
+      from (values ${sql.join(paused.map(row => sql`(${row.id}::bigint, ${new Date(pausedHosts.get(row.host)!)}::timestamptz)`))})
+        as pause(id, until_at) where q.id = pause.id`.execute(transaction);
+  }
   const hostLoad = new Map<string, number>();
   const typeLoad = new Map<string, number>();
+  const typeKey = (host: string, type: string) => `${host}:${type}`;
   const occupiedShops = new Set<bigint>();
   for (const row of running) {
     const host = fetchHost(row.url);
     hostLoad.set(host, (hostLoad.get(host) ?? 0) + 1);
-    typeLoad.set(row.task_type, (typeLoad.get(row.task_type) ?? 0) + 1);
+    const key = typeKey(host, row.task_type);
+    typeLoad.set(key, (typeLoad.get(key) ?? 0) + 1);
     occupiedShops.add(row.shop_id);
   }
   const selected: bigint[] = [];
+  const listSlots = Math.max(1, hostConcurrency - Math.max(1, Math.floor(hostConcurrency / 4)));
+  const typePressure = (candidate: typeof candidates[number]) =>
+    (typeLoad.get(typeKey(candidate.host, candidate.task_type)) ?? 0)
+      / (candidate.task_type === 'list' ? listSlots : Math.max(1, hostConcurrency - listSlots));
+  const earlier = (candidate: typeof candidates[number], best: typeof candidates[number]): boolean => {
+    if (candidate.task_type === 'list' && best.task_type === 'list') {
+      const fresh = candidate.last_success_at?.getTime() ?? -Infinity;
+      const previous = best.last_success_at?.getTime() ?? -Infinity;
+      if (fresh !== previous) return fresh < previous;
+    }
+    const at = candidate.available_at.getTime(), before = best.available_at.getTime();
+    return at < before || at === before && candidate.id < best.id;
+  };
   // Re-rank after every admission so neither an old host burst nor one task type fills the batch.
   while (selected.length < limit) {
     let best: typeof candidates[number] | undefined;
     for (const candidate of candidates) {
-      if (occupiedShops.has(candidate.shop_id)) continue;
+      if (occupiedShops.has(candidate.shop_id) || pausedHosts.has(candidate.host)) continue;
       const load = hostLoad.get(candidate.host) ?? 0;
       if (load >= hostConcurrency) continue;
       const bestLoad = best ? hostLoad.get(best.host) ?? 0 : Infinity;
-      if (!best || load < bestLoad ||
-        (load === bestLoad && (typeLoad.get(candidate.task_type) ?? 0) < (typeLoad.get(best.task_type) ?? 0))) {
+      if (!best || load < bestLoad || load === bestLoad
+        && (typePressure(candidate) < typePressure(best)
+          || typePressure(candidate) === typePressure(best) && earlier(candidate, best))) {
         best = candidate;
       }
     }
@@ -95,7 +126,8 @@ async function fairFetchClaimIds(transaction: Transaction<DatabaseSchema>, limit
     selected.push(best.id);
     occupiedShops.add(best.shop_id);
     hostLoad.set(best.host, (hostLoad.get(best.host) ?? 0) + 1);
-    typeLoad.set(best.task_type, (typeLoad.get(best.task_type) ?? 0) + 1);
+    const key = typeKey(best.host, best.task_type);
+    typeLoad.set(key, (typeLoad.get(key) ?? 0) + 1);
   }
   return selected;
 }
@@ -145,7 +177,15 @@ export function classifyRetryClass(error: string): string {
   return 'business';
 }
 export class JobsRepository {
-  constructor(@Inject(DATABASE) private readonly database: Kysely<DatabaseSchema>, @Optional() @Inject(PG_POOL) private readonly pool?: Pool) {}
+  private fetchAdmission: FetchAdmission = () => true;
+
+  setFetchAdmission(admit: FetchAdmission): void { this.fetchAdmission = admit; }
+
+  constructor(
+    @Inject(DATABASE) private readonly database: Kysely<DatabaseSchema>,
+    @Optional() @Inject(PG_POOL) private readonly pool?: Pool,
+    @Optional() @Inject(CRAWLER_METRICS_REDIS) private readonly crawlerRedis?: CrawlerRedisClient,
+  ) {}
 
   /** Claim a bounded batch in one transaction so a worker never serializes one-row polls. */
   async claimAvailable(queue: QueueName, workerId: string, limit: number, leaseMs = 30_000): Promise<ClaimedJob[]> {
@@ -166,9 +206,10 @@ export class JobsRepository {
       and q.available_at <= now()
       and (q.status = 'queued' or (q.status = 'running' and (q.lease_until is null or q.lease_until <= now())))
       and ${activeStandardizationBatch(windowSize)}`;
+    const pausedHosts = queue === 'fetch' ? await readBlockedCrawlerHosts(this.crawlerRedis) : new Map<string, number>();
     const claimTransaction = this.database.transaction();
     return (queue === 'fetch' ? claimTransaction.setIsolationLevel('read committed') : claimTransaction).execute(async (transaction) => {
-      const fetchIds = queue === 'fetch' ? await fairFetchClaimIds(transaction, limit) : [];
+      const fetchIds = queue === 'fetch' ? await fairFetchClaimIds(transaction, limit, pausedHosts, this.fetchAdmission) : [];
       if (queue === 'fetch' && fetchIds.length === 0) return [];
       const claimableJobIds = queue === 'ai_standardization'
         ? (await sql<{ id: bigint }>`

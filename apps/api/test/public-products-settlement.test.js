@@ -28,7 +28,8 @@ function fixture({ total = '111.00', rate = '2.95', fixed = '0.00', quantity = 1
     return Response.json({ status_code: 0, data: { currency, total_amount: total,
       items: [{ product_id: 1, sku_id: 2, quantity }], ...preview } });
   };
-  const products = [{ externalId: '1:2', price: '111.00', url: `${fixtureShop.url}/products/plus`, inStock: true }];
+  const products = [{ externalId: '1:2', name: 'Plus', price: '111.00', url: `${fixtureShop.url}/products/plus`, inStock: true,
+    sourceData: { content: '', evidence: '', ...(quantity > 1 ? { min_purchase_quantity: quantity } : {}) } }];
   return { products, calls, reports, fetchImpl, run: (options = {}) => platform.settle(fixtureShop, products, fetchImpl, { onSettlementResult: row => reports.push(row), ...options }) };
 }
 
@@ -422,6 +423,7 @@ test('Next crawl completes listing and adds source-derived payment totals', asyn
   const [product] = await platform.crawl(null, shop, f.fetchImpl, { onListComplete: () => { completed = true; } });
   assert.equal(completed, true);
   assert.equal(product.settlement.totalAmount, '114.27');
+  assert.equal(f.calls.filter(call => call.url.endsWith('/products/plus')).length, 1);
 });
 
 test('Next supports the audited legacy fee contract without fee_policy', async () => {

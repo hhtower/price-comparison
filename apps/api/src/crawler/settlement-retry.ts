@@ -1,14 +1,19 @@
-import { sql, type Kysely, type Transaction } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { jsonb, type DatabaseSchema } from '../database/types.js';
 import type { ClaimedJob } from '../jobs/jobs.repository.js';
 import { latestCnyPerUsd } from '../platforms/index.js';
 import type { CrawlProduct, PlatformAdapter, SettlementResult } from '../platforms/index.js';
-import { isEstimatedSettlement } from '../platforms/settlement.js';
+import { isEstimatedSettlement, SettlementDeferredError, SettlementUnavailableError } from '../platforms/settlement.js';
 import type { Shop } from '../shops/shops.repository.js';
 import { bumpCatalogVersion } from '../catalog/catalog-version.repository.js';
 import type { CrawlRunMetrics } from './run-metrics.js';
 import { defaultQuotePolicy } from '../catalog/quote-policy.js';
 import { lockProductRowNames, softDeleteProductNames } from '../products/product-name-deletion.js';
+
+const SETTLEMENT_FETCH_LIMIT = 32;
+const SETTLEMENT_SLICE_MS = 30_000;
+const SETTLEMENT_ITEM_FETCH_LIMIT = 16;
+const SETTLEMENT_ITEM_MS = 120_000;
 
 export function settlementBatchSize(protocol: string): number {
   // Large SaaS catalogs otherwise need dozens of queue turns before every price can be checked.
@@ -68,26 +73,6 @@ export function settlementError(report: ReturnType<typeof settlementReport>): st
   return report.failed ? `settlement ${report.retryable ? 'network ' : ''}failure: ${report.failed} failed; ${JSON.stringify(report.reasons)}` : null;
 }
 
-export async function enqueueSettlementRetry(
-  tx: Transaction<DatabaseSchema>, job: ClaimedJob, shop: Shop, failedIds: readonly bigint[],
-): Promise<void> {
-  // A new complete snapshot supersedes any outstanding supplement of the previous one.
-  await tx.updateTable('fetch_runs').set({ status: 'cancelled', finished_at: sql`now()`, claimed_by: null, claim_token: null, lease_until: null })
-    .where('shop_id', '=', shop.id).where('task_type', '=', 'settlement').where('status', 'in', ['queued', 'running']).execute();
-  if (!failedIds.length) return;
-  const rows = await tx.selectFrom('products as p').innerJoin('offers as o', 'o.product_id', 'p.id')
-    .select(['p.id', 'p.content_version', 'p.content_fingerprint', 'o.price', 'o.captured_at', 'o.settlement_verified_at'])
-    .where('p.id', 'in', failedIds).where('p.deleted_at', 'is', null).where('o.is_stale', '=', false)
-    .where('o.stock_available', '=', true).distinctOn('p.id').orderBy('p.id').orderBy('o.captured_at', 'desc').orderBy('o.id', 'desc').execute();
-  if (!rows.length) return;
-  const payload = settlementPayload(shop, rows);
-  await tx.insertInto('fetch_runs').values({
-    shop_id: shop.id, task_type: 'settlement', source_fetch_run_id: job.id,
-    status: 'queued', started_at: new Date(), error: null, settlement_payload: jsonb(payload),
-    available_at: sql`now() + interval '5 seconds'`,
-  }).execute();
-}
-
 function sourceMatches(shop: Shop, payload: RetryPayload): boolean {
   return shop.url === payload.source.url && shop.platform === payload.source.platform && shop.protocol === payload.source.protocol;
 }
@@ -128,9 +113,32 @@ export async function runSettlementRetry(
   }));
   const outcomes = new Map<string, SettlementResult>();
   const settlementStarted = performance.now();
+  const deadline = Date.now() + SETTLEMENT_SLICE_MS;
+  const initialRequests = metrics.data.requests;
+  let fetches = 0, admitted = 0, itemStart = 0;
+  let itemDeadline = Date.now() + SETTLEMENT_ITEM_MS;
+  const requests = () => Math.max(fetches, metrics.data.requests - initialRequests);
+  const beforeSettlement = () => {
+    signal.throwIfAborted();
+    if (admitted > 0 && (requests() >= SETTLEMENT_FETCH_LIMIT || Date.now() >= deadline)) {
+      throw new SettlementDeferredError();
+    }
+    admitted++;
+    itemStart = requests();
+    itemDeadline = Date.now() + SETTLEMENT_ITEM_MS;
+  };
+  const boundedFetch: typeof fetch = (input, init) => {
+    signal.throwIfAborted();
+    // A started product can finish its prerequisites, but cannot consume unbounded requests or time.
+    if (requests() - itemStart >= SETTLEMENT_ITEM_FETCH_LIMIT || Date.now() >= itemDeadline) {
+      throw new SettlementUnavailableError('verification_budget_exceeded');
+    }
+    fetches++;
+    return fetchImpl(input, init);
+  };
   try {
-    if (products.length && adapter.settle && adapter.canVerifySettlement !== false) await adapter.settle(shop, products, fetchImpl, {
-      signal, maxSettlementProducts: settlementBatchSize(adapter.id),
+    if (products.length && adapter.settle && adapter.canVerifySettlement !== false) await adapter.settle(shop, products, boundedFetch, {
+      signal, maxSettlementProducts: settlementBatchSize(adapter.id), beforeSettlement,
       ...(['prism', 'acg-faka'].includes(adapter.id) ? { cnyPerUsd: await latestCnyPerUsd(db) } : {}),
       onSettlementResult: result => outcomes.set(result.externalId, result),
     });

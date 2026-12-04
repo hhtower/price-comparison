@@ -48,8 +48,11 @@ test('monitor queries aggregate recent outcomes in SQL, filter active tasks and 
     const samples = queries.find(query => query.sql.includes('latest.crawl_metrics'))!.sql;
     assert.match(samples, /join lateral/u);
     assert.match(samples, /where shop_id = sh.id/u);
+    assert.match(samples, /task_type = 'list' and status = 'succeeded' and crawl_metrics is not null/u);
     assert.match(samples, /limit 1/u);
-    assert.doesNotMatch(samples, /distinct on/iu);
+    assert.doesNotMatch(samples, /distinct on|source_fetch_run_id|settlement_metrics|task_type = 'settlement'/iu);
+    assert.equal(samples.match(/\bfetch_runs\b/gu)?.length, 1, 'list samples must not scan verification history');
+    assert.equal(samples.match(/\bjoin lateral\b/gu)?.length, 1);
     await new JobsRepository(database).fetchRunCounts();
     assert.match(queries.at(-1)!.sql, /where q.status in \('queued', 'running'\)\s+or \(q.status = 'failed' and q.finished_at >/u);
     await up(database as unknown as Kysely<unknown>);
@@ -107,9 +110,6 @@ test('canonical health distinguishes outages, never-success and majority stale w
             'www.16688.store': { requests: 2, retries: 0, list: 2, networkMs: 20 },
             'WWW.16688.COM.CN.': { requests: 3, retries: 1, list: 1, channel: 1, settlement: 1, networkMs: 30 },
           } },
-          settlement_metrics: { version: 1, hosts: {
-            'www.16688.com.cn': { requests: 2, retries: 1, channel: 1, settlement: 1, networkMs: 20 },
-          } },
         }] };
         return { rows: [] };
       } };
@@ -139,14 +139,14 @@ test('canonical health distinguishes outages, never-success and majority stale w
     assert.equal(result.listSucceeded, 2);
     assert.deepEqual(result.coverage, { eligible: 34, verified: 9 });
     assert.deepEqual(result.budgets.find(item => item.host === 'www.16688.store'), {
-      host: 'www.16688.store', shops: 3, sampledShops: 1, requests: 7, retries: 2,
-      list: 3, channel: 2, settlement: 2, estimatedMs: 26250, recommendedIntervalMs: 26250,
+      host: 'www.16688.store', shops: 3, sampledShops: 1, requests: 5, retries: 1,
+      list: 3, channel: 1, settlement: 1, estimatedMs: 18750, recommendedIntervalMs: 18750,
     });
     assert.equal(result.budgets.some(item => item.host === 'www.16688.com.cn'), false);
   } finally { await database.destroy(); }
 });
 
-test('network-bound cycle estimate respects both host and global concurrency limits', async t => {
+test('network-bound list round estimate respects both host and global concurrency limits', async t => {
   const previous = { CRAWLER_CONCURRENCY: process.env.CRAWLER_CONCURRENCY, CRAWLER_HOST_CONCURRENCY: process.env.CRAWLER_HOST_CONCURRENCY };
   t.after(() => {
     for (const [key, value] of Object.entries(previous)) {
@@ -164,7 +164,7 @@ test('network-bound cycle estimate respects both host and global concurrency lim
         if (query.sql.includes('latest.crawl_metrics')) return { rows: [{
           shop_id: 1n, list_metrics: { version: 1, hosts: {
             'slow.example': { requests: 1, list: 1, networkMs: 240_000 },
-          } }, settlement_metrics: null,
+          } },
         }] };
         return { rows: [] };
       } };

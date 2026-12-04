@@ -1,7 +1,6 @@
-import { buildSourceEvidence, captureRatingText, rawProductContent } from './source-evidence.js';
+import { buildSourceEvidence, captureRatingText, rawProductContent, settlementEvidence } from './source-evidence.js';
 import { collectSettlements, minimumPurchaseQuantity, settlementJson, settlementCents, SettlementUnavailableError } from './settlement.js';
 import { isDeepStrictEqual } from 'node:util';
-import { normalizeProductEvidence } from '../standardization/fingerprint.js';
 import { specificationText } from '../products/product-spec.js';
 import { estimateSettlement } from './settlement-estimate.js';
 
@@ -220,44 +219,11 @@ export async function settle(shop, products, fetchImpl = globalThis.fetch, optio
     && channel.id === verifiedCheckout.id && channel.provider_type === 'epay' && channel.channel_type === 'alipay'
     && channel.fee_policy === verifiedCheckout.policy && channel.fee_rate === verifiedCheckout.rate && channel.fixed_fee === verifiedCheckout.fixed;
   let confirmedGogo = false;
-  const errors = new Map(), cached = new Set(), freshProducts = new Map(detailsAreFresh ? products.map(product => [product, product]) : []), deferred = new Set();
-  const limit = options.maxSettlementProducts ?? Infinity;
-  if (limit !== Infinity && (!Number.isSafeInteger(limit) || limit < 1)) throw new Error('maxSettlementProducts must be a positive integer');
-  let attempted = 0, stopped;
-  for (const product of products) {
-    if (!product.inStock || options.settlementProductIds && !options.settlementProductIds.has(String(product.externalId))) continue;
-    if (options.needsSettlement && !options.needsSettlement(product, purchaseQuantity(product) ?? 1)) { cached.add(product); continue; }
-    if (attempted++ >= limit) { deferred.add(product); continue; }
-    if (detailsAreFresh) continue;
-    try {
-      options.signal?.throwIfAborted();
-      if (stopped) throw stopped;
-      const url = new URL(product.url, shop.url), origin = new URL(shop.url).origin;
-      const ids = String(product.externalId).split(':');
-      const path = url.pathname.match(/^\/(products|item)\/([^/]+)$/);
-      if (url.origin !== origin || !path || ids.length !== 2
-        || path[1] !== 'products' && `/${path[1]}/` !== productPathPrefix(shop)) fail('invalid settlement identity');
-      const fresh = (await readDetail(shop, { id: ids[0], slug: decodeURIComponent(path[2]) }, fetchImpl, options.signal))
-        .find(row => row.externalId === String(product.externalId));
-      if (!fresh || !fresh.inStock || Number(product.price) !== Number(fresh.price)) continue;
-      const evidence = normalizeProductEvidence({ ...fresh, ...product });
-      // Product persistence replaces evidence with the complete raw description (summary + body).
-      if (!isDeepStrictEqual(evidence, normalizeProductEvidence(fresh))
-        && !isDeepStrictEqual(evidence, normalizeProductEvidence({ ...fresh,
-          sourceData: { ...fresh.sourceData, evidence: fresh.description } }))) continue;
-      freshProducts.set(product, fresh);
-      productRules.set(product, productRules.get(fresh));
-    } catch (error) {
-      options.signal?.throwIfAborted();
-      if (['CrawlerBlockedError', 'ProxyAuthenticationError'].includes(error.name)) stopped = error;
-      errors.set(product, error);
-    }
-  }
+  const freshProducts = new Map(detailsAreFresh ? products.map(product => [product, product]) : []);
   let config;
   return collectSettlements(products, {
     quantity: purchaseQuantity,
     channel: async () => {
-      if (stopped) throw stopped;
       ({ data: config } = await readJson(new URL('/api/v1/public/config', shop.url).href, fetchImpl, options.signal));
       // This exact native Alipay build returned CNY payable=2.50, fee=0.00 in one unpaid checkout on 2026-10-17.
       confirmedGogo = new URL(shop.url).origin === 'https://pay.gogo77.top' && config?.app_version === 'v1.4.8-open-alipay-1';
@@ -268,8 +234,21 @@ export async function settle(shop, products, fetchImpl = globalThis.fetch, optio
       return { show_name: '公开支付渠道' };
     },
     quote: async (product, _channel, quantity) => {
-      if (errors.has(product)) throw errors.get(product);
-      if (!freshProducts.has(product) || deferred.has(product)) return undefined;
+      if (!freshProducts.has(product)) {
+        options.signal?.throwIfAborted();
+        const url = new URL(product.url, shop.url);
+        const ids = String(product.externalId).split(':');
+        const path = url.pathname.match(/^\/(products|item)\/([^/]+)$/);
+        if (url.origin !== origin || !path || ids.length !== 2
+          || path[1] !== 'products' && `/${path[1]}/` !== productPathPrefix(shop)) fail('invalid settlement identity');
+        const fresh = (await readDetail(shop, { id: ids[0], slug: decodeURIComponent(path[2]) }, fetchImpl, options.signal))
+          .find(row => row.externalId === String(product.externalId));
+        if (!fresh || !fresh.inStock || Number(product.price) !== Number(fresh.price)
+          || purchaseQuantity(fresh) !== quantity) return undefined;
+        if (!isDeepStrictEqual(settlementEvidence(product), settlementEvidence(fresh))) return undefined;
+        freshProducts.set(product, fresh);
+        productRules.set(product, productRules.get(fresh));
+      }
       const source = productRules.get(freshProducts.get(product)), ids = String(product.externalId).split(':').map(Number);
       if (source?.purchase_type === 'member' && !estimateEnabled) throw new SettlementUnavailableError('login_required');
       if (!SUPPORTED_VERSIONS.has(config.app_version) && !confirmedGogo && !estimateEnabled) {
@@ -319,11 +298,7 @@ export async function settle(shop, products, fetchImpl = globalThis.fetch, optio
       }
       throw new SettlementUnavailableError(feeUnknown ? 'payment_fee_unknown' : 'payment_amount_restricted');
     },
-  }, { ...options, needsSettlement: product => !cached.has(product), onSettlementResult: result => {
-    const product = products.find(row => String(row.externalId) === result.externalId);
-    options.onSettlementResult?.(deferred.has(product) && result.reason === 'invalid_quote'
-      ? { ...result, status: 'skipped', reason: 'deferred', retryable: false } : result);
-  } });
+  }, options);
 }
 
 export function readSettlementFees(payload) {

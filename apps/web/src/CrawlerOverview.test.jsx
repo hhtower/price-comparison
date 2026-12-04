@@ -77,13 +77,33 @@ test('shows fresh success and empty states without false alarms', () => {
   expect(screen.queryByRole('region', { name: '平台新鲜度' })).not.toBeInTheDocument();
 });
 
-test('flags estimated queue capacity beyond target without offering to change budgets', () => {
+test('labels list-only round estimates and excludes verification and queue waits from capacity advice', () => {
   render(<CrawlerOverview status={snapshot([], [
     { host: 'wzyp.cn', sampledShops: 2, requests: 20, estimatedMs: 7_200_000 },
     { host: 'fresh.example', sampledShops: 1, requests: 1, estimatedMs: 60_000 },
   ])} />);
   const table = screen.getByRole('table', { name: '域名抓取负载' });
+  expect(within(table).getByRole('columnheader', { name: '预计列表一轮 ↓' })).toHaveAttribute('aria-sort', 'descending');
   expect(within(table).getByRole('row', { name: /wzyp\.cn/ })).toHaveTextContent('超出目标周期');
   expect(within(table).getByRole('row', { name: /fresh\.example/ })).not.toHaveTextContent('超出目标周期');
   expect(screen.getByText(/仅作容量参考/)).toBeInTheDocument();
+  expect(screen.getByText(/仅作容量参考/)).toHaveTextContent('最近成功列表样本');
+  expect(screen.getByText(/仅作容量参考/)).toHaveTextContent('不含核验工作和排队等待');
+});
+
+test('labels deferred list and verification work without assuming a retry', () => {
+  const status = snapshot([]);
+  status.diagnostics.deferred = 4;
+  status.diagnostics.settlementQueue = { queued: 2, running: 1, deferred: 1, failedRecent: 3 };
+  render(<CrawlerOverview status={status} />);
+  const labels = screen.getAllByText('延后执行');
+  expect(labels).toHaveLength(2);
+  expect(labels[0].parentElement).toHaveTextContent('延后执行4');
+  for (const label of labels) expect(label.parentElement).toHaveAttribute('title', '包含域名冷却和重试退避');
+  const supplement = screen.getByRole('region', { name: '报价补采' });
+  expect(supplement).toHaveTextContent('待执行2');
+  expect(supplement).toHaveTextContent('进行中1');
+  expect(supplement).toHaveTextContent('延后执行1');
+  expect(supplement).toHaveTextContent('近1小时失败3');
+  expect(screen.queryByText('等待重试')).not.toBeInTheDocument();
 });

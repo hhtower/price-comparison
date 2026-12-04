@@ -914,7 +914,7 @@ describe('AiWorkbench', () => {
     expect(region).toHaveTextContent('1 个进程在线');
     expect(region).toHaveTextContent('心跳');
     expect(region).toHaveTextContent('最长排队2 分 30 秒');
-    expect(region).toHaveTextContent('等待重试4');
+    expect(region).toHaveTextContent('延后执行4');
     expect(region).toHaveTextContent('成功率（近1小时）80%8 / 10');
     expect(region).toHaveTextContent('近1小时失败1');
     expect(region).toHaveTextContent('报价覆盖率（当前）75%15 / 20');
@@ -927,7 +927,7 @@ describe('AiWorkbench', () => {
     const supplement = within(region).getByRole('region', { name: '报价补采' });
     expect(supplement).toHaveTextContent('待执行2');
     expect(supplement).toHaveTextContent('进行中1');
-    expect(supplement).toHaveTextContent('等待重试1');
+    expect(supplement).toHaveTextContent('延后执行1');
     expect(supplement).toHaveTextContent('近1小时失败1');
     const user = userEvent.setup();
     const table = within(region).getByRole('table', { name: '域名抓取负载' });

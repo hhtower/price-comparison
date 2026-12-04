@@ -11,7 +11,7 @@ import { WorkerRuntime, type WorkerRuntimeOptions, type WorkerRuntimeService } f
 import { MetricsService } from '../observability/metrics.js';
 import { StructuredLogger } from '../observability/request-context.js';
 import { platformForUrl, FX_URL, latestCnyPerUsd } from '../platforms/index.js';
-import type { SettlementResult } from '../platforms/index.js';
+import type { PlatformAdapter, SettlementResult } from '../platforms/index.js';
 import { isEstimatedSettlement } from '../platforms/settlement.js';
 import { buildRatingManifest } from '../platforms/source-evidence.js';
 import { ProductsRepository } from '../products/products.repository.js';
@@ -36,11 +36,27 @@ import { defaultQuotePolicy } from '../catalog/quote-policy.js';
 import { needsSettlementRefresh } from '../crawler/settlement-cache.js';
 import { CrawlRunMetrics } from '../crawler/run-metrics.js';
 import type { CrawlerRequestEvent } from '../crawler/fetch-client.js';
-import { crawlClaim, enqueueSettlementRetry, runSettlementRetry, settlementReport, settlementError as describeSettlementError } from '../crawler/settlement-retry.js';
+import { crawlClaim, runSettlementRetry, settlementReport, settlementError as describeSettlementError } from '../crawler/settlement-retry.js';
 import { enqueueDueSettlements } from '../crawler/settlement-scheduler.js';
 import { mergeShopObservation, summarizeProductSales, type ShopObservation } from '../shops/shop-rating.js';
 
 type WorkerFactoryOptions = Omit<Partial<WorkerRuntimeOptions>, 'service' | 'kind'>;
+
+function usesPublicTransport(shop: Pick<Shop, 'url'>, adapter: PlatformAdapter): boolean {
+  return !['liandong', '16688'].includes(adapter.id) || !adapter.hosts.includes(new URL(shop.url).hostname);
+}
+
+export function crawlerProxyAdmission(pool: Pick<ProxyPool, 'hasReadyEndpoint'>,
+  config: Pick<ReturnType<typeof readCrawlerConfig>, 'proxies' | 'selfHostedProxyUrl'>) {
+  return (shop: Pick<Shop, 'url' | 'protocol'>): boolean => {
+    let adapter: PlatformAdapter;
+    try { adapter = platformForUrl(shop.url, shop.protocol); }
+    catch { return true; } // Let the handler record invalid shop configuration without making requests.
+    if (!usesPublicTransport(shop, adapter)) return pool.hasReadyEndpoint();
+    const proxy = config.selfHostedProxyUrl ?? config.proxies[0];
+    return !proxy || proxy !== config.proxies[0] || pool.hasReadyEndpoint(proxy);
+  };
+}
 
 export function createCrawlerWorker(service: WorkerRuntimeService, options: WorkerFactoryOptions = {}): WorkerRuntime {
   return new WorkerRuntime({
@@ -61,7 +77,6 @@ export interface CrawlerHandlerDeps {
   readonly publicProxyUrl?: string;
   readonly shops?: Pick<ShopsRepository, 'markFetchSucceeded' | 'markFetchFailed'>;
   readonly targetIntervalMs?: number;
-  readonly minIntervalMs?: number;
   /** 自建独立站出口；未配置时回退 publicProxyUrl。 */
   readonly selfHostedProxyUrl?: string;
   readonly fetchFactory: (signal: AbortSignal, observe?: (event: CrawlerRequestEvent) => void) => (url: any, options?: any) => Promise<Response>;
@@ -83,7 +98,6 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
     let snapshotPersisted = false;
     let listFinished = false;
     let listStarted = performance.now();
-    let settlementStarted: number | undefined;
     let transactionStarted: number | undefined;
     const transactionBefore = metrics.data.durations.transaction;
     try {
@@ -91,7 +105,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
       observedShop = shop;
       if (!shop || !shop.enabled || shop.deleted_at) throw new Error('shop is unavailable');
       const adapter = platformForUrl(shop.url, shop.protocol);
-      if (!['liandong', '16688'].includes(adapter.id) || !adapter.hosts.includes(new URL(shop.url).hostname)) {
+      if (usesPublicTransport(shop, adapter)) {
         // Custom storefronts must resolve to public addresses on every connection.
         publicClient = await (deps.publicFetchFactory ?? createQualityFetch)(undefined, {
           fetchImpl: fetchImpl as typeof fetch, signal, serverProxyUrl: deps.selfHostedProxyUrl ?? deps.publicProxyUrl,
@@ -111,22 +125,15 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
         return;
       }
       const previousProducts = await database.selectFrom('products as p')
-        .leftJoin('standard_product_members as m', 'm.product_id', 'p.id')
-        .leftJoin('standard_products as sp', 'sp.id', 'm.standard_product_id')
         .leftJoin('offers as o', 'o.product_id', 'p.id')
         .distinctOn('p.external_id')
         .select(['p.external_id', 'p.name', 'p.spec', 'p.source_category', 'p.source_data',
           'o.price', 'o.is_stale', 'o.settlement_price', 'o.settlement_verified_at', 'o.settlement_payment_method', 'o.settlement_kind',
-          'o.settlement_quantity', 'o.settlement_total_amount',
-          sql<boolean>`coalesce(m.publication_state = 'published' and sp.verification_state = 'verified'
-            and not sp.hidden and sp.merged_into_id is null, false)`.as('eligible')])
+          'o.settlement_quantity', 'o.settlement_total_amount'])
         .where('p.shop_id', '=', shopId).where('p.deleted_at', 'is', null)
         .orderBy('p.external_id').orderBy('o.captured_at', 'desc').orderBy('o.id', 'desc').execute();
       const previousById = new Map(previousProducts.map(product => [product.external_id, product]));
       const { ttlMs, now } = defaultQuotePolicy();
-      const needsSettlement = (item: import('../platforms/index.js').CrawlProduct, quantity: number): boolean =>
-        adapter.canVerifySettlement === false
-          || needsSettlementRefresh(item, previousById.get(String(item.externalId)), now(), ttlMs, quantity);
       const outcomes = new Map<string, SettlementResult>();
       let shopObservation: ShopObservation | undefined;
       let partialList = false;
@@ -136,24 +143,13 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
         onShopObservation: observation => { shopObservation = observation; },
         onPartialList: () => { partialList = true; },
         ...(['prism', 'acg-faka'].includes(adapter.id) ? { cnyPerUsd: await latestCnyPerUsd(database) } : {}),
-        maxSettlementProducts: 5,
-        settlementProductIds: new Set(previousProducts.filter(product => product.eligible).map(product => product.external_id)),
-        needsSettlement,
+        settlementProductIds: new Set(),
         onSettlementResult: result => { outcomes.set(result.externalId, result); },
-        onListComplete: () => {
-          listFinished = true;
-          metrics.data.durations.list += Math.round(performance.now() - listStarted);
-          settlementStarted = performance.now();
-        },
         onListStats: stats => { metrics.data.list = stats; },
       });
       const manifest = partialList ? null : buildRatingManifest(shop, adapter.id, completeList, Date.now());
       const crawled = completeList.filter(item => outcomes.get(String(item.externalId))?.reason !== 'product_unavailable');
-      if (settlementStarted !== undefined) {
-        metrics.data.durations.settlement += Math.round(performance.now() - settlementStarted);
-        settlementStarted = undefined;
-      }
-      else metrics.data.durations.list += Math.round(performance.now() - listStarted);
+      metrics.data.durations.list += Math.round(performance.now() - listStarted);
       listFinished = true;
       signal.throwIfAborted();
       const report = settlementReport(outcomes.values());
@@ -233,16 +229,17 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
           }))).returning(['id', 'product_id', 'fingerprint']).execute();
           await transaction.insertInto('standardization_outbox').values(events.map(event => ({ product_id: event.product_id, event_id: event.id, fingerprint: event.fingerprint, status: 'queued' }))).onConflict(c => c.doNothing()).execute();
         }
-        await enqueueSettlementRetry(transaction, job, shop, [...outcomes.values()]
-          // 仅入队可重试失败;no_payment_channel/invalid_quote 等永久原因随下轮列表自然重试,不再烧限额
-          .filter(outcome => adapter.canVerifySettlement !== false && outcome.status === 'failed' && outcome.retryable)
-          .map(outcome => changes.productIds.get(`${shopId}:${outcome.externalId}`)!).filter(Boolean));
+        // Supplement payloads freeze the previous list snapshot and cannot be reused after its replacement.
+        await transaction.updateTable('fetch_runs').set({
+          status: 'cancelled', finished_at: sql`now()`, claimed_by: null, claim_token: null, lease_until: null,
+        }).where('shop_id', '=', shopId).where('task_type', '=', 'settlement')
+          .where('status', 'in', ['queued', 'running']).execute();
         await transaction.updateTable('shops').set({
           rating_manifest: jsonb(manifest),
           shop_rating: jsonb(mergeShopObservation(shop.shop_rating, shop, shopObservation ?? null, Date.now(),
             partialList ? undefined : summarizeProductSales(adapter.id, completeList))),
         }).where('id', '=', shopId).execute();
-        await shops.markFetchSucceeded(shopId, jitteredIntervalMs(deps.targetIntervalMs ?? DEFAULT_CRAWLER_TARGET_INTERVAL_MS, deps.minIntervalMs), transaction);
+        await shops.markFetchSucceeded(shopId, jitteredIntervalMs(deps.targetIntervalMs ?? DEFAULT_CRAWLER_TARGET_INTERVAL_MS), transaction);
         signal.throwIfAborted();
         metrics.data.listSucceeded++;
         metrics.data.durations.transaction = transactionBefore + Math.round(performance.now() - transactionStarted!);
@@ -258,7 +255,6 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
       snapshotPersisted = true;
     } catch (error) {
       if (!snapshotPersisted) {
-        if (settlementStarted !== undefined) metrics.data.durations.settlement += Math.round(performance.now() - settlementStarted);
         if (!isSettlement) {
           metrics.data.listSucceeded = Number((job.row.crawl_metrics as any)?.listSucceeded ?? 0);
           metrics.data.listFailed++;
@@ -369,11 +365,12 @@ async function main(): Promise<void> {
     onEvent: event => logger.warn('crawler.proxy_health', event),
   });
   const fetchFactory = createRunFetchFactory({ limiter, pool, metrics, logger, publicProxyUrl: config.proxies[0] });
-  const worker = createCrawlerWorker(context.get(JobsRepository), {
+  const jobs = context.get(JobsRepository);
+  jobs.setFetchAdmission(crawlerProxyAdmission(pool, config));
+  const worker = createCrawlerWorker(jobs, {
     handler: createCrawlerHandler(context.get(DATABASE), context.get(ProductsRepository), {
       shops: context.get(ShopsRepository),
       targetIntervalMs: config.targetIntervalMs,
-      minIntervalMs: config.minIntervalMs,
       fetchFactory,
       publicProxyUrl: config.proxies[0],
       selfHostedProxyUrl: config.selfHostedProxyUrl,

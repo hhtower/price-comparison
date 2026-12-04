@@ -2,9 +2,9 @@ import { fetch as undiciFetch } from 'undici';
 import { randomBytes } from 'node:crypto';
 import { HostRateLimiter } from './rate-limiter.js';
 import { ProxyAuthenticationError, type ProxyLease, type ProxyPool } from './proxy-pool.js';
-import { classifyResponse } from './response-guard.js';
+import { classifyResponse, isChallengeHtml } from './response-guard.js';
 import { boundedResponse } from './response-body.js';
-import { transportDetails, transportError } from '../common/transport-error.js';
+import { isProxyEndpointFailure, transportDetails, transportError } from '../common/transport-error.js';
 import { createQualityFetch, getQualityRequest, resolvePublicHost, type QualityLookup } from '../quality/quality-network.js';
 import { createRedirectFetch, type RedirectContext } from './redirect-fetch.js';
 import { canonicalPlatformHost } from '../platforms/platform-host.js';
@@ -142,6 +142,7 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal:
             });
             if (controller.signal.aborted) {
               observe?.({ type: 'failure', host, reason: 'timeout' });
+              await options.limiter.pause(host, 5_000);
               throw controller.signal.reason;
             }
             if (error instanceof ProxyAuthenticationError) throw error;
@@ -150,9 +151,11 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal:
               throw Object.assign(new ProxyAuthenticationError(), { cause: error });
             }
             if (phase === 'connect') {
-              current?.reportFailure('connection');
+              const proxyFailure = viaProxy && (isProxyEndpointFailure(error) || details.proxyStatus === 429);
+              if (proxyFailure) current?.reportFailure('connection');
+              else await options.limiter.pause(host, 5_000);
               observe?.({ type: 'failure', host, reason: 'connection' });
-              options.metrics?.incrementCrawlerCounter(viaProxy ? 'proxy_connection_failure' : 'direct_connection_failure');
+              options.metrics?.incrementCrawlerCounter(proxyFailure ? 'proxy_connection_failure' : 'target_connection_failure');
               preferredProxy = undefined;
               if (attempt === 0) continue;
               throw transportError('crawler transport connection error', error, 'connect');
@@ -187,7 +190,7 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal:
     if (contentType.includes('text/html')) {
       // HTML adapters opt in through Accept; schema validation remains the adapter's responsibility.
       if (expectsHtml && response.ok && headers['cf-mitigated']?.toLowerCase() !== 'challenge'
-        && !/just a moment|verify (?:that )?you are human|checking your browser|cf-chl|_cf_chl_opt|enable javascript and cookies|captcha/i.test(await response.clone().text())) return response;
+        && !isChallengeHtml(await response.clone().text())) return response;
       await Promise.all(budgetHosts.map(budgetHost => options.limiter.pause(budgetHost, retryAfterMs(headers['retry-after']))));
       observe?.({ type: 'failure', host, reason: 'blocked' });
       options.metrics?.incrementCrawlerCounter('response_blocked');
@@ -202,7 +205,7 @@ function retryAfterMs(header: string | null | undefined): number {
   const seconds = header && /^\d+(?:\.\d+)?$/.test(header.trim()) ? Number(header) * 1000 : NaN;
   const date = header ? Date.parse(header) - Date.now() : NaN;
   const delay = Number.isFinite(seconds) ? seconds : date;
-  return Number.isFinite(delay) && delay > 0 ? delay : 60_000;
+  return Number.isFinite(delay) && delay > 0 ? Math.ceil(delay) : 60_000;
 }
 
 export function mergeDefaultHeaders(input: RequestInit['headers'], url?: string | URL): Record<string, string> {

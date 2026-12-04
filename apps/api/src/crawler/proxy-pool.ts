@@ -1,8 +1,9 @@
 import { ProxyAgent, type Dispatcher } from 'undici';
 import { socksDispatcher } from 'fetch-socks';
 import { sleep } from '../common/sleep.js';
+import { proxyClientFactory } from '../common/proxy-client.js';
 
-export type ProxyFailureKind = 'connection' | 'blocked' | 'authentication';
+export type ProxyFailureKind = 'connection' | 'authentication';
 
 export class ProxyAuthenticationError extends Error {
   readonly retryClass = 'configuration';
@@ -26,13 +27,13 @@ export interface ProxyPoolOptions {
   readonly now?: () => number;
   readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   readonly dispatcherFactory?: (proxyUrl: string) => Dispatcher;
-  readonly cooldownBaseMs?: number;   // Override connection (5s) / explicit block (5min) base.
-  readonly cooldownMaxMs?: number;    // Override connection (60s) / explicit block (1h) cap.
+  readonly cooldownBaseMs?: number;   // Override connection (5s) base.
+  readonly cooldownMaxMs?: number;    // Override connection (60s) cap.
   readonly onEvent?: (event: { type: string; endpoint: string; delayMs?: number }) => void;
 }
 
-const DEFAULT_COOLDOWN_BASE_MS = 300_000;
-const DEFAULT_COOLDOWN_MAX_MS = 3_600_000;
+const DEFAULT_COOLDOWN_BASE_MS = 5_000;
+const DEFAULT_COOLDOWN_MAX_MS = 60_000;
 
 export const isSocksProxy = (value: string | undefined): boolean => value?.startsWith('socks5://') ?? false;
 
@@ -51,7 +52,7 @@ interface PoolEntry {
  */
 export function createDispatcher(proxyUrl: string, { reuseConnections = true }: { reuseConnections?: boolean } = {}): Dispatcher {
   const connectionOptions = reuseConnections ? {} : { pipelining: 0, allowH2: false };
-  if (!isSocksProxy(proxyUrl)) return new ProxyAgent({ uri: proxyUrl, proxyTunnel: true, ...connectionOptions });
+  if (!isSocksProxy(proxyUrl)) return new ProxyAgent({ uri: proxyUrl, proxyTunnel: true, clientFactory: proxyClientFactory, ...connectionOptions });
   const url = new URL(proxyUrl);
   return socksDispatcher({
     host: url.hostname,
@@ -131,6 +132,12 @@ export class ProxyPool {
     }
   }
 
+  hasReadyEndpoint(proxyUrl?: string): boolean {
+    return this.entries.length === 0
+      || this.entries.some(entry => (!proxyUrl || entry.proxyUrl === proxyUrl)
+        && !entry.disabled && !entry.probe && entry.cooldownUntil <= this.now());
+  }
+
   snapshot(): Readonly<Record<string, number>> {
     return { ...this.counters, proxy_unavailable_ms: this.unavailableMs
       + (this.unavailableSince === undefined ? 0 : Math.max(0, this.now() - this.unavailableSince)) };
@@ -179,8 +186,8 @@ export class ProxyPool {
           this.counters.proxy_auth_failure++;
           this.emit(entry, 'authentication_failed');
         } else {
-          const base = this.options.cooldownBaseMs ?? (kind === 'connection' ? 5_000 : DEFAULT_COOLDOWN_BASE_MS);
-          const max = this.options.cooldownMaxMs ?? (kind === 'connection' ? 60_000 : DEFAULT_COOLDOWN_MAX_MS);
+          const base = this.options.cooldownBaseMs ?? DEFAULT_COOLDOWN_BASE_MS;
+          const max = this.options.cooldownMaxMs ?? DEFAULT_COOLDOWN_MAX_MS;
           const delayMs = Math.min(max, base * 2 ** Math.min(30, entry.consecutiveFailures - 1));
           entry.cooldownUntil = this.now() + delayMs;
           this.counters.proxy_cooldown_count++;

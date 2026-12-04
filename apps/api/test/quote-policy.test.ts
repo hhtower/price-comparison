@@ -8,16 +8,11 @@ test('quote TTL defaults to 135 minutes for missing or blank configuration', () 
   }
 });
 
-test('crawler target and minimum intervals do not change quote TTL', () => {
+test('crawler target interval does not change quote TTL', () => {
   for (const target of ['600000', '2700000', '7200000']) {
-    for (const minimum of ['1000', '600000']) {
-      const environment = {
-        CRAWLER_TARGET_INTERVAL_MS: target,
-        CRAWLER_MIN_INTERVAL_MS: minimum,
-      };
-      assert.equal(defaultQuotePolicy(environment).ttlMs, 8_100_000);
-      assert.equal(defaultQuotePolicy({ ...environment, CATALOG_QUOTE_TTL_MS: '90000' }).ttlMs, 90_000);
-    }
+    const environment = { CRAWLER_TARGET_INTERVAL_MS: target };
+    assert.equal(defaultQuotePolicy(environment).ttlMs, 8_100_000);
+    assert.equal(defaultQuotePolicy({ ...environment, CATALOG_QUOTE_TTL_MS: '90000' }).ttlMs, 90_000);
   }
 });
 

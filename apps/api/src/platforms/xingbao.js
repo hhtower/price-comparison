@@ -1,8 +1,7 @@
-import { buildSourceEvidence, captureRatingText, rawProductContent } from './source-evidence.js';
+import { buildSourceEvidence, captureRatingText, rawProductContent, settlementEvidence } from './source-evidence.js';
 import { parse } from 'parse5';
 import { collectSettlements, settlementCents } from './settlement.js';
 import { isDeepStrictEqual } from 'node:util';
-import { normalizeProductEvidence } from '../standardization/fingerprint.js';
 import { crawlResponseUrl } from '../crawler/redirect-fetch.js';
 
 export const id = 'xingbao';
@@ -152,7 +151,7 @@ export async function settle(shop, products, fetchImpl = globalThis.fetch, optio
         const fresh = parseProduct(await readText(product.url, fetchImpl, options.signal), slug, origin);
         if (!fresh.inStock) throw Object.assign(new Error('xingbao product out of stock'), { name: 'ProductOutOfStockError' });
         if (Number(product.price) !== Number(fresh.price)
-          || !isDeepStrictEqual(normalizeProductEvidence({ ...fresh, ...product }), normalizeProductEvidence(fresh))) return undefined;
+          || !isDeepStrictEqual(settlementEvidence(product), settlementEvidence(fresh))) return undefined;
       }
       return checkoutQuote((await readText(`${origin}/checkout/${slug}`, fetchImpl, options.signal)).html, slug);
     },
