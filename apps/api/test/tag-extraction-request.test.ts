@@ -7,14 +7,17 @@ import { PURCHASE_GUIDE_FIELDS } from '@price-comparison/catalog/purchase-guide-
 import { EVIDENCE_VALIDATION_VERSION, PIPELINE_VERSIONS, pipelineVersionSnapshot, isCurrentPipeline, assertCurrentPipeline } from '../src/ai/pipeline-versions.js';
 
 test('current validation accepts new tasks and expires previous validation snapshots', () => {
-  assert.equal(EVIDENCE_VALIDATION_VERSION, 'match-only-boundary-20261119-v1');
   const current = pipelineVersionSnapshot('mock');
+  assert.ok(current && typeof current === 'object' && !Array.isArray(current));
+  assert.equal(current.validation, EVIDENCE_VALIDATION_VERSION);
   assert.equal(isCurrentPipeline(current, 'manual_full'), true);
   const job = { job_type: 'manual_full' as const, prompt_version: PIPELINE_VERSIONS.prompt, rule_version: PIPELINE_VERSIONS.standardizationPolicy, pipeline_versions: current };
   assert.doesNotThrow(() => assertCurrentPipeline(job));
-  const previous = { ...PIPELINE_VERSIONS, validation: 'evidence-identity-publication-20261024-v9' };
-  assert.equal(isCurrentPipeline(previous, 'manual_full'), false);
-  assert.throws(() => assertCurrentPipeline({ ...job, pipeline_versions: previous }), { code: 'AI_POLICY_STALE' });
+  for (const validation of ['evidence-identity-publication-20261024-v9', 'match-only-boundary-20261119-v1']) {
+    const previous = { ...PIPELINE_VERSIONS, validation };
+    assert.equal(isCurrentPipeline(previous, 'manual_full'), false);
+    assert.throws(() => assertCurrentPipeline({ ...job, pipeline_versions: previous }), { code: 'AI_POLICY_STALE' });
+  }
 });
 
 test('tag prompt examples use the same sparse canonical protocol as worker responses', () => {

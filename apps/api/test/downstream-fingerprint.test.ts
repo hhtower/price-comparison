@@ -105,7 +105,7 @@ for (const kind of ['identity', 'membership_features', 'tag_extraction'] as cons
     assert.deepEqual(members.map(row => row.input_id), [1n, 1n, 3n, 4n, 5n, 6n, 7n, 8n]);
     for (const member of members) assert.equal(member.fingerprint, products.find(p => p.id === member.product_id)!.content_fingerprint);
     if (kind === 'identity') {
-      assert.ok(f.queries.find(query => query.sql.includes('for update of "products"'))?.sql.includes('"products"."content_fingerprint"'));
+      assert.ok(f.queries.find(query => query.sql.includes('for key share of "products"'))?.sql.includes('"products"."content_fingerprint"'));
       assert.deepEqual(f.inserts.get('ai_standardization_executions')!.map(row => row.fingerprint), products.map(p => p.content_fingerprint));
     }
   });

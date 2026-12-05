@@ -57,6 +57,6 @@ test('shop creation normalizes fields and rejects invalid input before probing o
   assert.equal(probes.length, 0);
   assert.equal(writes.length, 0);
   await service.upsert(input);
-  assert.deepEqual(probes, [[input.url, undefined]]);
+  assert.deepEqual(probes, [['https://example.com/', undefined]]);
   assert.deepEqual(writes, [{ name: 'Shop', platform: 'Store', url: 'https://example.com/', protocol: 'public-products-v1', enabled: true }]);
 });

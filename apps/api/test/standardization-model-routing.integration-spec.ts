@@ -141,7 +141,15 @@ test('membership declarations remain on the model path', async () => {
 
 test('the unpublished rule experiment leaves no migration or routing compatibility contract', async () => {
   const migrations = await migrationProvider.getMigrations();
-  assert.equal(Object.keys(migrations).sort().at(-1), '071_legacy_membership_source_20261203');
+  for (const name of ['070_assistant_recovery_budget_20261130', '071_legacy_membership_source_20261203']) {
+    assert.equal(Object.hasOwn(migrations, name), true, `supported migration missing: ${name}`);
+  }
+  for (const name of [
+    '071_membership_rule_proof_20261201',
+    '072_identity_rule_fingerprint_20261201',
+    '073_reviewed_title_lookup_20261202',
+    '074_retire_membership_rules_20261202',
+  ]) assert.equal(Object.hasOwn(migrations, name), false, `withdrawn experiment migration restored: ${name}`);
   const versions = pipelineVersionSnapshot('mock') as Record<string, JsonValue>;
   for (const key of ['identityRules', 'membershipRules', 'membershipRouting']) assert.equal(Object.hasOwn(versions, key), false);
 });

@@ -111,7 +111,7 @@ describe('assistant public identity and real offers', { skip: !process.env.TEST_
       ['network', 'ip', 'Claude', 'ip'],
       ['software', 'email', 'Google', 'other'],
       ['anthropic', 'claude', 'Claude', 'anthropic'],
-      ['youtube', 'youtube', 'YouTube', 'google'],
+      ['youtube', 'youtube', 'YouTube', 'other'],
     ]) {
       const sample = await fixture(`group-${platformGroup}`);
       await database.updateTable('standard_products').set({

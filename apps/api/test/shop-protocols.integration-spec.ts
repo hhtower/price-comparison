@@ -472,6 +472,7 @@ describe('shop protocol approval and complete snapshots', () => {
       config: { category: { 月卡: 5, 年卡: 50 } } };
     const api: typeof fetch = async input => {
       const path = new URL(String(input)).pathname;
+      if (path === '/') return new Response('<html><script>setVar("CURRENCY",{"code":"CNY"});</script></html>', { headers: { 'content-type': 'text/html' } });
       if (path.endsWith('/data')) return Response.json({ code: 200, data: [] });
       if (path.endsWith('/commodity')) return Response.json({ code: 200, total: 1, data: [product] });
       if (path.endsWith('/commodityDetail')) return Response.json({ code: 200, data: product });
@@ -483,9 +484,10 @@ describe('shop protocol approval and complete snapshots', () => {
     const before = await database.selectFrom('products').selectAll().where('shop_id', '=', shop.id).orderBy('id').execute();
     assert.equal(before.length, 2);
     const offers = await database.selectFrom('offers').selectAll().where('product_id', 'in', before.map(row => row.id)).execute();
+    assert.equal(offers.length, 2);
     assert.ok(offers.every(row => Number(row.price) === 6.25 && row.stock_available === false));
     await assert.rejects(crawlBoundShop(async (input, init) => String(input).endsWith('/stock')
-      ? new Response(null, { status: 503 }) : api(input, init), 'acg-faka', shop.url));
+      ? new Response(null, { status: 503 }) : api(input, init), 'acg-faka', shop.url), /HTTP 503/);
     assert.deepEqual(await database.selectFrom('products').selectAll().where('shop_id', '=', shop.id).orderBy('id').execute(), before);
   });
 
