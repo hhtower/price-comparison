@@ -233,6 +233,24 @@ describe('host-fair fetch claims', () => {
     assert.equal(claims.filter(row => row.row.task_type === 'settlement').length, 2);
   });
 
+  test('eight slots per large platform admit sixteen tasks with balanced verification and no same-shop overlap', async () => {
+    process.env.CRAWLER_HOST_CONCURRENCY = '8';
+    const groups: Set<bigint>[] = [];
+    for (const host of ['https://wzyp.cn', 'https://www.16688.store']) {
+      for (const type of ['list', 'settlement'] as const) {
+        groups.push(new Set((await burst(host, 12, type)).map(row => row.id)));
+      }
+    }
+    const claims = await repository.claimAvailable('fetch', 'capacity-worker', 30);
+    assert.equal(claims.length, 16);
+    assert.equal(new Set(claims.map(row => String(row.row.shop_id))).size, 16);
+    for (const group of groups) assert.equal(claims.filter(row => group.has(row.id)).length, 4);
+    assert.equal((await repository.claimAvailable('fetch', 'overflow-worker', 30)).length, 0);
+    const released = claims.find(row => row.row.task_type === 'settlement')!;
+    await repository.complete('fetch_run', released.id, released.claimed_by, String(released.row.claim_token));
+    assert.equal((await repository.claimAvailable('fetch', 'refill-worker', 30)).length, 1);
+  });
+
   for (const type of ['list', 'settlement'] as const) test(`unused ${type === 'list' ? 'settlement' : 'list'} slots can be borrowed then returned`, async () => {
     process.env.CRAWLER_HOST_CONCURRENCY = '4';
     await burst('https://borrow.invalid', 8, type);

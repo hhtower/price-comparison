@@ -16,6 +16,7 @@ type Source = { url: string; protocol: string | null };
 export type ShopObservation = { deposit: Deposit | null; volume: number | null; counterDefinition: string; observedAt: string };
 type RatingState = {
   policyId: string; sourceUrl: string; sourceProtocol: string | null;
+  shopObservedAt?: number;
   deposit: { value: Deposit; observedAt: number } | null;
   volume: { value: number; observedAt: number; definition: string; evidence: string } | null;
   productSales: { value: ProductSalesSummary; observedAt: number } | null;
@@ -103,7 +104,9 @@ export function scoreShopRating(input: RatingInput): number {
 
 function storedState(value: JsonValue | null, source: Source): RatingState | null {
   try {
-    assert(exact(value, ['policyId', 'sourceUrl', 'sourceProtocol', 'deposit', 'volume', 'productSales']));
+    const keys = ['policyId', 'sourceUrl', 'sourceProtocol', 'deposit', 'volume', 'productSales'];
+    assert(exact(value, keys) || exact(value, [...keys, 'shopObservedAt']));
+    if (Object.hasOwn(value, 'shopObservedAt')) assert(integer(value.shopObservedAt));
     assert(value.policyId === SHOP_RATING_POLICY_ID && value.sourceUrl === source.url && value.sourceProtocol === source.protocol);
     if (value.deposit !== null) {
       assert(exact(value.deposit, ['value', 'observedAt']) && integer(value.deposit.observedAt));
@@ -124,6 +127,11 @@ function storedState(value: JsonValue | null, source: Source): RatingState | nul
   } catch { return null; }
 }
 
+export function needsShopObservation(previous: JsonValue | null, source: Source, now: number, ttlMs: number): boolean {
+  const observedAt = storedState(previous, source)?.shopObservedAt;
+  return observedAt === undefined || observedAt > now || now - observedAt >= ttlMs;
+}
+
 export function mergeShopObservation(previous: JsonValue | null, source: Source, observation: ShopObservation | null, now: number,
   productSales?: ProductSalesSummary | null): RatingState {
   assert(integer(now), 'invalid observation time');
@@ -138,6 +146,8 @@ export function mergeShopObservation(previous: JsonValue | null, source: Source,
   const old = storedState(previous, source);
   return {
     policyId: SHOP_RATING_POLICY_ID, sourceUrl: source.url, sourceProtocol: source.protocol,
+    ...(observation ? { shopObservedAt: observedAt }
+      : old?.shopObservedAt !== undefined ? { shopObservedAt: old.shopObservedAt } : {}),
     deposit: observation?.deposit?.amountMinor != null ? { value: observation.deposit, observedAt } : old?.deposit ?? null,
     volume: observation?.volume != null ? { value: observation.volume, observedAt,
       definition: observation.counterDefinition, evidence: 'public_display_unverified' } : old?.volume ?? null,

@@ -24,6 +24,7 @@ import { AiRepository } from '../src/ai/ai.repository.js';
 import { settlementPayload } from '../src/crawler/settlement-retry.js';
 import { enqueueDueSettlements } from '../src/crawler/settlement-scheduler.js';
 import { readShopRating } from '../src/shops/shop-rating.js';
+import { defaultQuotePolicy } from '../src/catalog/quote-policy.js';
 import { productContentFingerprint } from '../src/standardization/fingerprint.js';
 import { createRunFetchFactory } from '../src/crawler/fetch-client.js';
 import { ProxyPool } from '../src/crawler/proxy-pool.js';
@@ -87,7 +88,8 @@ describe('complete shop snapshot synchronization', () => {
   }
   async function refresh(shopId: bigint, list: (ReturnType<typeof listing> & { image?: string; description?: string })[], job?: ClaimedJob) {
     const previous = globalThis.fetch;
-    globalThis.fetch = async () => new Response(JSON.stringify({ code: 1, data: { list } }));
+    globalThis.fetch = async input => Response.json(String(input).includes('/goods/list')
+      ? { code: 1, data: { list } } : { code: 0 });
     try {
       await createCrawlerHandler(database, new ProductsRepository(database), { fetchFactory: () => globalThis.fetch })(job ?? await claim(shopId), new AbortController().signal);
     } finally { globalThis.fetch = previous; }
@@ -374,6 +376,12 @@ describe('complete shop snapshot synchronization', () => {
     volume = 0;
     await handler(await claim(s.id));
     saved = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
+    assert.equal(readShopRating(saved.shop_rating, saved, Date.now()).score, '23.75');
+    await database.updateTable('shops').set({ shop_rating: jsonb({
+      ...jsonObject(saved.shop_rating), shopObservedAt: Date.now() - defaultQuotePolicy().ttlMs,
+    }) }).where('id', '=', s.id).execute();
+    await handler(await claim(s.id));
+    saved = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
     assert.equal(readShopRating(saved.shop_rating, saved, Date.now()).score, '18.75');
     assert.ok(JSON.stringify(saved.shop_rating).includes('public_display_unverified'));
     const previous = saved.shop_rating;
@@ -382,6 +390,117 @@ describe('complete shop snapshot synchronization', () => {
         ? { merchant: { deposit_money: '500.00', sales_count_text: '99999人付款' } } : { invalid: true } }) });
     await assert.rejects(invalidList(await claim(s.id)));
     assert.deepEqual((await database.selectFrom('shops').select('shop_rating').where('id', '=', s.id).executeTakeFirstOrThrow()).shop_rating, previous);
+  });
+
+  for (const protocol of ['16688', 'liandong']) {
+    test(`${protocol} reuses metadata across lists while price, stock and product sales refresh, then accepts lower metadata at expiry`, async () => {
+      const s = await shop();
+      if (protocol === 'liandong') await database.updateTable('shops').set({
+        platform: 'liandong', url: `https://wzyp.cn/shop/metadata-${s.id}`,
+      }).where('id', '=', s.id).execute();
+      let lists = 0, metadata = 0, deposit = '100.00', volume = 1000;
+      const handler = createCrawlerHandler(database, new ProductsRepository(database), {
+        fetchFactory: () => async input => {
+          const path = new URL(String(input)).pathname;
+          if (path.endsWith('/goods/list') || path.endsWith('/Shop/goodsList')) {
+            lists++;
+            const item = protocol === '16688'
+              ? { ...listing('metadata', 'ChatGPT Plus', lists * 10), stock_available_quantity: lists, sales_count_text: `${lists * 100}人付款` }
+              : { goods_key: 'metadata', name: 'ChatGPT Plus', price: lists * 10,
+                link: 'https://wzyp.cn/item/metadata', extend: { stock_count: lists } };
+            return Response.json({ code: 1, data: { list: [item], total: 1 } });
+          }
+          assert.ok(path.endsWith('/shop/detail') || path.endsWith('/Shop/info'), path);
+          metadata++;
+          return Response.json({ code: 1, data: protocol === '16688'
+            ? { merchant: { deposit_money: deposit, sales_count_text: `${volume}人付款` } }
+            : { deposit_money: deposit, sell_count: volume } });
+        },
+      });
+      let firstObservation: unknown;
+      for (let run = 1; run <= 3; run++) {
+        await handler(await claim(s.id));
+        const saved = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
+        const state = jsonObject(saved.shop_rating);
+        if (run === 1) firstObservation = state.shopObservedAt;
+        assert.equal(state.shopObservedAt, firstObservation);
+        const offer = await database.selectFrom('offers').innerJoin('products', 'products.id', 'offers.product_id')
+          .select(['offers.price', 'offers.stock_quantity', 'offers.sold_count']).where('products.shop_id', '=', s.id).executeTakeFirstOrThrow();
+        assert.equal(offer.price, `${run * 10}.00`);
+        assert.equal(offer.stock_quantity, BigInt(run));
+        assert.equal(offer.sold_count, protocol === '16688' ? BigInt(run * 100) : null);
+        const details = readShopRating(saved.shop_rating, saved, Date.now()).details!;
+        assert.equal(details.productSales?.contribution, protocol === '16688' ? ['1.67', '3.81', '5.62'][run - 1] : '0.00');
+        assert.equal(details.volume?.count, 1000);
+        assert.equal(details.deposit?.amountMinor, 10000);
+        deposit = '0.00';
+        volume = 0;
+      }
+      assert.equal(lists, 3);
+      assert.equal(metadata, 1, 'three fresh lists must require only one metadata request');
+      const saved = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
+      await database.updateTable('shops').set({ shop_rating: jsonb({
+        ...jsonObject(saved.shop_rating), shopObservedAt: Date.now() - defaultQuotePolicy().ttlMs,
+      }) }).where('id', '=', s.id).execute();
+      await handler(await claim(s.id));
+      assert.equal(lists, 4);
+      assert.equal(metadata, 2);
+      const refreshed = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
+      const details = readShopRating(refreshed.shop_rating, refreshed, Date.now()).details!;
+      assert.equal(details.volume?.count, 0);
+      assert.equal(details.deposit?.amountMinor, 0);
+      assert.ok(Number(jsonObject(refreshed.shop_rating).shopObservedAt) >= Number(firstObservation));
+    });
+  }
+
+  test('failed metadata never renews the TTL and a later successful empty observation can be reused', async () => {
+    const s = await shop();
+    let mode = 'success', requests = 0, lists = 0;
+    const handler = createCrawlerHandler(database, new ProductsRepository(database), {
+      fetchFactory: () => async input => {
+        const path = new URL(String(input)).pathname;
+        if (path.endsWith('/goods/list')) {
+          lists++;
+          return Response.json({ code: 1, data: { list: [listing('metadata-failure', 'ChatGPT Plus', lists)] } });
+        }
+        assert.ok(path.endsWith('/shop/detail'), path);
+        requests++;
+        if (mode === 'network') throw new Error('metadata unavailable');
+        if (mode === 'http') return new Response(null, { status: 503 });
+        if (mode === 'json') return new Response('{');
+        if (mode === 'payload') return Response.json({ code: 0 });
+        if (mode === 'identity') return Response.json({ code: 1, data: { shop_alias: 'wrong-shop' } });
+        return Response.json({ code: 1, data: mode === 'empty' ? {} : {
+          merchant: { deposit_money: '100.00', sales_count_text: '1000人付款' },
+        } });
+      },
+    });
+    await handler(await claim(s.id));
+    const saved = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
+    const expiredAt = Date.now() - defaultQuotePolicy().ttlMs;
+    await database.updateTable('shops').set({ shop_rating: jsonb({
+      ...jsonObject(saved.shop_rating), shopObservedAt: expiredAt,
+    }) }).where('id', '=', s.id).execute();
+    for (mode of ['network', 'http', 'json', 'payload', 'identity']) {
+      await handler(await claim(s.id));
+      const failed = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
+      assert.equal(jsonObject(failed.shop_rating).shopObservedAt, expiredAt, mode);
+      assert.equal(readShopRating(failed.shop_rating, failed, Date.now()).score, '23.75');
+    }
+    assert.equal(requests, 6);
+    mode = 'empty';
+    await handler(await claim(s.id));
+    const empty = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
+    assert.ok(Number(jsonObject(empty.shop_rating).shopObservedAt) > expiredAt);
+    assert.equal(readShopRating(empty.shop_rating, empty, Date.now()).score, '23.75', 'unknown fields retain prior facts');
+    await handler(await claim(s.id));
+    assert.equal(requests, 7, 'empty successful metadata suppresses the next metadata request');
+    assert.equal(lists, 8);
+    const reused = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
+    assert.equal(jsonObject(reused.shop_rating).shopObservedAt, jsonObject(empty.shop_rating).shopObservedAt);
+    const offer = await database.selectFrom('offers').innerJoin('products', 'products.id', 'offers.product_id')
+      .select('offers.price').where('products.shop_id', '=', s.id).executeTakeFirstOrThrow();
+    assert.equal(offer.price, '8.00');
   });
 
   test('crawler preserves complete raw rating title and body without normalization or truncation on repeated fetches', async () => {
@@ -1908,7 +2027,7 @@ describe('complete shop snapshot synchronization', () => {
     await refresh(s.id, [listing('cancel-completion'), listing('delist-on-cancel')]);
     const product = await publish(s.id, 'cancel-completion');
     const missing = await publish(s.id, 'delist-on-cancel');
-    const beforeManifest = (await database.selectFrom('shops').select('rating_manifest').where('id', '=', s.id).executeTakeFirstOrThrow()).rating_manifest;
+    const beforeShop = await database.selectFrom('shops').select(['rating_manifest', 'shop_rating']).where('id', '=', s.id).executeTakeFirstOrThrow();
     const job = await claim(s.id), controller = new AbortController();
     const supplement = await queueSupplement(s.id);
     const beforeOffers = await database.selectFrom('offers').selectAll().where('product_id', 'in', [product.id, missing.id]).orderBy('id').execute();
@@ -1926,10 +2045,18 @@ describe('complete shop snapshot synchronization', () => {
         return result;
       },
     });
-    globalThis.fetch = async () => new Response(JSON.stringify({ code: 1, data: { list: [listing('cancel-completion', 'ChatGPT Pro', 30)] } }));
+    let metadataRequests = 0;
+    globalThis.fetch = async input => {
+      if (String(input).includes('/shop/detail')) {
+        metadataRequests++;
+        return Response.json({ code: 1, data: { merchant: { deposit_money: '100.00', sales_count_text: '1000人付款' } } });
+      }
+      return Response.json({ code: 1, data: { list: [listing('cancel-completion', 'ChatGPT Pro', 30)] } });
+    };
     try {
       await assert.rejects(createCrawlerHandler(cancellingDatabase, new ProductsRepository(database), { fetchFactory: () => globalThis.fetch })(job, controller.signal), /cancelled during completion/);
-      assert.deepEqual((await database.selectFrom('shops').select('rating_manifest').where('id', '=', s.id).executeTakeFirstOrThrow()).rating_manifest, beforeManifest);
+      assert.equal(metadataRequests, 1);
+      assert.deepEqual(await database.selectFrom('shops').select(['rating_manifest', 'shop_rating']).where('id', '=', s.id).executeTakeFirstOrThrow(), beforeShop);
       const current = await database.selectFrom('products').selectAll().where('id', '=', product.id).executeTakeFirstOrThrow();
       assert.equal(current.name, 'ChatGPT Plus');
       assert.equal(current.standardization_revision, product.standardization_revision);

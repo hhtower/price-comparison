@@ -598,6 +598,8 @@ describe('catalog SQL read model', () => {
     const state = mergeShopObservation(null, source, { deposit: { amountMinor: 10000, currency: 'CNY', purpose: null },
       volume: 1000, counterDefinition: 'public_display_count', observedAt: new Date().toISOString() }, Date.now(),
     summarizeProductSales('dujiaoka', [{ externalId: 'parent', price: '100', soldCount: 100 }]));
+    // 073 往返测试使用当时的六字段状态，不携带后续增加的资料缓存时间。
+    delete state.shopObservedAt;
     await database.updateTable('shops').set({ shop_rating: jsonb(state) }).where('id', '=', shopOne).execute();
     await publishChanges();
     await downgradeShopSalesRating(database as Kysely<unknown>);

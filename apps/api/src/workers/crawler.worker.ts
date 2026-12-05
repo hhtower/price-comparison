@@ -39,7 +39,7 @@ import type { CrawlerRequestEvent } from '../crawler/fetch-client.js';
 import { crawlClaim, runSettlementRetry, settlementReport, settlementError as describeSettlementError } from '../crawler/settlement-retry.js';
 import { enqueueDueSettlements, refreshQueuedSettlements } from '../crawler/settlement-scheduler.js';
 import { DatabaseRedirectOrigins } from '../crawler/redirect-origins.js';
-import { mergeShopObservation, summarizeProductSales, type ShopObservation } from '../shops/shop-rating.js';
+import { mergeShopObservation, needsShopObservation, summarizeProductSales, type ShopObservation } from '../shops/shop-rating.js';
 
 type WorkerFactoryOptions = Omit<Partial<WorkerRuntimeOptions>, 'service' | 'kind'>;
 
@@ -141,7 +141,8 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
       listStarted = performance.now();
       const completeList = await adapter.crawl(undefined, shop, fetchImpl, {
         signal,
-        onShopObservation: observation => { shopObservation = observation; },
+        ...(needsShopObservation(shop.shop_rating, shop, now(), ttlMs)
+          ? { onShopObservation: (observation: ShopObservation) => { shopObservation = observation; } } : {}),
         onPartialList: () => { partialList = true; },
         ...(['prism', 'acg-faka'].includes(adapter.id) ? { cnyPerUsd: await latestCnyPerUsd(database) } : {}),
         settlementProductIds: new Set(),
