@@ -213,13 +213,13 @@ describe('host-fair fetch claims', () => {
     assert.deepEqual(claims.map(claim => claim.id), [due[0]!.id]);
   });
 
-  test('each busy domain reserves three of four slots for lists and one for settlement', async () => {
+  test('each busy domain shares four slots equally between lists and settlement', async () => {
     process.env.CRAWLER_HOST_CONCURRENCY = '4';
     await burst('https://weighted.invalid', 8, 'list');
     await burst('https://weighted.invalid', 8, 'settlement');
     const claims = await repository.claimAvailable('fetch', 'weighted-worker', 4);
-    assert.equal(claims.filter(row => row.row.task_type === 'list').length, 3);
-    assert.equal(claims.filter(row => row.row.task_type === 'settlement').length, 1);
+    assert.equal(claims.filter(row => row.row.task_type === 'list').length, 2);
+    assert.equal(claims.filter(row => row.row.task_type === 'settlement').length, 2);
   });
 
   test('task shares are domain-local even when another domain is using borrowed settlement slots', async () => {
@@ -229,8 +229,8 @@ describe('host-fair fetch claims', () => {
     await burst('https://own-share.invalid', 8, 'list');
     await burst('https://own-share.invalid', 8, 'settlement');
     const claims = await repository.claimAvailable('fetch', 'own-share-worker', 4);
-    assert.equal(claims.filter(row => row.row.task_type === 'list').length, 3);
-    assert.equal(claims.filter(row => row.row.task_type === 'settlement').length, 1);
+    assert.equal(claims.filter(row => row.row.task_type === 'list').length, 2);
+    assert.equal(claims.filter(row => row.row.task_type === 'settlement').length, 2);
   });
 
   for (const type of ['list', 'settlement'] as const) test(`unused ${type === 'list' ? 'settlement' : 'list'} slots can be borrowed then returned`, async () => {

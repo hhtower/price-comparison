@@ -37,7 +37,7 @@ import { needsSettlementRefresh } from '../crawler/settlement-cache.js';
 import { CrawlRunMetrics } from '../crawler/run-metrics.js';
 import type { CrawlerRequestEvent } from '../crawler/fetch-client.js';
 import { crawlClaim, runSettlementRetry, settlementReport, settlementError as describeSettlementError } from '../crawler/settlement-retry.js';
-import { enqueueDueSettlements } from '../crawler/settlement-scheduler.js';
+import { enqueueDueSettlements, refreshQueuedSettlements } from '../crawler/settlement-scheduler.js';
 import { DatabaseRedirectOrigins } from '../crawler/redirect-origins.js';
 import { mergeShopObservation, summarizeProductSales, type ShopObservation } from '../shops/shop-rating.js';
 
@@ -230,11 +230,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
           }))).returning(['id', 'product_id', 'fingerprint']).execute();
           await transaction.insertInto('standardization_outbox').values(events.map(event => ({ product_id: event.product_id, event_id: event.id, fingerprint: event.fingerprint, status: 'queued' }))).onConflict(c => c.doNothing()).execute();
         }
-        // Supplement payloads freeze the previous list snapshot and cannot be reused after its replacement.
-        await transaction.updateTable('fetch_runs').set({
-          status: 'cancelled', finished_at: sql`now()`, claimed_by: null, claim_token: null, lease_until: null,
-        }).where('shop_id', '=', shopId).where('task_type', '=', 'settlement')
-          .where('status', 'in', ['queued', 'running']).execute();
+        await refreshQueuedSettlements(transaction, shop);
         await transaction.updateTable('shops').set({
           rating_manifest: jsonb(manifest),
           shop_rating: jsonb(mergeShopObservation(shop.shop_rating, shop, shopObservation ?? null, Date.now(),

@@ -90,13 +90,14 @@ async function retryCandidates(db: Kysely<DatabaseSchema>, shop: Shop, payload: 
       where m.product_id = p.id and m.publication_state = 'published' and sp.verification_state = 'verified'
         and not sp.hidden and sp.merged_into_id is null)`))
     .distinctOn('p.id').orderBy('p.id').orderBy('o.captured_at', 'desc').orderBy('o.id', 'desc').execute();
-  const baselines = new Map(payload.products.map(row => [row.productId, row]));
+  // 请求预算按载荷优先级消费，数据库去重和加锁仍按商品 ID 排序。
+  const baselines = new Map(payload.products.map((row, index) => [row.productId, { ...row, index }]));
   return rows.filter(row => {
     const baseline = baselines.get(String(row.id))!;
     return String(row.content_version) === baseline.contentVersion && row.content_fingerprint === baseline.fingerprint
       && row.price === baseline.price && row.captured_at.toISOString() === baseline.capturedAt
       && (row.settlement_verified_at?.toISOString() ?? null) === baseline.verifiedAt;
-  });
+  }).sort((a, b) => baselines.get(String(a.id))!.index - baselines.get(String(b.id))!.index);
 }
 
 /** Commit recovered prices and shrink the payload before WorkerRuntime retries the remainder. */

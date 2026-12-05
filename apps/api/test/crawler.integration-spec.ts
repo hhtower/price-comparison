@@ -1150,13 +1150,14 @@ describe('complete shop snapshot synchronization', () => {
     }
   });
 
-  test('a new complete list cancels queued and running settlement baselines and exposes replacement due work', async () => {
+  test('a new complete list cancels attempted settlement baselines and exposes replacement due work', async () => {
     for (const status of ['queued', 'running'] as const) {
       const s = await shop();
       await refresh(s.id, [listing('superseded')]);
       const product = await publish(s.id, 'superseded');
       const listJob = await claim(s.id);
       const previous = await queueSupplement(s.id);
+      await database.updateTable('fetch_runs').set({ attempts: 1n }).where('id', '=', previous.id).execute();
       if (status === 'running') await database.updateTable('fetch_runs').set({
         status, claimed_by: 'old-settlement', claim_token: 'old-token', lease_until: new Date(Date.now() + 120000),
       }).where('id', '=', previous.id).execute();
@@ -1179,6 +1180,68 @@ describe('complete shop snapshot synchronization', () => {
       assert.equal((replacement.settlement_payload as any).products[0].price, '12.00');
       await database.updateTable('fetch_runs').set({ status: 'cancelled' }).where('id', '=', replacement.id).execute();
     }
+  });
+
+  test('repeated list snapshots retain unattempted settlement queue position and quote only the latest eligible products', async () => {
+    const s = await shop();
+    const initial = ['unchanged', 'changed', 'sold-out', 'removed', 'unpublished'].map(id => listing(id));
+    await refresh(s.id, initial);
+    for (const item of initial) await publish(s.id, item.goods_no);
+    const listJob = await claim(s.id);
+    const pending = await queueSupplement(s.id);
+    const queuedAt = new Date(Date.now() - 600_000);
+    await database.updateTable('fetch_runs').set({ started_at: queuedAt, available_at: queuedAt })
+      .where('id', '=', pending.id).execute();
+    const unpublished = await database.selectFrom('products').select('id')
+      .where('shop_id', '=', s.id).where('external_id', '=', 'unpublished').executeTakeFirstOrThrow();
+    await database.deleteFrom('standard_product_members').where('product_id', '=', unpublished.id).execute();
+    const latest = [
+      listing('unchanged'), listing('changed', 'ChatGPT Plus', 12),
+      { ...listing('sold-out'), stock_available_quantity: 0 }, listing('unpublished'),
+    ];
+    for (let iteration = 0; iteration < 3; iteration++) {
+      await refresh(s.id, latest, iteration === 0 ? listJob : await legacyConcurrentClaim(s.id));
+      const retained = await database.selectFrom('fetch_runs').selectAll().where('id', '=', pending.id).executeTakeFirstOrThrow();
+      assert.equal(retained.status, 'queued');
+      assert.equal(retained.attempts, 0n);
+      assert.deepEqual(retained.started_at, queuedAt);
+      assert.deepEqual(retained.available_at, queuedAt);
+      const payload = retained.settlement_payload as any;
+      assert.equal(payload.products.length, 2);
+      const baselines = await database.selectFrom('products as p').innerJoin('offers as o', 'o.product_id', 'p.id')
+        .select(['p.id', 'p.content_version', 'p.content_fingerprint', 'o.price', 'o.captured_at', 'o.settlement_verified_at'])
+        .where('p.shop_id', '=', s.id).where('p.external_id', 'in', ['unchanged', 'changed']).orderBy('p.id').execute();
+      const currentShop = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
+      assert.deepEqual([...payload.products].sort((a, b) => Number(a.productId) - Number(b.productId)),
+        settlementPayload(currentShop, baselines).products);
+      assert.equal(await database.selectFrom('fetch_runs').select('id').where('shop_id', '=', s.id)
+        .where('task_type', '=', 'settlement').execute().then(rows => rows.length), 1);
+    }
+    const quoted: string[] = [];
+    await runSupplement(createCrawlerHandler(database, new ProductsRepository(database), {
+      fetchFactory: () => async (url, init) => {
+        if (String(url).endsWith('/payment/list')) return Response.json({ code: 1, data: { list: [{ id: 1, show_name: 'Alipay' }] } });
+        assert.ok(String(url).endsWith('/payment/quotePrice'));
+        const id = JSON.parse(init.body).goods_no;
+        quoted.push(id);
+        return Response.json({ code: 1, data: { total_amount: id === 'changed' ? '12.36' : '10.30' } });
+      },
+    }), pending.id);
+    assert.deepEqual(quoted.sort(), ['changed', 'unchanged']);
+    assert.equal((await database.selectFrom('fetch_runs').select('status').where('id', '=', pending.id).executeTakeFirstOrThrow()).status, 'succeeded');
+  });
+
+  test('a refreshed queue with no eligible products is cancelled without a replacement', async () => {
+    const s = await shop();
+    await refresh(s.id, [listing('gone')]);
+    await publish(s.id, 'gone');
+    const listJob = await claim(s.id);
+    const pending = await queueSupplement(s.id);
+    await refresh(s.id, [], listJob);
+    assert.equal((await database.selectFrom('fetch_runs').select('status').where('id', '=', pending.id).executeTakeFirstOrThrow()).status, 'cancelled');
+    await enqueueDueSettlements(database);
+    assert.equal((await database.selectFrom('fetch_runs').select('id').where('shop_id', '=', s.id)
+      .where('status', 'in', ['queued', 'running']).execute()).length, 0);
   });
 
   test('terminal failures retain their reason while transient estimates recover within the same retry job', async () => {

@@ -67,6 +67,36 @@ describe('independent settlement expiry scheduling', () => {
     return shop;
   }
 
+  test('overdue verification takes precedence over shop ID and freshly reset refresh times', async () => {
+    const recent = await fixture();
+    await db.updateTable('shops').set({ url: `${recent.url}-recent` }).where('id', '=', recent.id).execute();
+    const overdue = await fixture();
+    await db.updateTable('offers').set({ settlement_verified_at: new Date(now.getTime() - ttlMs - 3_600_000) })
+      .where('product_id', 'in', db.selectFrom('products').select('id').where('shop_id', '=', overdue.id)).execute();
+    assert.equal(await enqueueDueSettlements(db, 1, now, ttlMs), 1);
+    const run = await db.selectFrom('fetch_runs').selectAll().executeTakeFirstOrThrow();
+    assert.equal(run.shop_id, overdue.id);
+  });
+
+  test('a bounded batch selects the oldest expired verification before recently expired lower product IDs', async () => {
+    await fixture(101);
+    const oldest = await db.selectFrom('products').select(['id', 'external_id']).orderBy('id', 'desc').executeTakeFirstOrThrow();
+    await db.updateTable('offers').set({ settlement_verified_at: new Date(now.getTime() - ttlMs - 3_600_000) })
+      .where('product_id', '=', oldest.id).execute();
+    await enqueueDueSettlements(db, 1, now, ttlMs);
+    const run = await db.selectFrom('fetch_runs').selectAll().executeTakeFirstOrThrow();
+    assert.equal((run.settlement_payload as any).products[0].productId, String(oldest.id));
+    assert.equal((run.settlement_payload as any).products.length, 100);
+    const quoted: string[] = [];
+    await runAttempt(createCrawlerHandler(db, new ProductsRepository(db), { fetchFactory: () => async (url, init) => {
+      if (String(url).endsWith('/payment/list')) return Response.json({ code: 1, data: { list: [{ id: 1, show_name: 'Alipay' }] } });
+      quoted.push(JSON.parse(init.body).goods_no);
+      return Response.json({ code: 1, data: { total_amount: '11.30' } });
+    } }));
+    assert.equal(quoted.length, 31);
+    assert.equal(quoted[0], oldest.external_id);
+  });
+
   test('expiry creates a bounded independent task and re-verifies without list requests or inventory renewal', async () => {
     const shop = await fixture(125);
     assert.equal(await enqueueDueSettlements(db, 32, now, ttlMs), 1);
@@ -118,7 +148,7 @@ describe('independent settlement expiry scheduling', () => {
     assert.equal((run.settlement_payload as any).products.length, 10);
   });
 
-  test('missing and estimated prices precede older expired verifications in a bounded batch', async () => {
+  test('older due verifications run before new missing prices and all candidates progress across bounded turns', async () => {
     await fixture(125);
     const offers = await db.selectFrom('offers').select(['id', 'product_id']).orderBy('id').execute();
     const missing = offers.slice(100, 110), estimated = offers.slice(110);
@@ -134,8 +164,22 @@ describe('independent settlement expiry scheduling', () => {
     const run = await db.selectFrom('fetch_runs').selectAll().executeTakeFirstOrThrow();
     const ids = (run.settlement_payload as any).products.map((row: { productId: string }) => row.productId);
     assert.equal(ids.length, 100);
-    assert.deepEqual(ids.slice(0, 25), [...missing, ...estimated].map(row => String(row.product_id)));
+    assert.deepEqual(ids, offers.slice(0, 100).map(row => String(row.product_id)));
     assert.equal((await db.selectFrom('offers').select('id').where('settlement_refresh_at', 'is not', null).execute()).length, 25);
+    const quoted: string[] = [];
+    const handler = createCrawlerHandler(db, new ProductsRepository(db), { fetchFactory: () => async (url, init) => {
+      if (String(url).endsWith('/payment/list')) return Response.json({ code: 1, data: { list: [{ id: 1, show_name: 'Alipay' }] } });
+      quoted.push(JSON.parse(init.body).goods_no);
+      return Response.json({ code: 1, data: { total_amount: '11.30' } });
+    } });
+    for (let turn = 0; turn < 5; turn++) {
+      await runAttempt(handler);
+      assert.equal(await enqueueDueSettlements(db), turn < 4 ? 1 : 0);
+    }
+    assert.equal(quoted.length, 125);
+    assert.equal(new Set(quoted).size, 125);
+    assert.deepEqual(quoted.slice(0, 31), Array.from({ length: 31 }, (_, index) => String(index)));
+    assert.equal((await db.selectFrom('offers').select('id').where('settlement_price', '=', '11.30').execute()).length, 125);
   });
 
   for (const [protocol, url] of [

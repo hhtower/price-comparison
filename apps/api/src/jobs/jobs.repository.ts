@@ -95,7 +95,7 @@ async function fairFetchClaimIds(transaction: Transaction<DatabaseSchema>, limit
     occupiedShops.add(row.shop_id);
   }
   const selected: bigint[] = [];
-  const listSlots = Math.max(1, hostConcurrency - Math.max(1, Math.floor(hostConcurrency / 4)));
+  const listSlots = Math.ceil(hostConcurrency / 2);
   const typePressure = (candidate: typeof candidates[number]) =>
     (typeLoad.get(typeKey(candidate.host, candidate.task_type)) ?? 0)
       / (candidate.task_type === 'list' ? listSlots : Math.max(1, hostConcurrency - listSlots));
