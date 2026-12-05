@@ -10,6 +10,7 @@ import ShopProtocolReview from './ShopProtocolReview.jsx';
 import VisitorAnalytics from './VisitorAnalytics.jsx';
 import McpAdmin from './McpAdmin.jsx';
 import ModalDialog from './components/ModalDialog.jsx';
+import MembershipFeatureEditor from './components/MembershipFeatureEditor.jsx';
 import StandardProductPicker, { StandardProductFilter } from './components/StandardProductPicker.jsx';
 import { membershipKindLabel } from '@price-comparison/catalog/membership-policy';
 import './admin.css';
@@ -370,6 +371,7 @@ function ProductManagement({ setMessage }) {
   const [productsLoading, setProductsLoading] = useState(false);
   const [productsError, setProductsError] = useState('');
   const [productReview, setProductReview] = useState(null);
+  const [membershipEditor, setMembershipEditor] = useState(null);
   const reviewSubmitting = useRef(false);
   const [rawShopQuery, setRawShopQuery] = useState('');
   const [rawShopId, setRawShopId] = useState('');
@@ -1098,10 +1100,13 @@ function ProductManagement({ setMessage }) {
                       <span className={`standard-product-pill ${product.standardProductName ? 'is-assigned' : 'is-unassigned'}`} title={product.standardizationOutcome === 'cannot_process' ? '不能处理：当前商品信息不足或非售卖商品' : product.standardProductName ?? '待处理'}>{product.standardizationOutcome === 'cannot_process' ? '不能处理' : product.standardProductName ?? '待处理'}</span>
                       {product.membershipFeatures ? <details>
                         <summary>会员判定：{membershipKindLabel(product.membershipFeatures.decision.kind)}</summary>
-                        <p>LLM 分类复核通过</p>
+                        <p>分类已确认</p>
                         <div className="tag-chips">{product.membershipFeatures.tags.map(tag => <span key={JSON.stringify(tag)} className="tag-chip">{tag.name}：{purchaseTagLabel(tag) || (typeof tag.value === 'string' ? tag.value : tagValueKey(tag.value))}</span>)}</div>
                         {(product.membershipFeatures.evidence ?? []).map((fact, index) => <p key={index}>{conflictSource(fact.path)}：「{fact.quote}」</p>)}
                       </details> : product.isAiMembership === true ? <p>会员判定：未分类</p> : null}
+                      {product.isAiMembership === true && !product.deletedAt ? <button type="button"
+                        className="quiet-button" aria-label={`编辑特性 ${product.name}`}
+                        onClick={() => setMembershipEditor(product.id)}>编辑特性</button> : null}
                     </td>
                     <td className="table-time">{formatTime(product.updatedAt)}</td>
                     <td><div className="row-actions">
@@ -1238,6 +1243,13 @@ function ProductManagement({ setMessage }) {
           <div className="dialog-actions"><button type="button" className="reject" disabled={updatingProducts} onClick={() => setProductReview(null)}>取消</button><button className="dialog-submit" disabled={updatingProducts || productReview?.stale}>确认处理</button></div>
         </form>
       </ModalDialog>
+
+      {membershipEditor ? <MembershipFeatureEditor key={membershipEditor} productId={membershipEditor}
+        onClose={() => setMembershipEditor(null)} onSaved={() => {
+          setMembershipEditor(null);
+          setProductReload(n => n + 1);
+          setMessage('会员特性已保存');
+        }} /> : null}
 
       <ModalDialog className="management-dialog" open={Boolean(tagEditor)} onClose={() => setTagEditor(null)} aria-labelledby="tag-editor-title">
         <form className="dialog-body" onSubmit={saveTags}>

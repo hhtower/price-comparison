@@ -63,6 +63,7 @@ export class ProductsService {
   }
 
   listTags(id: bigint) { return this.products.listTags(id); }
+  membershipEditContext(id: bigint) { return this.products.membershipEditContext(id); }
 
   async replaceTags(id: bigint, tags: readonly { name: string; value: unknown }[]) {
     await this.get(id);

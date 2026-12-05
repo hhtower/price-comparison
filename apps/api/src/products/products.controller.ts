@@ -169,6 +169,11 @@ export class ProductsController {
     return { items: tags.map((tag) => ({ id: tag.id.toString(), productId: tag.product_id.toString(), name: tag.name, value: tag.value })) };
   }
 
+  @Get(':id/membership-features')
+  membershipEditContext(@Param('id') id: string) {
+    return this.service.membershipEditContext(parsePositiveBigint(id));
+  }
+
   @Put(':id/tags')
   async replaceTags(@Param('id') id: string, @Body(new ValidationPipe({ expectedType: ProductTagsDto, transform: true, whitelist: true, forbidNonWhitelisted: true })) body: ProductTagsDto) {
     const tags = await this.service.replaceTags(parsePositiveBigint(id), body.items);

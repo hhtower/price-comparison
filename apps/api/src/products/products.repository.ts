@@ -14,7 +14,11 @@ import { buildCanonicalStandardKey } from '../standardization/canonical-key.js';
 import { IDENTITY_POLICY_VERSION, identityEvidenceConflict, isValidCatalogIdentity } from '../standardization/identity-policy.js';
 import { normalizeSpec, withoutSpecAliases } from './product-spec.js';
 import type { ProductAssignmentCorrectionDto } from './product-assignment-correction.dto.js';
-import { applyAssignmentCorrection, prepareAssignmentCorrection } from './product-assignment-correction.js';
+import { applyAssignmentCorrection, prepareAssignmentCorrection, membershipCorrectionPayload, assignmentContextFingerprint } from './product-assignment-correction.js';
+import { isAiMembership, membershipGroupKinds } from '@price-comparison/catalog/membership-policy';
+import { readCurrentMembershipFeatures } from '../standardization/membership-classification.js';
+import { encodeMembershipFeatureInput } from '../ai/membership-feature-request.js';
+import { validateTagCitations } from '../ai/standardization-evidence.js';
 import {
   productContentFingerprint,
   normalizeProductEvidence,
@@ -227,6 +231,39 @@ export class ProductsRepository {
     });
   }
 
+  async membershipEditContext(id: bigint) {
+    return this.database.transaction().setIsolationLevel('repeatable read').execute(async tx => {
+      await sql`set transaction read only`.execute(tx);
+      const product = await tx.selectFrom('products').selectAll().where('id', '=', id).where('deleted_at', 'is', null).executeTakeFirst();
+      if (!product) throw new DomainNotFoundError('PRODUCT_NOT_FOUND', '商品不存在或已删除');
+      const member = await tx.selectFrom('standard_product_members').selectAll().where('product_id', '=', id).executeTakeFirst();
+      const target = member && await tx.selectFrom('standard_products').selectAll().where('id', '=', member.standard_product_id).executeTakeFirst();
+      const identity = { family: target?.canonical_family ?? '', product: target?.canonical_product ?? '', tier: target?.canonical_tier ?? '' };
+      if (!member || !target || member.publication_state !== 'published' || target.verification_state !== 'verified'
+        || target.hidden || target.merged_into_id || !isAiMembership(identity)) {
+        throw new DomainConflictError('MEMBERSHIP_EDIT_UNAVAILABLE', '请先将商品绑定到已发布的 AI 会员标准商品');
+      }
+      const source = await tx.selectFrom('shops').select(['id', 'url', 'protocol', 'platform', 'enabled', 'deleted_at'])
+        .where('id', '=', product.shop_id).executeTakeFirstOrThrow();
+      const payload = membershipCorrectionPayload(product);
+      const evidence = encodeMembershipFeatureInput(payload).lines.filter(line => {
+        if (!line.text.trim() || line.path.length > 250) return false;
+        try { validateTagCitations([{ path: line.path, quote: line.text }], payload); return true; }
+        catch { return false; }
+      }).map(({ path, text }) => ({ path, text }));
+      return {
+        productId: String(id), name: product.name,
+        standardProduct: { id: String(target.id), name: target.name },
+        membershipKind: readCurrentMembershipFeatures(product.membership_features, { ...product,
+          shop_url: source.url, shop_protocol: source.protocol, shop_platform: source.platform })?.decision.kind ?? null,
+        allowedKinds: membershipGroupKinds(identity).filter(kind => kind !== 'unclassified'),
+        version: { contentVersion: String(product.content_version), fingerprint: product.content_fingerprint, revision: String(product.standardization_revision) },
+        contextFingerprint: assignmentContextFingerprint({ product, source, member, target }),
+        evidence,
+      };
+    });
+  }
+
   async findById(id: bigint): Promise<Product | undefined> {
     return this.database
       .selectFrom('products')
@@ -402,7 +439,8 @@ export class ProductsRepository {
         if (conflict) throw new DomainConflictError('STANDARD_PRODUCT_EVIDENCE_CONFLICT', '目标标准商品与当前商品证据冲突', { reason: conflict });
       }
       const prepared = correction ? await prepareAssignmentCorrection(transaction, product, target, correction, confirmEvidenceConflict) : undefined;
-      if (preview && prepared) return { mode: 'preview' as const, fingerprint: prepared.fingerprint, before: prepared.before, changes: prepared.changes };
+      if (preview && prepared) return { mode: 'preview' as const, fingerprint: prepared.fingerprint,
+        contextFingerprint: prepared.contextFingerprint, before: prepared.before, changes: prepared.changes };
       const previousMembership = await transaction.selectFrom('standard_product_members')
         .select('standard_product_id')
         .where('product_id', '=', productId)

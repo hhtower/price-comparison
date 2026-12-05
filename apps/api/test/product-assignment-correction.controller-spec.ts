@@ -17,6 +17,7 @@ async function setup(t: TestContext) {
     providers: [ProductsService, AuthGuard,
       { provide: AuthService, useValue: { validate: async (token: string) => token === 'test-session' ? { id: 'admin' } : null } },
       { provide: ProductsRepository, useValue: {
+        membershipEditContext: async (id: bigint) => ({ productId: String(id), allowedKinds: ['account', 'short_term'] }),
         assignStandardProduct: async (...args: unknown[]) => {
           calls.push(args);
           return args[4] ? { mode: 'preview', fingerprint: 'a'.repeat(64), before: {} } : undefined;
@@ -28,11 +29,23 @@ async function setup(t: TestContext) {
   app.enableVersioning({ type: VersioningType.URI });
   t.after(() => app.close());
   await app.init();
-  return { calls, put: (payload: object, authenticated = true) => app.getHttpAdapter().getInstance().inject({
+  return { calls, get: (authenticated = true) => app.getHttpAdapter().getInstance().inject({
+    method: 'GET', url: '/v1/admin/products/9007199254740993/membership-features',
+    headers: authenticated ? { cookie: 'admin_session=test-session' } : {},
+  }), put: (payload: object, authenticated = true) => app.getHttpAdapter().getInstance().inject({
     method: 'PUT', url: '/v1/admin/products/9007199254740993/standard-product', payload,
     headers: authenticated ? { cookie: 'admin_session=test-session' } : {},
   }) };
 }
+
+test('membership editor context requires authentication and preserves large product IDs', async t => {
+  const { get, calls } = await setup(t);
+  assert.equal((await get(false)).statusCode, 401);
+  const response = await get();
+  assert.equal(response.statusCode, 200, response.payload);
+  assert.equal(response.json().productId, '9007199254740993');
+  assert.equal(calls.length, 0);
+});
 
 test('assignment correction preview passes reviewed scope through the existing authenticated route', async t => {
   const { put, calls } = await setup(t);

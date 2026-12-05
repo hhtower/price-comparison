@@ -30,7 +30,7 @@ describe('AdminPage', () => {
     await userEvent.click(await screen.findByRole('button', { name: '商品管理' }));
     expect(await screen.findByText('会员判定：' + label)).toBeInTheDocument();
     expect(screen.queryByText(/^分类周期：/)).not.toBeInTheDocument();
-    expect(screen.getByText('LLM 分类复核通过')).toBeInTheDocument();
+    expect(screen.getByText('分类已确认')).toBeInTheDocument();
     expect(screen.getByText('warranty_days：30')).toBeInTheDocument();
     expect(screen.getByText('duration：1 month')).toBeInTheDocument();
     expect(screen.getByText('描述：「售后保障30天」')).toBeInTheDocument();
@@ -62,8 +62,10 @@ describe('AdminPage', () => {
     render(<AdminPage initialAuthenticated />);
     await userEvent.click(await screen.findByRole('button', { name: '商品管理' }));
     expect((await screen.findByText('已验证会员报价')).closest('tr')).toHaveTextContent('会员判定：未分类');
+    expect(screen.getByRole('button', { name: '编辑特性 已验证会员报价' })).toBeInTheDocument();
     for (const name of ['普通报价', 'ChatGPT Plus 成品号', '名称含 AI 的非会员']) {
       expect(screen.getByText(name).closest('tr')).not.toHaveTextContent('会员判定');
+      expect(screen.queryByRole('button', { name: `编辑特性 ${name}` })).not.toBeInTheDocument();
     }
     expect(screen.queryByText(/待识别/)).not.toBeInTheDocument();
   });

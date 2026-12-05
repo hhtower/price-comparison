@@ -27,6 +27,19 @@ function canonicalJson(value: JsonValue): string {
   return JSON.stringify(value);
 }
 
+export function membershipCorrectionPayload(product: Product) {
+  const payload = buildExtractionPayload({ id: String(product.id), name: product.name,
+    sourceName: product.source_name, description: product.source_description || undefined,
+    spec: product.spec, category: product.source_category, sourceData: product.source_data });
+  return { ...payload, id: String(product.id), name: String(payload.name) };
+}
+
+export function assignmentContextFingerprint(context: { product: Product; source: unknown; member: unknown; target: Standard }) {
+  // 更新时间本身不是审核依据，完整原文、来源、归属和目标定义均参与校验。
+  const { updated_at: _updatedAt, ...product } = context.product;
+  return createHash('sha256').update(canonicalJson(snapshot({ ...context, product }))).digest('hex');
+}
+
 export async function prepareAssignmentCorrection(
   db: Kysely<DatabaseSchema>, product: Product, standard: Standard | undefined,
   correction: ProductAssignmentCorrectionDto, confirmEvidenceConflict: boolean,
@@ -83,9 +96,7 @@ export async function prepareAssignmentCorrection(
       throw new DomainValidationError('INVALID_CORRECTION_MEMBERSHIP_EVIDENCE', '会员种类纠正需要当前商品的审核引文');
     }
     try {
-      validateTagCitations(evidence, buildExtractionPayload({ id: String(product.id), name: product.name,
-        sourceName: product.source_name, description: product.source_description || undefined,
-        spec: product.spec, category: product.source_category, sourceData: product.source_data }));
+      validateTagCitations(evidence, membershipCorrectionPayload(product));
     } catch {
       throw new DomainValidationError('INVALID_CORRECTION_MEMBERSHIP_EVIDENCE', '会员审核引文必须来自当前商品原文');
     }
@@ -116,7 +127,8 @@ export async function prepareAssignmentCorrection(
   if (applying && fingerprint !== correction.fingerprint) {
     throw new DomainConflictError('ASSIGNMENT_CORRECTION_STALE', '预览状态或纠正范围已变化，请重新审核');
   }
-  return { fingerprint, before, changes, features, historyIds };
+  return { fingerprint, before, changes, features, historyIds,
+    contextFingerprint: assignmentContextFingerprint({ product, source: shop, member: member ?? null, target: standard }) };
 }
 
 export async function applyAssignmentCorrection(

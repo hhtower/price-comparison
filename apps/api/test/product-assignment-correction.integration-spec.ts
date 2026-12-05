@@ -12,6 +12,8 @@ import { buildCanonicalStandardKey } from '../src/standardization/canonical-key.
 import { productContentFingerprint } from '../src/standardization/fingerprint.js';
 import { buildMembershipFeatures, readCurrentMembershipFeatures } from '../src/standardization/membership-classification.js';
 import { withMembershipSource } from './membership-fixture.js';
+import { buildExtractionPayload } from '../src/ai/adaptive-batching.js';
+import { validateTagCitations } from '../src/ai/standardization-evidence.js';
 
 let admin: Pool;
 before(() => {
@@ -102,6 +104,99 @@ async function state(db: Kysely<DatabaseSchema>) {
     outbox: await db.selectFrom('standardization_outbox').selectAll().execute(),
   };
 }
+
+test('editor context exposes current identity and validated evidence without changing a product', async () => {
+  await withDatabase(async db => {
+    const f = await seed(db);
+    const before = await state(db);
+    const context = await f.repo.membershipEditContext(f.product.id);
+    assert.equal(context.standardProduct.id, String(f.old.id));
+    assert.equal(context.membershipKind, 'account');
+    assert.equal(context.version.revision, '4');
+    assert(context.evidence.some(e => e.path === 'sourceData.evidence' && e.text.includes('Recharge your own account')));
+    assert(context.allowedKinds.includes('account'));
+    assert(!context.allowedKinds.includes('top_up_half_price'));
+    assert.deepEqual(await state(db), before);
+    await db.updateTable('standard_product_members').set({ publication_state: 'quarantined' }).where('product_id', '=', f.product.id).execute();
+    await assert.rejects(f.repo.membershipEditContext(f.product.id),
+      (error: unknown) => (error as { code?: string }).code === 'MEMBERSHIP_EDIT_UNAVAILABLE');
+  });
+});
+
+test('editing the existing membership kind keeps identity and all historical facts and records an audit', async () => {
+  await withDatabase(async db => {
+    const f = await seed(db);
+    await db.updateTable('standard_product_members').set({ standard_product_id: f.target.id })
+      .where('product_id', '=', f.product.id).execute();
+    const context = await f.repo.membershipEditContext(f.product.id);
+    assert(context.allowedKinds.includes('top_up_half_price'));
+    const before = await state(db);
+    const correction: ProductAssignmentCorrectionDto = {
+      mode: 'preview', reason: '管理员核对当前交付与保障后更正',
+      membershipKind: 'short_term',
+      membershipEvidence: [{ path: context.evidence[0]!.path, quote: context.evidence[0]!.text }],
+    };
+    const preview = await f.repo.assignStandardProduct(f.product.id, f.target.id, undefined, false, correction);
+    assert.equal(preview?.mode, 'preview');
+    assert.deepEqual(await state(db), before);
+    await f.repo.assignStandardProduct(f.product.id, f.target.id, undefined, false,
+      { ...correction, mode: 'apply', fingerprint: preview!.fingerprint });
+    const after = await state(db);
+    assert.deepEqual(after.history, before.history);
+    assert.deepEqual(after.tags, before.tags);
+    assert.equal(after.members.find(m => m.product_id === f.product.id)?.standard_product_id, f.target.id);
+    assert.equal(after.members.find(m => m.product_id === f.product.id)?.assignment_source, 'human');
+    assert.equal(after.decisions.length, before.decisions.length + 1);
+    const actual = await f.repo.membershipEditContext(f.product.id);
+    assert.equal(actual.membershipKind, 'short_term');
+  });
+});
+
+test('every editor evidence source is accepted by the correction payload with normalized titles and empty descriptions', async () => {
+  await withDatabase(async db => {
+    const f = await seed(db);
+    await db.updateTable('products').set({
+      name: 'ChatGPT Plus 展示名称', source_name: 'ＧＰＴ Plus ３０天', source_description: '',
+      source_data: jsonb({ evidence: '仅保障一天', enabled: true, empty: null, value: {},
+        item: { id: 'not-evidence' }, 'warranty.text': '无法用点路径引用', duration: 1 }),
+    }).where('id', '=', f.product.id).execute();
+    const p = await db.selectFrom('products').selectAll().where('id', '=', f.product.id).executeTakeFirstOrThrow();
+    const payload = buildExtractionPayload({ id: String(p.id), name: p.name, sourceName: p.source_name,
+      description: p.source_description || undefined, spec: p.spec, category: p.source_category, sourceData: p.source_data });
+    const context = await f.repo.membershipEditContext(p.id);
+    assert.equal(context.name, p.name);
+    assert.equal(context.evidence.find(e => e.path === 'name')?.text, payload.name);
+    assert(context.evidence.some(e => e.path === 'sourceData.evidence' && e.text === '仅保障一天'));
+    for (const line of context.evidence) validateTagCitations([{ path: line.path, quote: line.text }], payload);
+  });
+});
+
+test('editor context detects supplemental evidence and shop source changes before preview', async () => {
+  await withDatabase(async db => {
+    const f = await seed(db);
+    await db.updateTable('standard_product_members').set({ standard_product_id: f.target.id })
+      .where('product_id', '=', f.product.id).execute();
+    await db.updateTable('products').set({ membership_features: null }).where('id', '=', f.product.id).execute();
+    const original = await f.repo.membershipEditContext(f.product.id);
+    const correction: ProductAssignmentCorrectionDto = {
+      mode: 'preview', reason: '人工核对', membershipKind: 'short_term',
+      membershipEvidence: [{ path: 'name', quote: 'ChatGPT Plus' }],
+    };
+    const baseline = await f.repo.assignStandardProduct(f.product.id, f.target.id, undefined, false, correction);
+    assert(baseline?.mode === 'preview');
+    assert.equal(baseline.contextFingerprint, original.contextFingerprint);
+    await db.updateTable('products').set({ source_data: jsonb({ evidence: 'Recharge your own account for 30 days', terms: '仅保一天' }) })
+      .where('id', '=', f.product.id).execute();
+    const changed = await f.repo.assignStandardProduct(f.product.id, f.target.id, undefined, false, correction);
+    assert(changed?.mode === 'preview');
+    assert.notEqual(changed.contextFingerprint, original.contextFingerprint);
+    const current = await f.repo.membershipEditContext(f.product.id);
+    await db.updateTable('shops').set({ url: 'https://changed.invalid' }).where('id', '=', f.shop.id).execute();
+    const moved = await f.repo.assignStandardProduct(f.product.id, f.target.id, undefined, false, correction);
+    assert(moved?.mode === 'preview');
+    assert.notEqual(moved.contextFingerprint, current.contextFingerprint);
+  });
+});
 
 test('a membership correction replaces prior classification citations with current reviewed evidence', async () => {
   await withDatabase(async db => {
