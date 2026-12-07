@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildMembershipFeatureRequest, parseMembershipFeatureReviewResponse } from '../src/ai/membership-feature-request.js';
-const inputs = [{ id: '42', name: 'Monthly account', spec: 'Seller account. Warranty: first login only.' }];
+const inputs = [{ id: '42', standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'plus' }, name: 'Monthly account', spec: 'Seller account. Warranty: first login only.' }];
 test('approved membership review must independently cite nonempty source evidence', () => {
   const approved = (refs: unknown) => JSON.stringify({ items: [{ id: '1', classificationDecision: true, code: null, refs }] });
   assert.deepEqual(parseMembershipFeatureReviewResponse(approved([1]), inputs).items[0],

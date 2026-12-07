@@ -23,6 +23,10 @@ type Db = Kysely<DatabaseSchema> | Transaction<DatabaseSchema>;
 export interface TagJobScope { allPending?: boolean; productIds?: readonly bigint[]; scopeShopId?: bigint; retryOfJobId?: bigint }
 export interface TagJobRequest extends TagJobScope { model: string; requestId: string; previewDigest?: string }
 const MAX_SCOPE = 500;
+export function currentMembershipFeatureIdentity(member: 'm' | 'newer', standard = 'standard') {
+  return sql<boolean>`${sql.ref(`${member}.payload`)}->'standardIdentity'=jsonb_build_object(
+    'family',${sql.ref(`${standard}.canonical_family`)},'product',${sql.ref(`${standard}.canonical_product`)},'tier',${sql.ref(`${standard}.canonical_tier`)})`;
+}
 export function currentTagMemberSource(member: 'm' | 'newer', warrantyEligible?: RawBuilder<boolean>) {
   const payload = sql.ref(`${member}.payload`);
   return sql<boolean>`${payload}->'shopSource'=jsonb_build_object('url',s.url,'protocol',s.protocol,'platform',s.platform)
@@ -65,6 +69,7 @@ async function selection(db: Db, input: TagJobScope, lock = false, kind: Attribu
     .leftJoin('standard_products as standard','standard.id','assignment.standard_product_id')
     .select(['p.id','p.external_id','p.name','p.source_name','p.source_description','p.spec','p.source_category','p.source_data','p.membership_features','p.text_review','p.content_version','p.content_fingerprint','p.standardization_revision','p.standardization_locked','p.deleted_at','s.enabled','s.deleted_at as shop_deleted_at'])
     .select(['assignment.standard_product_id', 's.url as shop_url', 's.protocol as shop_protocol', 's.platform as shop_platform'])
+    .select(['standard.canonical_family', 'standard.canonical_product', 'standard.canonical_tier'])
     .select(currentManualDecision.as('manual'))
     .select(hasUsableOffer().as('offer_available'))
     .select(reused.as('source_reused'))
@@ -84,7 +89,7 @@ async function selection(db: Db, input: TagJobScope, lock = false, kind: Attribu
       .where('standard.verification_state','=','verified').where('standard.merged_into_id','is',null);
     if (kind === 'membership_features') query = query.where(aiMembership);
     const currentExecution = currentExecutionPipeline();
-    // Unknown outcomes need an explicit retry even when the request protocol has changed.
+    // 未知请求的重放保护独立于分类身份和协议版本，必须保留显式重试要求。
     const unknownOutcome = sql<boolean>`${kind !== 'text_review' || unfinishedOnly}
       and (coalesce(m.output->>'reasonCode',m.reason_code)='request_outcome_unknown'
         ${kind === 'text_review' ? sql`` : sql`or ${hasUncertainMemberRequest()}`})`;
@@ -98,6 +103,7 @@ async function selection(db: Db, input: TagJobScope, lock = false, kind: Attribu
           and m.content_version=p.content_version and m.standardization_revision=p.standardization_revision and m.fingerprint=p.content_fingerprint
           and ${kind === 'tag_extraction' ? currentTagMemberSource('m', aiMembership)
             : sql<boolean>`m.payload->'shopSource'=jsonb_build_object('url',s.url,'protocol',s.protocol,'platform',s.platform)`}
+          ${kind === 'membership_features' ? sql`and (${currentMembershipFeatureIdentity('m')} or (${unknownOutcome}))` : sql``}
           ${kind === 'text_review' ? sql`and m.payload->'shopText'->>'hash'=p.source_data->'ratingText'->>'hash'` : sql``}
           and (${currentAttributeMemberHistory(kind)})
         order by j.id desc limit 1
@@ -116,10 +122,16 @@ async function selection(db: Db, input: TagJobScope, lock = false, kind: Attribu
     const allowed = new Set(members.map(m=>String(m.product_id)));
     if (products.some(p=>!allowed.has(String(p.id))) || scope.productIds?.some(id=>!allowed.has(id))) throw new DomainValidationError('AI_TAG_RETRY_SCOPE_INVALID','重试范围必须属于来源标签任务');
   }
-  const sized = products.filter(product => !(kind === 'membership_features' && pendingOnly
-    && readCurrentMembershipFeatures(product.membership_features, product))).map(product => {
+  const identified = products.map(product => ({ ...product, standardIdentity: {
+    family: product.canonical_family ?? '', product: product.canonical_product ?? '', tier: product.canonical_tier ?? '',
+  } }));
+  const sized = identified.filter(product => !(kind === 'membership_features' && pendingOnly
+    && readCurrentMembershipFeatures(product.membership_features, product, product.standardIdentity))).map(product => {
     const payload = buildExtractionPayload({id:String(product.id),name:product.name,sourceName:product.source_name,description:product.source_description || undefined,spec:product.spec,category:product.source_category,sourceData:product.source_data});
-    if (kind === 'membership_features') delete payload.shopText;
+    if (kind === 'membership_features') {
+      delete payload.shopText;
+      payload.standardIdentity = product.standardIdentity;
+    }
     if (kind === 'tag_extraction') payload.warrantyEligible = !!product.ai_membership;
     payload.shopSource = { url: product.shop_url, protocol: product.shop_protocol, platform: product.shop_platform };
     const fingerprint = product.content_fingerprint;
@@ -128,9 +140,10 @@ async function selection(db: Db, input: TagJobScope, lock = false, kind: Attribu
     const textCurrent = storedText?.source.url === product.shop_url && storedText.source.protocol === product.shop_protocol
       && storedText.source.platform === product.shop_platform;
     const inputKey = JSON.stringify([fingerprint,payload.warrantyEligible,extractionContextKey(payload),text ? [text.name,text.description,text.hash] : null]);
-    const taskInput = { ...payload, id: String(product.id), name: payload.name as string };
+    const taskInput = { ...payload, id: String(product.id), name: payload.name as string,
+      ...(kind === 'membership_features' ? { standardIdentity: product.standardIdentity } : {}) };
     const transport = kind === 'text_review' ? { id: taskInput.id, shopText: text }
-      : kind === 'membership_features' ? encodeMembershipFeatureInput(taskInput) : projectTagInput(taskInput);
+      : kind === 'membership_features' && product.ai_membership ? encodeMembershipFeatureInput(taskInput) : projectTagInput(taskInput);
     const humanProtected = product.human && !(lockedReuse ? lockedReuse.has(product.id) : product.source_reused);
     return {product,payload,fingerprint,inputKey,...estimateInputSize(transport as unknown as JsonValue), protected: !!(product.deleted_at || product.shop_deleted_at || !product.enabled || product.standardization_locked || product.manual || humanProtected
       || product.offer_available === false || !product.published || (kind === 'membership_features' && !product.ai_membership)
@@ -278,7 +291,7 @@ async function createAttributeJob(tx:Transaction<DatabaseSchema>,input:TagJobInp
   const sized: Awaited<ReturnType<typeof selection>>['sized']=[];
   for(let offset=0;offset<input.productIds.length;offset+=MAX_SCOPE) sized.push(...(await selection(tx,{productIds:input.productIds.slice(offset,offset+MAX_SCOPE)},true,kind,input.parentIdentityJobId != null)).sized);
   const pending = kind === 'membership_features'
-    ? sized.filter(item => !readCurrentMembershipFeatures(item.product.membership_features, item.product))
+    ? sized.filter(item => !readCurrentMembershipFeatures(item.product.membership_features, item.product, item.product.standardIdentity))
     : kind === 'text_review' ? sized.filter(({ product }) => {
       const review = prepareTextReview(product);
       return !review || review.source.url !== product.shop_url || review.source.protocol !== product.shop_protocol

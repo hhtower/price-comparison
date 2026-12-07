@@ -146,6 +146,21 @@ test('feature SSR rejects invalid kinds, non-AI products and invalid pages, and 
   assert.equal(unavailable.headers['x-robots-tag'], 'noindex, nofollow');
 });
 
+test('Team feature pages reject removed categories and cannot leak into other subscriptions', async t => {
+  for (const tier of ['team', 'team_5x', 'plus']) {
+    const server = setup(t, {
+      getProduct: async () => ({ id: '42', name: 'ChatGPT', platform: 'openai', kind: '账号与订阅',
+        isAiMembership: true, identity: { family: 'openai', product: 'chatgpt', tier } }),
+    });
+    assert.equal((await server.inject('/products/42/features/account')).statusCode, tier === 'plus' ? 200 : 404);
+    for (const kind of ['team_owner', 'team_seat', 'team_rotating', 'team_non_rotating']) {
+      const response = await server.inject(`/products/42/features/${kind}`);
+      assert.equal(response.statusCode, tier === 'plus' ? 404 : 200);
+      if (tier !== 'plus') assert.match(response.body, /质保订阅|短效|长效/u);
+    }
+  }
+});
+
 test('SSR home links nonempty AI feature groups to their own details and keeps non-AI standard links', async t => {
   const offer = page.items[0]!.offers[0]!;
   const groups = (['account', 'rental', 'short_term', 'unclassified', 'top_up'] as MembershipGroup[]).map(kind => ({
@@ -568,7 +583,7 @@ test('guide is static and complete before JavaScript, with canonical navigation'
   const document = new JSDOM(response.body).window.document;
   assert.equal(document.querySelector('h1')!.textContent, '选购指南');
   assert.equal(document.querySelector('link[rel="canonical"]')!.getAttribute('href'), 'https://price.yufu.pub/guide');
-  assert.equal(document.querySelectorAll('.guide-scenario').length, 4);
+  assert.equal(document.querySelectorAll('.guide-scenario').length, 8);
   assert.equal(document.querySelectorAll('details').length, 1);
   for (const selector of ['#guide-checklist', '.guide-comparison', '#guide-fields', '#guide-2fa']) {
     assert.equal(document.querySelector(selector)!.closest('details'), document.getElementById('guide-more'));

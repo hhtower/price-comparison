@@ -71,6 +71,39 @@ async function assign(ids: bigint[], publication: 'published' | 'provisional' = 
   }))).execute();
   return standard.id;
 }
+
+test('identical source text under Team and Plus freezes separate feature inputs', async () => {
+  const f = await fixture(2);
+  const team = await db.insertInto('standard_products').values({
+    name: 'Team', canonical_family: 'openai', canonical_product: 'chatgpt', canonical_tier: 'team',
+    verification_state: 'verified',
+  }).returning('id').executeTakeFirstOrThrow();
+  await db.updateTable('standard_product_members').set({ standard_product_id: team.id }).where('product_id', '=', f.ids[1]!).execute();
+  const job = await db.transaction().execute(tx => createMembershipFeatureJob(tx, { model: 'mock', productIds: f.ids }));
+  const inputs = await db.selectFrom('ai_job_inputs').select('payload').where('job_id', '=', job.id).execute();
+  assert.equal(inputs.length, 2);
+  assert.deepEqual(inputs.map(row => (row.payload as any).standardIdentity.tier).sort(), ['plus', 'team']);
+});
+
+test('pending feature preparation does not reuse a running task after identity reassignment', async () => {
+  const f = await fixture();
+  await db.transaction().execute(tx => createMembershipFeatureJob(tx, { model: 'mock', productIds: f.ids }));
+  const before = await createManualMembershipFeatureJob(db, { allPending: true, model: 'mock', requestId: randomUUID() });
+  assert.equal((await prepare(before.id)).total, 0n);
+  await db.updateTable('standard_products').set({ canonical_tier: 'team' }).where('id', '=', f.standardId!).execute();
+  const after = await createManualMembershipFeatureJob(db, { allPending: true, model: 'mock', requestId: randomUUID() });
+  assert.equal((await prepare(after.id)).total, 1n);
+});
+
+test('generic half-price feature snapshots remain current outside the Plus display branch', async () => {
+  const f = await fixture();
+  await db.updateTable('standard_products').set({ canonical_family: 'xai', canonical_product: 'grok', canonical_tier: 'plus' })
+    .where('id', '=', f.standardId!).execute();
+  const snapshot = buildMembershipFeatures([], await withMembershipSource(db, f.products[0]!), [], 'top_up_half_price');
+  await db.updateTable('products').set({ membership_features: jsonb(snapshot as unknown as JsonValue) }).where('id', '=', f.ids[0]!).execute();
+  const pending = await createManualMembershipFeatureJob(db, { allPending: true, model: 'mock', requestId: randomUUID() });
+  assert.equal((await prepare(pending.id)).total, 0n);
+});
 async function prepare(jobId: bigint) {
   const batch = await db.selectFrom('ai_job_batches').select('id').where('job_id', '=', jobId)
     .where('step', '=', 'prepare').executeTakeFirstOrThrow();

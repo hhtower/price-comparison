@@ -14,7 +14,7 @@ import { MAX_DURATION_DAYS, minimumDaysDimension, normalizeCatalogFilter, parseC
 import { PURCHASE_GUIDE_FIELDS } from '@price-comparison/catalog/purchase-guide-content';
 import { FilterRow, SearchFilterRow } from './components/PurchaseFilterRow.jsx';
 import { standardProductDisplayName } from '@price-comparison/catalog/catalog-display';
-import { MEMBERSHIP_GROUPS, membershipKindLabel, membershipSearchKinds, membershipSearchPattern, membershipGroupKinds, membershipFilterKinds, normalizeMembershipSelection, membershipSelections, isNewcomerMembership } from '@price-comparison/catalog/membership-policy';
+import { MEMBERSHIP_GROUPS, TEAM_MEMBERSHIP_KINDS, isTeamMembership, isTeamMembershipSearch, membershipKindLabel, membershipSearchKinds, membershipSearchPattern, membershipGroupKinds, membershipFilterKinds, normalizeMembershipSelection, membershipSelections, isNewcomerMembership } from '@price-comparison/catalog/membership-policy';
 import { REFERENCE_WEBSITES } from '@price-comparison/catalog/official-reference';
 import { updatePageMetadata } from './page-metadata.js';
 import { PRODUCT_PAGE_SIZE, productPagePath, publicPageNumber } from '../../api/src/seo/page-metadata.ts';
@@ -38,7 +38,7 @@ const CATALOG_OVERSCAN = { top: 300, bottom: 500 };
 const catalogItemKey = (_index, item) => item.key || item.id;
 const BROWSING_MODE_KEY = 'catalog-browsing-mode';
 const membershipWords = new RegExp(membershipSearchPattern(), 'giu');
-const membershipNegation = new RegExp(`(?:不(?:要|需要|想要?|接受|支持|提供|适合|能|是)?|没有|未明确|未说明|无需|禁止|非|是否|可能|或许|不确定)\\s*(?:是|为)?\\s*(?:${membershipWords.source})|(?:${membershipWords.source})\\s*(?:状态)?\\s*(?:不(?:要|支持|提供|可用|确定|保证)|未说明|未知)`, 'iu');
+const membershipNegation = new RegExp(`(?:不(?:要|需要|想要?|接受|支持|提供|适合|能|是)?|没有|未明确|未说明|无需|禁止|非(?!轮转)|是否|可能|或许|不确定)\\s*(?:是|为)?\\s*(?:${membershipWords.source})|(?:${membershipWords.source})\\s*(?:状态)?\\s*(?:不(?:要|支持|提供|可用|确定|保证)|未说明|未知)`, 'iu');
 const membershipFilterLabel = (kind, identity) => kind === 'rental' ? '租号（共享）' : membershipKindLabel(kind, identity);
 
 function MembershipHint({ kind }) {
@@ -49,17 +49,19 @@ function MembershipHint({ kind }) {
   </>;
 }
 
-function membershipSearch(query, enabled) {
+function membershipSearch(query, enabled, identity, allowTeam = isTeamMembership(identity)) {
   const kinds = new Set();
   const text = enabled && !membershipNegation.test(query) ? query.replace(membershipWords, word => {
-    for (const kind of membershipSearchKinds(word)) kinds.add(kind);
+    const matched = membershipSearchKinds(word);
+    if (matched.some(kind => TEAM_MEMBERSHIP_KINDS.includes(kind)) ? !allowTeam : isTeamMembership(identity)) return word;
+    for (const kind of matched) kinds.add(kind);
     return ' ';
   }).replace(/\s+/gu, ' ').trim() : query;
   return { text, kinds: MEMBERSHIP_GROUPS.filter(kind => kinds.has(kind)) };
 }
 
 function matchingProducts(products, query, platform) {
-  const words = parseCatalogSearch(membershipSearch(query, true).text).text.toLowerCase().split(/\s+/u).filter(Boolean);
+  const words = parseCatalogSearch(membershipSearch(query, true, undefined, true).text).text.toLowerCase().split(/\s+/u).filter(Boolean);
   return products.filter(item => (platform === '全部' || normalizeCatalogPlatform(item.platform || '') === platform)
     && words.every(word => formatStandardName(item.name).toLowerCase().includes(word)));
 }
@@ -507,7 +509,7 @@ function priceRangeError({ priceMin, priceMax }) {
 
 function readDetailSearch(params, item) {
   const { query, tags, invalidFilters, newcomer, membershipKinds } = readCatalogLocation(params);
-  const membership = membershipSearch(query, item.isAiMembership && params.get('searchMode') !== 'literal');
+  const membership = membershipSearch(query, item.isAiMembership && params.get('searchMode') !== 'literal', item.identity);
   // Preserve inherited purchase intent as visible filters; new detail searches stay literal.
   const literal = params.get('searchMode') === 'literal' || item.isAiMembership && membershipNegation.test(query);
   const parsed = literal ? { text: query, tags: [] } : parseCatalogSearch(membership.text);
@@ -947,15 +949,20 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
   });
   const lookupProductId = productId || selectedProduct;
   const productQuery = useQuery({ queryKey: ['product', lookupProductId], enabled: Boolean(lookupProductId) && !invalidProductPage && !invalidProductRoute, queryFn: ({ signal }) => fetchCatalog('/api/catalog/products/' + encodeURIComponent(lookupProductId), signal) });
-  const invalidFeature = invalidProductRoute || Boolean(membershipKind && productQuery.data && !productQuery.data.mergedIntoId && !productQuery.data.isAiMembership);
+  const invalidFeature = invalidProductRoute || Boolean(membershipKind && productQuery.data && !productQuery.data.mergedIntoId
+    && (!productQuery.data.isAiMembership || !membershipGroupKinds(productQuery.data.identity).includes(membershipKind)));
   const hasMembershipWords = Boolean(search.match(membershipWords));
   const productsQuery = useQuery({ queryKey: ['public-products'], enabled: !productId && (filterOpen || hasMembershipWords || Boolean(membershipKinds.length)),
     queryFn: ({ signal }) => fetchCatalog('/api/catalog/products', signal) });
   const products = productsQuery.data?.items || EMPTY_LIST;
   const matchedProducts = matchingProducts(products, search, platform);
+  const searchIdentity = selectedProduct ? productQuery.data?.identity
+    : matchedProducts.length > 0 && matchedProducts.every(item => isTeamMembership(item.identity)) ? matchedProducts[0].identity : undefined;
+  const teamSearch = (platform === '全部' || platform === 'openai')
+    && isTeamMembershipSearch(parseCatalogSearch(search).text, searchIdentity);
   const aiSearch = selectedProduct ? productQuery.data?.isAiMembership === true
-    : matchedProducts.length > 0 && matchedProducts.every(item => item.isAiMembership);
-  const searchMembership = useMemo(() => membershipSearch(search, aiSearch), [search, aiSearch]);
+    : teamSearch || matchedProducts.length > 0 && matchedProducts.every(item => item.isAiMembership);
+  const searchMembership = useMemo(() => membershipSearch(search, aiSearch, searchIdentity, teamSearch), [search, aiSearch, searchIdentity, teamSearch]);
   const selectedNonAi = selectedProduct ? productQuery.data?.isAiMembership === false
     : matchedProducts.length > 0 && matchedProducts.every(item => item.isAiMembership === false);
   const effectiveKinds = selectedNonAi ? EMPTY_LIST : membershipKinds.length ? membershipKinds : searchMembership.kinds;
@@ -1058,7 +1065,7 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
   const facetError = productsQuery.isError || facetQuery.isError ? '筛选条件加载失败' : '';
   const platforms = useMemo(() => ['全部', ...groupCatalogPlatforms([...data.platformFacets.filter(item => item !== '全部'), ...(platform === '全部' ? [] : [platform])])], [data.platformFacets, platform]);
   const allTags = useMemo(() => uniqueTags([facetTags, [...selectedTags].map(tag => JSON.parse(tag))]), [selectedTags, facetTags]);
-  const intentTags = aiSearch && membershipNegation.test(query) ? EMPTY_LIST : searchIntentTags(membershipSearch(query, aiSearch).text);
+  const intentTags = aiSearch && membershipNegation.test(query) ? EMPTY_LIST : searchIntentTags(membershipSearch(query, aiSearch, searchIdentity, teamSearch).text);
   const hasRecognizedIntent = intentTags.length > 0 || searchMembership.kinds.length > 0;
   const selectedTagList = useMemo(() => allTags.filter(tag => selectedTags.has(tagKey(tag))), [allTags, selectedTags]);
   const activeTagLabels = useMemo(() => selectedTagList.map(displayTag), [selectedTagList]);

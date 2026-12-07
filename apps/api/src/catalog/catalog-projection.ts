@@ -6,7 +6,8 @@ import { failedMembershipFeatures, membershipGroupKind } from '../standardizatio
 import { MEMBERSHIP_POLICY_VERSION, membershipGroupingVersion, type MembershipKind } from '@price-comparison/catalog/membership-policy';
 
 /** Runs only in the catalog worker; readers never prepare missing results. */
-export async function publishNextCatalogChange(database: Kysely<DatabaseSchema>, now = Date.now()): Promise<boolean> {
+export async function publishNextCatalogChange(database: Kysely<DatabaseSchema>, now = Date.now(),
+  standardProductId?: bigint): Promise<boolean> {
   return database.transaction().setIsolationLevel('repeatable read').execute(async tx => {
     const lock = await sql<{ acquired: boolean }>`select pg_try_advisory_xact_lock(
       hashtext(current_schema()), hashtext('catalog-projection')) as acquired`.execute(tx);
@@ -14,11 +15,13 @@ export async function publishNextCatalogChange(database: Kysely<DatabaseSchema>,
     // Publish browsing results before optional scores so initial backfills do not hide the catalog.
     let change = (await sql<{ shop_id: bigint | null; standard_product_id: bigint | null }>`
       select shop_id, standard_product_id from catalog_projection_changes
+      ${standardProductId === undefined ? sql`` : sql`where standard_product_id = ${standardProductId}`}
       order by (shop_id is not null), id limit 1`.execute(tx)).rows[0];
     if (!change || change.standard_product_id === null) {
       const missing = (await sql<{ standard_product_id: bigint }>`select standard_product_id
-        from catalog_read_shop_totals where membership_policy_version is distinct from ${membershipGroupingVersion()}
-          or sales_winner_id is null
+        from catalog_read_shop_totals where (membership_policy_version is distinct from ${membershipGroupingVersion()}
+          or sales_winner_id is null)
+          ${standardProductId === undefined ? sql`` : sql`and standard_product_id = ${standardProductId}`}
         limit 1`.execute(tx)).rows[0];
       if (missing) {
         await sql`insert into catalog_projection_changes (standard_product_id) values (${missing.standard_product_id})`.execute(tx);
@@ -90,7 +93,7 @@ export async function publishNextCatalogChange(database: Kysely<DatabaseSchema>,
           and mk.policy_version = ${MEMBERSHIP_POLICY_VERSION}
         cross join lateral (select ${membershipGroupKind(sql<MembershipKind | null>`mk.kind`)} as kind) grouped
         where r.standard_product_id = ${id} and r.available
-          and (mk.kind is not null or (select ${failedMembershipFeatures()}
+          and (grouped.kind is not null or (select ${failedMembershipFeatures()}
             from products p join shops sh on sh.id = p.shop_id where p.id = r.product_id))
         group by r.standard_product_id, r.shop_id, r.currency, grouped.kind`.execute(tx);
     } else {

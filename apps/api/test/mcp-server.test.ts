@@ -296,6 +296,18 @@ test('MCP accepts typed tag values and advertises only current fields', async t 
   assert.equal(queries.length, count);
 });
 
+test('MCP advertises and forwards Team scenarios with their own newcomer scope', async t => {
+  const { rpc, call, queries } = await harness(t);
+  const tools = (await rpc('tools/list')).json().result.tools;
+  const properties = tools.find((tool: { name: string }) => tool.name === 'search_products').inputSchema.properties;
+  for (const kind of ['team_owner', 'team_seat', 'team_rotating', 'team_non_rotating']) {
+    assert.match(properties.membershipKinds.description, new RegExp(kind));
+    assert.equal((await call('search_products', { membershipKinds: [kind] })).json().result.isError, undefined);
+    assert.deepEqual(queries.at(-1)?.membershipKinds, [kind]);
+  }
+  assert.match(properties.newcomer.description, /team_owner.*team_seat/u);
+});
+
 test('price history keeps decimal prices, capture times and purchase quantities', async t => {
   const { call, historyQueries } = await harness(t);
   const response = await call('get_price_history', { standardProductId: '1', productId: '11', currency: 'CNY' });

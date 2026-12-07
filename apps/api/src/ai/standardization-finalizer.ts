@@ -1,6 +1,6 @@
 import { isAttributeJobType } from '../database/types.js';
 import { DomainNotFoundError } from '../common/errors.js';
-import { createTagJob, createMembershipFeatureJob, createProductTextReviewJob } from './tag-extraction-jobs.js';
+import { createTagJob, createMembershipFeatureJob, createProductTextReviewJob, currentMembershipFeatureIdentity } from './tag-extraction-jobs.js';
 import { buildTagExtractionOutcome, tagExtractionVersions } from './tag-extraction-result.js';
 import { sql, type Kysely, type Transaction } from 'kysely';
 import { jsonb, type DatabaseSchema, type JsonValue } from '../database/types.js';
@@ -186,6 +186,9 @@ export async function finalizeAiJob(tx: Transaction<DatabaseSchema>, jobId: bigi
 export async function scheduleAttributeJobs(tx: Transaction<DatabaseSchema>, sourceJobId: bigint, model: string, restoredProductIds?: readonly bigint[]): Promise<void> {
   const classifiedProducts = await tx.selectFrom('products as p')
     .innerJoin('shops as s', 's.id', 'p.shop_id')
+    .leftJoin('standard_product_members as assignment', 'assignment.product_id', 'p.id')
+    .leftJoin('standard_products as standard', 'standard.id', 'assignment.standard_product_id')
+    .select(['standard.canonical_family', 'standard.canonical_product', 'standard.canonical_tier'])
     .select(['p.id', 'p.membership_features', 'p.content_fingerprint', 'p.content_version', 'p.standardization_revision',
       's.url as shop_url', 's.protocol as shop_protocol', 's.platform as shop_platform'])
     .where(restoredProductIds
@@ -207,10 +210,15 @@ export async function scheduleAttributeJobs(tx: Transaction<DatabaseSchema>, sou
       .innerJoin('ai_jobs as j', 'j.id', 'm.job_id').innerJoin('products as p', 'p.id', 'm.product_id')
       .select('m.product_id').where('j.parent_identity_job_id', '=', sourceJobId).where('j.job_type', '=', kind)
       .whereRef('m.content_version', '=', 'p.content_version').whereRef('m.fingerprint', '=', 'p.content_fingerprint')
-      .whereRef('m.standardization_revision', '=', 'p.standardization_revision').execute();
+      .whereRef('m.standardization_revision', '=', 'p.standardization_revision')
+      .$if(kind === 'membership_features', query => query.where(sql<boolean>`exists(
+        select 1 from standard_product_members a join standard_products standard on standard.id=a.standard_product_id
+        where a.product_id=p.id and ${currentMembershipFeatureIdentity('m')})`)).execute();
     const coveredIds = new Set(covered.map(member => member.product_id));
     const productIds = classifiedProducts.filter(product => !coveredIds.has(product.id)
-      && (kind !== 'membership_features' || !readCurrentMembershipFeatures(product.membership_features, product))).map(product => product.id);
+      && (kind !== 'membership_features' || !readCurrentMembershipFeatures(product.membership_features, product, {
+        family: product.canonical_family ?? '', product: product.canonical_product ?? '', tier: product.canonical_tier ?? '',
+      }))).map(product => product.id);
     if (!productIds.length) continue;
     const create = kind === 'membership_features' ? createMembershipFeatureJob
       : kind === 'text_review' ? createProductTextReviewJob : createTagJob;

@@ -4,7 +4,7 @@ import type { TextReview } from '../shops/shop-text-review.js';
 import type { StandardizationTag } from './ai.schemas.js';
 import { sanitizeEvidenceText } from '../standardization/service-evidence.js';
 import { PRODUCT_TAG_RULES, isCanonicalProductTag } from '@price-comparison/catalog/product-tag-policy';
-import type { MembershipClassification, MembershipKind } from '@price-comparison/catalog/membership-policy';
+import type { MembershipClassification, MembershipGroup } from '@price-comparison/catalog/membership-policy';
 import { warrantyTags, WARRANTY_TAG_NAMES, type WarrantyLabels } from './tag-warranty-request.js';
 import type { MembershipFeatureReviewFeedback } from './membership-feature-request.js';
 
@@ -13,11 +13,11 @@ export interface TagFact { name: string; value: TagValue }
 export interface TagExtractionTag extends StandardizationTag { proposalIndex?: number }
 export interface RejectedTag extends TagExtractionTag { reasonCode: string; reason: string }
 export interface TagExtractionAttempt { round: number; tags: TagExtractionTag[]; rejectedTags: RejectedTag[]; complete: boolean; reviewDecisions?: boolean[]; reviewFeedback?: string }
-export interface TagExtractionDecision { productId: bigint; tags: TagExtractionTag[]; rejectedTags: RejectedTag[]; warrantyLabels?: WarrantyLabels; membershipKind?: MembershipKind; membershipRefs?: number[]; membershipReview?: MembershipFeatureReviewFeedback; classificationReviewed?: boolean; reviewed?: boolean; reviewDecisions?: boolean[]; reviewFeedback?: string; complete?: boolean; attempts?: TagExtractionAttempt[]; textReview?: TextReview }
+export interface TagExtractionDecision { productId: bigint; tags: TagExtractionTag[]; rejectedTags: RejectedTag[]; warrantyLabels?: WarrantyLabels; membershipKind?: MembershipGroup; membershipRefs?: number[]; membershipReview?: MembershipFeatureReviewFeedback; classificationReviewed?: boolean; reviewed?: boolean; reviewDecisions?: boolean[]; reviewFeedback?: string; complete?: boolean; attempts?: TagExtractionAttempt[]; textReview?: TextReview }
 export interface TagExtractionResult {
   warrantyLabels?: WarrantyLabels;
   classification?: MembershipClassification;
-  proposedMembershipKind?: MembershipKind;
+  proposedMembershipKind?: MembershipGroup;
   classificationReviewed?: boolean;
   outcome: TagExtractionOutcome; reasonCode: string | null;
   successfulCount: number; failedCount: number; complete: boolean;

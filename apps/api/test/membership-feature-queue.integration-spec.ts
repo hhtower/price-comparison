@@ -13,6 +13,7 @@ import { recordManualDecisions } from '../src/standardization/decision-history.j
 import { captureRatingText } from '../src/platforms/source-evidence.js';
 import { projectShopText } from '../src/shops/shop-text-review.js';
 import { seedUsableOffers } from './standardization-review-fixture.js';
+import { buildMembershipFeatures } from '../src/standardization/membership-classification.js';
 
 let db: Kysely<DatabaseSchema>, admin: Pool;
 const schema = `feature_queue_${randomUUID().replaceAll('-', '')}`;
@@ -54,6 +55,7 @@ async function task(f: Fixture, jobType: AiJobType, outcome?: string, productInd
     rule_version: STANDARDIZATION_POLICY_VERSION, pipeline_versions: jsonb(pipelineVersionSnapshot('mock')),
   }).returning('id').executeTakeFirstOrThrow();
   const payload = jsonb({ shopSource: { url: f.shop.url, protocol: f.shop.protocol, platform: f.shop.platform },
+    ...(jobType === 'membership_features' ? { standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'plus' } } : {}),
     ...(jobType === 'tag_extraction' ? { warrantyEligible: true } : {}),
     ...(jobType === 'text_review' ? { shopText: projectShopText(product.source_data) } : {}) });
   await db.insertInto('ai_job_inputs').values({
@@ -81,6 +83,48 @@ async function assign(f: Fixture, index: number, publicationState: 'published' |
   }).execute();
   return standard.id;
 }
+
+test('feature history and pending selection ignore tasks frozen under a previous identity', async () => {
+  const f = await fixture();
+  const standard = await assign(f, 0, 'published');
+  const old = await task(f, 'membership_features', 'updated');
+  const scope = { jobType: 'membership_features', status: 'all', scopeShopId: f.shop.id };
+  assert.equal((await readAiTaskQueue(db, scope)).summary.coveredProducts, 1);
+  await db.updateTable('standard_products').set({ canonical_tier: 'team' }).where('id', '=', standard).execute();
+  const queue = await readAiTaskQueue(db, scope);
+  assert.equal(queue.summary.coveredProducts, 0);
+  assert.equal(queue.summary.pendingProducts, 1);
+  assert.ok(queue.items.some(item => item.id === String(old)));
+});
+
+test('Team display fallback does not mark missing, old generic or stale protected features as reviewed', async () => {
+  const f = await fixture();
+  const standard = await assign(f, 0, 'published');
+  await db.updateTable('standard_products').set({ canonical_tier: 'team' }).where('id', '=', standard).execute();
+  const product = f.products[0]!;
+  const source = { ...product, shop_url: f.shop.url, shop_protocol: f.shop.protocol, shop_platform: f.shop.platform };
+  const staleOwner = { ...buildMembershipFeatures([], source, [], 'team_owner'), teamSubscriptionPolicyVersion: undefined };
+  const scope = { jobType: 'membership_features', status: 'all', scopeShopId: f.shop.id };
+  for (const feature of [null, buildMembershipFeatures([], source, [], 'account'), staleOwner]) {
+    await db.updateTable('products').set({ membership_features: feature ? jsonb(feature as unknown as JsonValue) : null })
+      .where('id', '=', product.id).execute();
+    const queue = await readAiTaskQueue(db, scope);
+    assert.equal(queue.summary.pendingProducts, 1);
+    assert.equal(queue.summary.coveredProducts, 0);
+  }
+});
+
+test('unfinished feature queue excludes a running task after standard identity changes', async () => {
+  const f = await fixture();
+  const standard = await assign(f, 0, 'published');
+  const old = await task(f, 'membership_features');
+  const scope = { jobType: 'membership_features', status: 'unfinished', scopeShopId: f.shop.id };
+  assert.equal((await readAiTaskQueue(db, scope)).items.find(item => item.id === String(old))!.remaining, 1);
+  await db.updateTable('standard_products').set({ canonical_tier: 'team' }).where('id', '=', standard).execute();
+  const queue = await readAiTaskQueue(db, scope);
+  assert.equal(queue.items.find(item => item.id === String(old))!.remaining, 0);
+  assert.equal(queue.summary.pendingProducts, 0);
+});
 
 test('history pages preserve current row counts, filters and cursors without dashboard totals', async () => {
   const f = await fixture(2);

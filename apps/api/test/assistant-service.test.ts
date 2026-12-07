@@ -1686,6 +1686,9 @@ test('understanding prompt examples validate evidence and preserve or explicitly
   await state.run();
   assert.match(state.prompts[0]!, /租号、共享、合租=membershipKinds:\["rental"\]/u);
   assert.match(state.prompts[0]!, /未分类=membershipKinds:\["unclassified"\]/u);
+  for (const kind of ['team_owner', 'team_seat', 'team_rotating', 'team_non_rotating']) {
+    assert.ok(state.prompts[0]!.includes(`membershipKinds:["${kind}"]`));
+  }
   const examples = [...state.prompts[0]!.matchAll(/<understanding_example>\s*<input>([\s\S]*?)<\/input>\s*<output>([\s\S]*?)<\/output>\s*<\/understanding_example>/gu)];
   assert.equal(examples.length, 6);
   const [continued, ...needs] = examples.map(example => {

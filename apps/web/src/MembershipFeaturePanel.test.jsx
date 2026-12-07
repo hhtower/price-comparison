@@ -75,7 +75,7 @@ test('特性识别范围预览与费用确认使用专用接口，任务详情�
   const create = within(dialog).getByRole('button', { name: '确认创建特性任务' });
   expect(create).toBeDisabled();
   expect(dialog).toHaveTextContent('仅处理已完成标准化、通过身份验证并已发布的 AI 会员报价');
-  expect(dialog).toHaveTextContent('分类属于单件报价，同一标准商品可包含成品号、代充、租号和短期；商品特有的分组按对应规则展示');
+  expect(dialog).toHaveTextContent('ChatGPT Team / Premium 使用母号、席位、轮转（短效）、非轮转（长效）');
   expect(dialog).not.toHaveTextContent('标签');
   expect(dialog).toHaveTextContent('每件商品只提出一个分类');
   expect(dialog).not.toHaveTextContent('多个候选特性');
@@ -231,6 +231,8 @@ function installClassificationApi({ kind = 'account', decision = true, classific
 
 test.each([
   ['account', '成品号'], ['top_up', '代充'], ['top_up_half_price', '代充 · 半价资格'], ['rental', '租号'], ['short_term', '短期'],
+  ['team_owner', '母号'], ['team_seat', '席位'],
+  ['team_rotating', '轮转（短效）'], ['team_non_rotating', '非轮转（长效）'],
 ])('新特性任务每件商品展示一个 %s 分类及一次复核', async (kind, label) => {
   installClassificationApi({ kind });
   const user = userEvent.setup();

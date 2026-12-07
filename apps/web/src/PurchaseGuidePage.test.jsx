@@ -65,7 +65,8 @@ test('guide entry carries the product URL including search and filters', () => {
   expect(url.searchParams.get('returnTo')).toBe(source);
 });
 
-test.each(['/products/42', '/products/42/features/account', '/products/42/features/top_up', '/products/42/features/rental', '/products/42/features/short_term'])('guide returns to the originating detail %s after opening a field anchor', path => {
+test.each(['/products/42', '/products/42/features/account', '/products/42/features/top_up', '/products/42/features/rental', '/products/42/features/short_term',
+  '/products/42/features/team_owner', '/products/42/features/team_seat', '/products/42/features/team_rotating', '/products/42/features/team_non_rotating'])('guide returns to the originating detail %s after opening a field anchor', path => {
   const source = path + '?keyword=%E6%9C%88%E4%BB%98&offerSort=priceDesc';
   window.history.replaceState({}, '', `/guide?returnTo=${encodeURIComponent(source)}#duration`);
   render(<App />);
@@ -107,7 +108,7 @@ test('guide shows purchase types and protections upfront with optional examples 
   expect(screen.queryByRole('link', { name: '商品比价' })).not.toBeInTheDocument();
   expect(screen.queryByRole('link', { name: '检测工具' })).not.toBeInTheDocument();
   expect(screen.queryByRole('navigation', { name: '按购买需求阅读' })).not.toBeInTheDocument();
-  for (const name of ['短期', '租号', '成品号', '代充']) {
+  for (const name of ['短期', '租号', '成品号', '代充', '母号', '席位', '轮转（短效）', '非轮转（长效）']) {
     expect(screen.getByRole('heading', { level: 3, name })).toBeVisible();
   }
   for (const scenario of PURCHASE_GUIDE_CONTENT.scenarios) {

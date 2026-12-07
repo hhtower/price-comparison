@@ -19,11 +19,11 @@ const generation = (membershipKind: string, refs = [0, 1], id = '1') =>
   JSON.stringify({ items: [{ id, refs, membershipKind }] });
 const review = (classificationDecision: boolean, code: string | null, refs = [0, 1]) =>
   JSON.stringify({ items: [{ id: '1', classificationDecision, code, refs }] });
-const accepted = { id: '101', generation: generation('top_up'), review: review(true, null) };
+const accepted = { id: '101', generation: generation('team_seat'), review: review(true, null) };
 const total = membershipFeatureCases.length;
 
 test('offline fixtures retain legacy IDs and diagnostic expectations separately from online examples', () => {
-  assert.equal(total, 49);
+  assert.equal(total, 72);
   assert.deepEqual(membershipFeatureCases.slice(0, 29).map(item => item.id), Array.from({ length: 29 }, (_, index) => String(index + 101)));
   assert.equal(new Set(membershipFeatureCases.map(item => item.id)).size, membershipFeatureCases.length);
   for (const item of membershipFeatureCases) {
@@ -49,19 +49,19 @@ test('corrected offers and near neighbors have explicit offline labels and score
   const expectations = [
     { id: '117', expectedKind: 'top_up_half_price', proposedKind: 'top_up', reviewCode: 'delivery_mismatch' },
     { id: '133', expectedKind: 'account', proposedKind: 'top_up_half_price', reviewCode: 'delivery_mismatch' },
-    { id: '134', expectedKind: 'top_up', proposedKind: 'rental', reviewCode: 'delivery_mismatch' },
-    { id: '135', expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch' },
-    { id: '136', expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch' },
+    { id: '134', expectedKind: 'team_seat', proposedKind: 'team_owner', reviewCode: 'delivery_mismatch' },
+    { id: '135', expectedKind: 'team_non_rotating', proposedKind: 'team_non_rotating', reviewCode: null },
+    { id: '136', expectedKind: 'team_non_rotating', proposedKind: 'team_rotating', reviewCode: 'delivery_mismatch' },
     { id: '137', expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch' },
     { id: '138', expectedKind: 'top_up_half_price', proposedKind: 'account', reviewCode: 'delivery_mismatch' },
     { id: '139', expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'delivery_mismatch' },
     { id: '140', expectedKind: 'top_up', proposedKind: 'top_up_half_price', reviewCode: 'delivery_mismatch' },
     { id: '141', expectedKind: 'top_up', proposedKind: 'top_up_half_price', reviewCode: 'delivery_mismatch' },
     { id: '142', expectedKind: 'short_term', proposedKind: 'top_up', reviewCode: 'protection_mismatch' },
-    { id: '143', expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch' },
-    { id: '144', expectedKind: 'account', proposedKind: 'short_term', reviewCode: 'protection_mismatch' },
+    { id: '143', expectedKind: 'team_non_rotating', proposedKind: 'team_non_rotating', reviewCode: null },
+    { id: '144', expectedKind: 'unclassified', proposedKind: 'team_owner', reviewCode: 'insufficient_source' },
     { id: '145', expectedKind: 'top_up', proposedKind: 'short_term', reviewCode: 'protection_mismatch' },
-    { id: '146', expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch' },
+    { id: '146', expectedKind: 'unclassified', proposedKind: 'team_seat', reviewCode: 'protection_mismatch' },
     { id: '147', expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch' },
     { id: '148', expectedKind: 'account', proposedKind: 'account', reviewCode: null },
     { id: '149', expectedKind: 'short_term', proposedKind: 'top_up', reviewCode: 'protection_mismatch' },
@@ -119,7 +119,7 @@ test('valid wire records restore local IDs and score reviews against the fixed p
 test('a correct rejection with the wrong diagnostic is not a correct review', () => {
   const report = evaluateMembershipFeatures({ cases: [
     { id: '106', generation: generation('short_term'), review: review(false, 'protection_mismatch') },
-    { id: '102', generation: generation('top_up'), review: review(true, null) },
+    { id: '102', generation: generation('team_owner'), review: review(true, null) },
   ] });
   const wrongCode = report.cases.find(item => item.id === '106')!;
   assert.equal(wrongCode.reviewVerdictCorrect, true);
@@ -133,13 +133,32 @@ test('a correct rejection with the wrong diagnostic is not a correct review', ()
   assert.equal(report.protocolErrors.cases, 0);
 });
 
+test('Team role, rotation deadlines and unsupported evidence fixtures use their frozen family in offline scoring', () => {
+  const expected = ['unclassified', 'team_rotating', 'team_rotating', 'unclassified', 'unclassified',
+    'unclassified', 'team_non_rotating', 'unclassified', 'unclassified',
+    'team_owner', 'unclassified', 'team_owner', 'team_owner', 'team_seat',
+    'team_non_rotating', 'team_rotating', 'unclassified', 'unclassified', 'unclassified',
+    'unclassified', 'unclassified', 'team_seat', 'unclassified'];
+  const selected = membershipFeatureCases.filter(item => Number(item.id) >= 150);
+  assert.deepEqual(selected.map(item => item.expectedKind), expected);
+  const report = evaluateMembershipFeatures({ cases: selected.map(item => ({
+    id: item.id, generation: generation(item.expectedKind),
+    review: review(item.expectedKind === item.proposedKind, item.reviewCode),
+  })) });
+  assert.equal(report.passed, 23);
+  assert.equal(report.protocolErrors.cases, 0);
+  assert.equal(report.semanticPopulationAccuracy, 'unknown');
+  const legacy = evaluateMembershipFeatures({ cases: [{ id: '135', generation: generation('short_term'), review: review(true, null) }] });
+  assert.equal(legacy.protocolErrors.generation, 1);
+});
+
 test('held-out scores exclude examples that appeared in the previous prompt', () => {
   const report = evaluateMembershipFeatures({ cases: [
     accepted,
     { id: '130', generation: generation('top_up'), review: review(false, 'protection_mismatch') },
   ] });
   assert.deepEqual(report.splits.regression, { total: 29, provided: 1, classificationCorrect: 1, reviewCorrect: 1, passed: 1 });
-  assert.deepEqual(report.splits.heldOut, { total: 20, provided: 1, classificationCorrect: 1, reviewCorrect: 1, passed: 1 });
+  assert.deepEqual(report.splits.heldOut, { total: MEMBERSHIP_FEATURE_HELD_OUT_IDS.length, provided: 1, classificationCorrect: 1, reviewCorrect: 1, passed: 1 });
   assert.deepEqual(report.cases.filter(item => item.split === 'heldOut').map(item => item.id), MEMBERSHIP_FEATURE_HELD_OUT_IDS);
 });
 
@@ -158,7 +177,7 @@ test('missing records never pass and remain in all accuracy denominators', () =>
 test('protocol failures are isolated by stage and reject invalid JSON, IDs, refs and schemas', () => {
   const report = evaluateMembershipFeatures({ cases: [
     { id: '101', generation: '{"items":', review: review(true, null) },
-    { id: '102', generation: generation('top_up'), review: review(false, 'delivery_mismatch', [2]) },
+    { id: '102', generation: generation('team_owner'), review: review(false, 'delivery_mismatch', [2]) },
     { id: '103', generation: generation('account', [0, 1], '103'), review: '{"items":[]}' },
     { id: '104', generation: generation('rental', [2]), review: review(true, 'delivery_mismatch') },
     { id: '105', generation: generation('invalid'), review: '{"items":[{"id":"1","classificationDecision":true,"code":null,"refs":[0],"extra":1}]}' },

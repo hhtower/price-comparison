@@ -4,10 +4,10 @@ import { CatalogRepository, type CatalogFacets, type CatalogPage, type CatalogQu
 import { DomainValidationError } from '../common/errors.js';
 import { normalizeCatalogFilter, parseCatalogSearch, tagValueKey } from '@price-comparison/catalog/purchase-attributes';
 import { normalizeCatalogPlatform } from '@price-comparison/catalog/platform-groups';
-import { MEMBERSHIP_GROUPS, membershipSearchKinds, membershipSearchPattern, membershipGroupingVersion, type MembershipGroup } from '@price-comparison/catalog/membership-policy';
+import { MEMBERSHIP_GROUPS, TEAM_MEMBERSHIP_KINDS, isTeamMembershipSearch, membershipSearchKinds, membershipSearchPattern, membershipGroupingVersion, type MembershipGroup } from '@price-comparison/catalog/membership-policy';
 
 const membershipWords = new RegExp(membershipSearchPattern(), 'giu');
-const membershipNegation = new RegExp(`(?:不(?:要|需要|想要?|接受|支持|提供|适合|能|是)?|没有|未明确|未说明|无需|禁止|非|是否|可能|或许|不确定)\\s*(?:是|为)?\\s*(?:${membershipWords.source})|(?:${membershipWords.source})\\s*(?:状态)?\\s*(?:不(?:要|支持|提供|可用|确定|保证)|未说明|未知)`, 'iu');
+const membershipNegation = new RegExp(`(?:不(?:要|需要|想要?|接受|支持|提供|适合|能|是)?|没有|未明确|未说明|无需|禁止|非(?!轮转)|是否|可能|或许|不确定)\\s*(?:是|为)?\\s*(?:${membershipWords.source})|(?:${membershipWords.source})\\s*(?:状态)?\\s*(?:不(?:要|支持|提供|可用|确定|保证)|未说明|未知)`, 'iu');
 
 export interface CatalogQueryInput {
   readonly sort?: string;
@@ -34,7 +34,7 @@ export interface CatalogQueryInput {
   readonly membershipKinds?: unknown;
 }
 
-export function normalizeCatalogQuery(input: CatalogQueryInput): CatalogQuery {
+export function normalizeCatalogQuery(input: CatalogQueryInput, identity?: PublicCatalogProduct['identity']): CatalogQuery {
   if ('warrantyDaysMin' in input) {
     throw new DomainValidationError('INVALID_FILTER', '质保天数筛选已移除，请使用订阅保障或使用保障标签');
   }
@@ -124,8 +124,11 @@ export function normalizeCatalogQuery(input: CatalogQueryInput): CatalogQuery {
     return normalized;
   });
   const explicitNames = new Set(explicit.map(tag => tag.name));
+  const teamSearch = isTeamMembershipSearch(parsed.text, identity)
+    && (!input.platform || normalizeCatalogPlatform(input.platform) === 'openai');
   const membershipTerms = input.searchMode === 'literal' || negatedMembership
-    ? [] : [...new Set(search.toLowerCase().match(membershipWords) ?? [])];
+    ? [] : [...new Set(search.toLowerCase().match(membershipWords) ?? [])].filter(term =>
+      membershipSearchKinds(term).some(kind => (TEAM_MEMBERSHIP_KINDS as readonly string[]).includes(kind)) === teamSearch);
   const inferredKinds = [...new Set(membershipTerms.flatMap(membershipSearchKinds))].sort();
   const tags = [...parsed.tags.filter(tag => !explicitNames.has(tag.name)), ...explicit]
     .map(({ name, value }) => ({ name, value }))
@@ -201,12 +204,12 @@ export class CatalogService {
 
   async getFacets(input: Pick<CatalogQueryInput, 'platform' | 'q' | 'search' | 'searchMode' | 'tags' | 'tag' | 'newcomer'
     | 'standardProductId' | 'shopQuery' | 'shopId' | 'priceMin' | 'priceMax' | 'currency' | 'offerSort' | 'membershipKind' | 'membershipKinds'>): Promise<CatalogFacets> {
-    const { limit: _limit, offerSort: _offerSort, ...query } = normalizeCatalogQuery(input);
+    const { limit: _limit, offerSort: _offerSort, ...query } = await this.normalizeScopedQuery(input);
     return this.readCached(`catalog:facets:v6:${membershipGroupingVersion()}:${JSON.stringify(query)}`, () => this.repository.facets(query));
   }
 
   async getCatalog(input: CatalogQueryInput): Promise<CatalogPage> {
-    const query = normalizeCatalogQuery(input);
+    const query = await this.normalizeScopedQuery(input);
     return this.readCached(`catalog:page:v7:${membershipGroupingVersion()}:${JSON.stringify(query)}`, () => this.repository.search(query));
   }
 
@@ -214,6 +217,13 @@ export class CatalogService {
     const query = normalizeCatalogQuery(input);
     if (!query.standardProductId) throw new DomainValidationError('INVALID_STANDARD_PRODUCT', '商品编号无效');
     return this.repository.referenceOffers(query);
+  }
+
+  private async normalizeScopedQuery(input: CatalogQueryInput): Promise<CatalogQuery> {
+    const query = normalizeCatalogQuery(input);
+    if (!query.standardProductId || input.searchMode === 'literal' || !query.search?.match(membershipWords)) return query;
+    const product = await this.repository.publicProduct(query.standardProductId);
+    return product?.identity ? normalizeCatalogQuery(input, product.identity) : query;
   }
 
   private readCached<T>(key: string, loader: () => Promise<T>): Promise<T> {

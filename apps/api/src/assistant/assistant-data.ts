@@ -1,6 +1,6 @@
 import { ASSISTANT_LIMITS, emptyShoppingNeeds, validateShoppingNeeds, type ShoppingNeeds } from '@price-comparison/catalog/assistant-contract';
 import { catalogNameMatch } from '@price-comparison/catalog/catalog-search';
-import { membershipGroupKinds, membershipFilterKinds, membershipKindLabel, isNewcomerMembership } from '@price-comparison/catalog/membership-policy';
+import { MEMBERSHIP_GROUPS, membershipGroupKinds, membershipFilterKinds, membershipKindLabel, isNewcomerMembership } from '@price-comparison/catalog/membership-policy';
 import { CATALOG_PLATFORMS, groupCatalogPlatforms } from '@price-comparison/catalog/platform-groups';
 import { PURCHASE_ATTRIBUTE_DEFINITIONS, purchaseTagLabel } from '@price-comparison/catalog/purchase-attributes';
 import type { CatalogPage, PublicCatalogProduct } from '../catalog/catalog.repository.js';
@@ -34,10 +34,11 @@ export async function readAssistantData(
   const fact = (title: string, text: string, summary: string, path = '/', critical = false): Omit<AssistantFact, 'id'> =>
     ({ title, text: `${title}：${text}`, summary, path, ...(critical ? { critical: true } : {}) });
   const unavailable = (text: string) => [fact('数据不可用', prefix + text, text, '/', true)];
+  const readLimit = request.groupBy === 'membership' ? MEMBERSHIP_GROUPS.length + 3 : 8;
   let reads = 0;
   const read = async <T>(loader: () => Promise<T>): Promise<T> => {
     signal.throwIfAborted();
-    if (++reads > 8) throw new Error('Assistant data read limit');
+    if (++reads > readLimit) throw new Error('Assistant data read limit');
     let abort!: () => void;
     const cancelled = new Promise<never>((_resolve, reject) => {
       abort = () => reject(signal.reason);
@@ -91,7 +92,7 @@ export async function readAssistantData(
   const currency = query.currency!;
   const currencyLabel = `${currency}${!request.currency && !selected.budget ? '（默认币种）' : ''}`;
   const membership = query.membershipKinds?.map(kind => membershipKindLabel(kind)).join('、')
-    ?? (query.newcomer ? '新手范围（AI会员限成品号、代充；保留非会员）' : '全部类别');
+    ?? (query.newcomer ? '新手范围（Team/Premium：质保订阅母号、席位；其他AI会员：成品号、代充；保留非会员）' : '全部类别');
   const scopeConditions = [
     `币种 ${currencyLabel}；平台 ${selected.platform ?? '全部'}；商品 ${selected.product ?? '全部'}；类别 ${membership}。`,
     ...(query.priceMax ? [`预算上限 ${query.priceMax} ${currency}，${selected.budget?.basis === 'month' ? '月预算仅精确 30 天' : '单次购买预算'}。`] : []),

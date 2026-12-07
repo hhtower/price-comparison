@@ -102,7 +102,7 @@ test('consultation knowledge explains both top-up features and the limits of gen
   const knowledge = consultationKnowledge(new Date());
   const topUp = knowledge.find(fact => fact.title === '代充');
   assert.ok(topUp);
-  assert.match(topUp.text, /ChatGPT Plus.*通用.*半价资格.*其他会员显示.*代充/u);
+  assert.match(topUp.text, /ChatGPT Plus.*通用.*半价资格.*其他适用会员显示.*代充/u);
   assert.match(topUp.text, /通用不保证.*其他购买限制/u);
 });
 

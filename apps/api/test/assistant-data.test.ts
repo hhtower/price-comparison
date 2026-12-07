@@ -156,8 +156,9 @@ test('membership grouping includes unclassified, with an independent overlapping
   assert.match(text, /不可相加|不能相加/u);
   assert.match(text, /非会员/u);
   assert.deepEqual(calls.filter(call => call.method === 'getCatalog').slice(1).map(call => (call.args[0] as any).membershipKinds),
-    [['account'], ['top_up', 'top_up_half_price'], ['rental'], ['short_term'], ['unclassified']]);
-  assert.ok(calls.length <= 8);
+    [['account'], ['top_up', 'top_up_half_price'], ['rental'], ['short_term'],
+      ['team_owner'], ['team_seat'], ['team_rotating'], ['team_non_rotating'], ['unclassified']]);
+  assert.equal(calls.length, 10);
 });
 
 test('membership grouping respects selected kinds over newcomer, and default newcomer otherwise', async () => {
@@ -167,7 +168,41 @@ test('membership grouping respects selected kinds over newcomer, and default new
     .map(call => (call.args[0] as any).membershipKinds), [['rental'], ['unclassified']]);
   const newcomer = await read({ tool: 'statistics', scope: 'current', groupBy: 'membership' });
   assert.deepEqual(newcomer.calls.filter(call => call.method === 'getCatalog').slice(1)
-    .map(call => (call.args[0] as any).membershipKinds), [['account'], ['top_up', 'top_up_half_price']]);
+    .map(call => (call.args[0] as any).membershipKinds),
+  [['account'], ['top_up', 'top_up_half_price'], ['team_owner'], ['team_seat']]);
+});
+
+test('selected Team membership statistics use the four scenarios instead of generic categories', async () => {
+  const mock = mockCatalog({ getProducts: async () => ({ items: [{
+    ...product, name: 'ChatGPT Team', identityNames: ['ChatGPT Team'],
+    identity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+  }] }) });
+  const { text, calls } = await read({ tool: 'statistics', scope: 'current', groupBy: 'membership' },
+    { ...emptyShoppingNeeds(), product: 'ChatGPT Team', newcomer: false }, mock);
+  assert.match(text, /母号/u);
+  assert.match(text, /非轮转（长效）/u);
+  assert.doesNotMatch(text, /会员分组：(?:成品号|代充|租号|短期)/u);
+  assert.deepEqual(calls.filter(call => call.method === 'getCatalog').slice(1)
+    .map(call => (call.args[0] as any).membershipKinds),
+  [['team_owner'], ['team_seat'], ['team_rotating'], ['team_non_rotating'], ['unclassified']]);
+});
+
+test('Team newcomer statistics and history describe the protected owner and seat scope', async () => {
+  for (const [tier, name] of [['team', 'ChatGPT Team'], ['team_5x', 'ChatGPT Premium']] as const) {
+    for (const tool of ['statistics', 'history'] as const) {
+      const mock = mockCatalog({ getProducts: async () => ({ items: [{
+        ...product, name, identityNames: [name], identity: { family: 'openai', product: 'chatgpt', tier },
+      }] }) });
+      const { facts, calls } = await read({ tool, scope: 'current', ...(tool === 'statistics' ? { groupBy: 'membership' as const } : {}) },
+        { ...emptyShoppingNeeds(), product: name, newcomer: true }, mock);
+      const scope = facts.find(fact => fact.title === (tool === 'history' ? '历史筛选范围' : '查询范围'))!;
+      assert.match(scope.text, /Team.*母号.*席位/u);
+      assert.match(scope.summary!, /Team.*母号.*席位/u);
+      if (tool === 'statistics') assert.deepEqual(calls.filter(call => call.method === 'getCatalog').slice(1)
+        .map(call => (call.args[0] as any).membershipKinds), [['team_owner'], ['team_seat']]);
+      else assert.equal((calls.find(call => call.method === 'getPriceHistory')?.args[3] as any).newcomer, true);
+    }
+  }
 });
 
 test('platform grouping queries whole aggregates in at most eight reads including other', async () => {
@@ -180,7 +215,7 @@ test('platform grouping queries whole aggregates in at most eight reads includin
 
 test('group fact text identifies each group without titles and shares query time only once', async () => {
   for (const [groupBy, labels] of [
-    ['membership', ['成品号', '代充', '租号', '短期', '未分类']],
+    ['membership', ['成品号', '代充', '租号', '短期', '母号', '席位', '轮转（短效）', '非轮转（长效）', '未分类']],
     ['platform', ['ChatGPT / Codex', 'Claude', 'Gemini / Google', 'Grok / X / Cursor', 'IP', '邮箱', '其他']],
   ] as const) {
     const { facts, text } = await read({ tool: 'statistics', scope: 'catalog', groupBy });

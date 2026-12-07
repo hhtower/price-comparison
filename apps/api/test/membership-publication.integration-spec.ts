@@ -18,7 +18,7 @@ import { createMembershipFeatureJob, createManualMembershipFeatureJob, createTag
 import { extractionPayloadKey } from '../src/ai/adaptive-batching.js';
 import { createHash } from 'node:crypto';
 import { validateReviewedTagExtractionDecision, type TagExtractionDecision } from '../src/ai/tag-extraction-result.js';
-import type { MembershipKind } from '@price-comparison/catalog/membership-policy';
+import type { MembershipKind, MembershipGroup } from '@price-comparison/catalog/membership-policy';
 import { jsonb, type DatabaseSchema, type JsonValue } from '../src/database/types.js';
 import { buildCanonicalStandardKey } from '../src/standardization/canonical-key.js';
 import { buildMembershipFeatures, readCurrentMembershipFeatures } from '../src/standardization/membership-classification.js';
@@ -102,12 +102,102 @@ async function rerunFeatures(productId: bigint) {
   return featureTask(productId, job.id);
 }
 
-function reviewedFeature(task: Awaited<ReturnType<typeof featureTask>>, kind: MembershipKind,
+function reviewedFeature(task: Awaited<ReturnType<typeof featureTask>>, kind: MembershipGroup,
   tags: TagExtractionDecision['tags'] = []): TagExtractionDecision {
   return { productId: task.input.input_id, tags, rejectedTags: [], reviewed: true,
     membershipKind: kind, membershipRefs: [0], classificationReviewed: true,
     membershipReview: { classificationDecision: true, code: null, refs: [0] } };
 }
+
+async function moveFeatureIdentity(productId: bigint, tier: 'team' | 'plus') {
+  let standard = await db.selectFrom('standard_products').select('id')
+    .where('canonical_family', '=', 'openai').where('canonical_product', '=', 'chatgpt')
+    .where('canonical_tier', '=', tier).executeTakeFirst();
+  standard ??= await db.insertInto('standard_products').values({
+    name: tier, canonical_family: 'openai', canonical_product: 'chatgpt', canonical_tier: tier,
+    verification_state: 'verified',
+  }).returning('id').executeTakeFirstOrThrow();
+  await db.updateTable('standard_product_members').set({ standard_product_id: standard.id })
+    .where('product_id', '=', productId).execute();
+}
+
+test('publication rejects wrong feature families even in forged approved checkpoints', async () => {
+  for (const [tier, kind] of [['team', 'short_term'], ['plus', 'team_owner']] as const) {
+    const f = await fixture();
+    await moveFeatureIdentity(f.product.id, tier);
+    const task = await featureTask(f.product.id);
+    await seedAttributePublication(db, task.batch.id, [reviewedFeature(task, kind)]);
+    await assert.rejects(task.repo.publishTagExtractionBatch(task.batch.id, task.claim), /allowed.*identity/iu);
+    const stored = await db.selectFrom('products').select('membership_features').where('id', '=', f.product.id).executeTakeFirstOrThrow();
+    assert.equal(stored.membership_features, null);
+  }
+});
+
+test('Team unclassified remains a failed audit and does not persist an invented feature', async () => {
+  const f = await fixture();
+  await moveFeatureIdentity(f.product.id, 'team');
+  const task = await featureTask(f.product.id);
+  await seedAttributePublication(db, task.batch.id, [reviewedFeature(task, 'unclassified')]);
+  await task.repo.publishTagExtractionBatch(task.batch.id, task.claim);
+  const stored = await db.selectFrom('products').select('membership_features').where('id', '=', f.product.id).executeTakeFirstOrThrow();
+  assert.equal(stored.membership_features, null);
+  const member = await db.selectFrom('ai_job_input_members').select(['status', 'output'])
+    .where('job_id', '=', task.job.id).where('product_id', '=', f.product.id).executeTakeFirstOrThrow();
+  assert.equal(member.status, 'failed');
+  assert.equal((member.output as any).proposedMembershipKind, 'unclassified');
+});
+
+test('all reviewed Team features persist without changing tags or standard identity', async () => {
+  for (const kind of ['team_owner', 'team_seat', 'team_rotating', 'team_non_rotating'] as const) {
+    const f = await fixture();
+    await moveFeatureIdentity(f.product.id, 'team');
+    await db.insertInto('product_tags').values({
+      product_id: f.product.id, name: 'subscription_warranty', value: jsonb('1小时'),
+    }).execute();
+    const beforeTags = await db.selectFrom('product_tags').selectAll().where('product_id', '=', f.product.id).execute();
+    const beforeIdentity = await db.selectFrom('standard_product_members').selectAll().where('product_id', '=', f.product.id).executeTakeFirstOrThrow();
+    const task = await featureTask(f.product.id);
+    await seedAttributePublication(db, task.batch.id, [reviewedFeature(task, kind)]);
+    await task.repo.publishTagExtractionBatch(task.batch.id, task.claim);
+    const product = await db.selectFrom('products').selectAll().where('id', '=', f.product.id).executeTakeFirstOrThrow();
+    assert.equal(readCurrentMembershipFeatures(product.membership_features, await withMembershipSource(db, product),
+      { family: 'openai', product: 'chatgpt', tier: 'team' })?.decision.kind, kind);
+    assert.deepEqual(await db.selectFrom('product_tags').selectAll().where('product_id', '=', f.product.id).execute(), beforeTags);
+    assert.deepEqual(await db.selectFrom('standard_product_members').selectAll().where('product_id', '=', f.product.id).executeTakeFirstOrThrow(), beforeIdentity);
+  }
+});
+
+test('feature publication rejects a reassigned standard identity even when source and revision are unchanged', async () => {
+  for (const [before, after, kind] of [['team', 'plus', 'team_non_rotating'], ['plus', 'team', 'account']] as const) {
+    const f = await fixture();
+    await moveFeatureIdentity(f.product.id, before);
+    const task = await featureTask(f.product.id);
+    await seedAttributePublication(db, task.batch.id, [reviewedFeature(task, kind)]);
+    await moveFeatureIdentity(f.product.id, after);
+    await task.repo.publishTagExtractionBatch(task.batch.id, task.claim);
+    const stored = await db.selectFrom('products').select('membership_features').where('id', '=', f.product.id).executeTakeFirstOrThrow();
+    assert.equal(stored.membership_features, null);
+    const member = await db.selectFrom('ai_job_input_members').select('output')
+      .where('job_id', '=', task.job.id).where('product_id', '=', f.product.id).executeTakeFirstOrThrow();
+    assert.equal((member.output as any).reasonCode, 'revision_changed');
+  }
+});
+
+test('feature publication cannot race an in-flight standard identity change', async () => {
+  const f = await fixture();
+  await moveFeatureIdentity(f.product.id, 'team');
+  const task = await featureTask(f.product.id);
+  await seedAttributePublication(db, task.batch.id, [reviewedFeature(task, 'team_owner')]);
+  const assignment = await db.selectFrom('standard_product_members').select('standard_product_id')
+    .where('product_id', '=', f.product.id).executeTakeFirstOrThrow();
+  await db.transaction().execute(async tx => {
+    await tx.updateTable('standard_products').set({ canonical_tier: 'plus' }).where('id', '=', assignment.standard_product_id).execute();
+    await task.repo.publishTagExtractionBatch(task.batch.id, task.claim);
+    const stored = await tx.selectFrom('products').select('membership_features').where('id', '=', f.product.id).executeTakeFirstOrThrow();
+    assert.equal(stored.membership_features, null);
+    await tx.updateTable('standard_products').set({ canonical_tier: 'team' }).where('id', '=', assignment.standard_product_id).execute();
+  });
+});
 
 async function saveFeature(task: Awaited<ReturnType<typeof featureTask>>, kind: MembershipKind, classificationReviewed = true,
   tags?: TagExtractionDecision['tags']) {

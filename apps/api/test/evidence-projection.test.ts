@@ -14,7 +14,7 @@ const captured = (name: string, description: string) => ({
   unitId: 'listing', name, description, hash: 'a'.repeat(64),
 });
 const tagInput = (payload: ReturnType<typeof buildExtractionPayload>): TagExtractionInput & { shopText?: unknown } => ({
-  ...payload, id: String(payload.id), name: String(payload.name),
+  ...payload, standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'plus' }, id: String(payload.id), name: String(payload.name),
 });
 
 test('standardization cannot cite duplicate capture paths removed from its actual request', () => {
@@ -88,7 +88,7 @@ test('identical captured evidence adds no duplicate semantic leaves', () => {
 });
 
 test('membership transport excludes nested credentials without dropping source conditions', () => {
-  const input = { id: '1', name: 'Account', sourceData: {
+  const input = { standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'plus' }, id: '1', name: 'Account', sourceData: {
     evidence: 'Only selected plan.\nNo ban coverage.',
     selected: { password: 'private-password', API_key: 'private-key', warranty: 'First login only.' },
   } };

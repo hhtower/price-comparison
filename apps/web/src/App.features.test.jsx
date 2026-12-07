@@ -8,23 +8,25 @@ const originalHead = document.head.innerHTML;
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); document.head.innerHTML = originalHead; });
 const product = { id: '42', name: 'ChatGPT GO', platform: 'openai', isAiMembership: true };
 const offer = { productId: 'sku', shopId: '7', shop: '会员店', name: '租号报价', membershipKind: 'rental', price: '10', currency: 'CNY', inStock: true, tags: [] };
-function mockApi({ ai = true, merged = false } = {}) {
+function mockApi({ ai = true, merged = false, identity, kind = 'rental', name = product.name } = {}) {
   const requests = [];
+  const currentProduct = { ...product, name, identity, isAiMembership: ai };
+  const currentOffer = { ...offer, membershipKind: kind };
   vi.stubGlobal('scrollTo', vi.fn());
   vi.stubGlobal('fetch', vi.fn(async input => {
     const url = new URL(input, 'http://localhost');
     requests.push(url);
     if (url.pathname.endsWith('/price-history')) return Response.json({ points: [] });
     if (url.pathname === '/api/catalog/products/41' && merged) return Response.json({ id: '41', mergedIntoId: '42' });
-    if (url.pathname === '/api/catalog/products/42') return Response.json({ ...product, isAiMembership: ai });
+    if (url.pathname === '/api/catalog/products/42') return Response.json(currentProduct);
     if (url.pathname === '/api/catalog/facets') return Response.json({ tagFacets: [] });
     if (url.pathname === '/api/catalog') {
       const page = Number(url.searchParams.get('detailPage') || 0);
       const shops = url.searchParams.get('detailKind') === 'shops';
-      return Response.json({ total: 1, platformFacets: ['openai'], items: [{ ...product, offers: [offer], shopCount: 1, productCount: 25,
-        membershipGroups: [{ kind: 'rental', shopCount: 1, productCount: 25, minPrice: '10', maxPrice: '10', offers: [offer] }],
+      return Response.json({ total: 1, platformFacets: ['openai'], items: [{ ...currentProduct, offers: [currentOffer], shopCount: 1, productCount: 25,
+        membershipGroups: [{ kind, shopCount: 1, productCount: 25, minPrice: '10', maxPrice: '10', offers: [currentOffer] }],
         ...(url.searchParams.has('detailKind') ? { detail: { total: 25, page, pageSize: 12,
-          entries: shops ? [{ key: '7', name: '会员店', count: 25, offer }] : [{ ...offer, name: '租号报价' + page }] } } : {}) }] });
+          entries: shops ? [{ key: '7', name: '会员店', count: 25, offer: currentOffer }] : [{ ...currentOffer, name: '租号报价' + page }] } } : {}) }] });
     }
     if (url.pathname === '/api/assistant/status') return Response.json({ enabled: false });
     return Response.json({ items: [], enabled: false });
@@ -108,4 +110,31 @@ test.each([['/products/42/features/unknown', true], ['/products/42/features/rent
   expect(await screen.findByRole('alert')).toHaveTextContent('商品特性不存在');
   expect(requests.some(url => url.searchParams.has('detailKind') || url.pathname.endsWith('/price-history'))).toBe(false);
   expect(document.head.querySelector('meta[name="robots"]').content).toBe('noindex, nofollow');
+});
+
+test.each(['team', 'team_5x'].flatMap(tier => ['account', 'top_up', 'top_up_half_price', 'rental', 'short_term'].map(kind => [tier, kind])))('rejects legacy feature routes for GPT %s / %s without requesting offers', async (tier, kind) => {
+  const requests = mockApi({ identity: { family: 'openai', product: 'chatgpt', tier } });
+  mount(`/products/42/features/${kind}`);
+  expect(await screen.findByRole('alert')).toHaveTextContent('商品特性不存在');
+  expect(requests.some(url => url.searchParams.has('detailKind') || url.pathname.endsWith('/price-history'))).toBe(false);
+  expect(document.head.querySelector('meta[name="robots"]').content).toBe('noindex, nofollow');
+});
+
+test.each([
+  ['team_owner', '母号'], ['team_seat', '席位'],
+  ['team_rotating', '轮转（短效）'], ['team_non_rotating', '非轮转（长效）'],
+])('Team feature route %s keeps offers and history scoped', async (kind, label) => {
+  const requests = mockApi({ identity: { family: 'openai', product: 'chatgpt', tier: 'team_5x' }, kind, name: 'ChatGPT Premium' });
+  mount(`/products/42/features/${kind}?membershipKind=account&newcomer=true`);
+  await screen.findByRole('heading', { name: `ChatGPT Premium · ${label}`, level: 1 });
+  await screen.findByText(/^租号报价0/);
+  expectScope(requests, kind);
+  expect(screen.queryByRole('switch', { name: '新手' })).not.toBeInTheDocument();
+});
+
+test('Team features are unavailable to unrelated subscriptions', async () => {
+  const requests = mockApi({ identity: { family: 'anthropic', product: 'claude', tier: 'team' } });
+  mount('/products/42/features/team_owner');
+  expect(await screen.findByRole('alert')).toHaveTextContent('商品特性不存在');
+  expect(requests.some(url => url.searchParams.has('detailKind'))).toBe(false);
 });

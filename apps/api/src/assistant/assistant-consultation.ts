@@ -3,6 +3,7 @@ import { PURCHASE_GUIDE_CONTENT, PURCHASE_GUIDE_FIELDS } from '@price-comparison
 import { ASSISTANT_CAPABILITIES } from './assistant-capabilities.js';
 import type { AssistantFact } from './assistant-data.js';
 import { OFFER_EVIDENCE_POLICY } from '../ai/offer-evidence-policy.js';
+import { MEMBERSHIP_GROUPS, TEAM_MEMBERSHIP_KINDS, membershipKindLabel } from '@price-comparison/catalog/membership-policy';
 
 export const chatQuotePrompt = `
 这些是已经查到的报价，按本轮用户的问题回答，不把报价资料逐项介绍。
@@ -26,7 +27,7 @@ requests支持：
 scope=catalog不继承购买条件，scope=current沿用needs。只在用户明确承接“这些、刚才条件”时选current；不能以补查为由扩大或改变已确认的购买条件。
 后三种工具可带filters，仅允许platform、product、budget、requiredTags、membershipKinds、newcomer，结构遵守needs。evidence与filters同级，不放进filters中；每个filters字段必须有evidence:[{field,quote}]，quote必须是本轮userText的连续原文，不能引用工具输出或编造用户授权。当前问题的指代可以结合history与观察理解；无法唯一确定就询问用户。
 例如history明确在聊ChatGPT Plus，本轮问“查询范围从哪天到哪天？”：{"requests":[{"tool":"history","scope":"catalog","filters":{"product":"ChatGPT Plus"},"evidence":[{"field":"product","quote":"查询范围"}]}]}。
-platform使用openai、anthropic、google、youtube、xai、email、ip等目录标识；product为商品名。budget为{amount:"非负金额",currency:"三位大写币种",basis:"purchase或month"}或用户明确取消时的null。requiredTags为[{name,value}]，必须使用已有合法标签，不能创造标签。membershipKinds为account、top_up、top_up_half_price、rental、short_term、unclassified的非空去重数组或明确取消时的null；newcomer为布尔值。
+platform使用openai、anthropic、google、youtube、xai、email、ip等目录标识；product为商品名。budget为{amount:"非负金额",currency:"三位大写币种",basis:"purchase或month"}或用户明确取消时的null。requiredTags为[{name,value}]，必须使用已有合法标签，不能创造标签。membershipKinds为${MEMBERSHIP_GROUPS.join('、')}的非空去重数组或明确取消时的null；newcomer为布尔值。ChatGPT Team/Premium使用${TEAM_MEMBERSHIP_KINDS.map(kind => `${kind}（${membershipKindLabel(kind)}）`).join('、')}及unclassified，不使用其他会员的旧类别；长效对应非轮转，不能从短时质保推断轮转。
 可带currency和currencyQuote；currency为三位大写币种，currencyQuote为本轮明确表达该币种的原文。缺省按预算币种或CNY；不自动换汇。请求过滤只作用于本次查询，不更新购买条件。
 observations记录已执行请求及其factIds；查询错误也是观察，不能编造补齐。不能调用未列出的工具、自由联网、执行命令或写入数据。
 `;

@@ -18,6 +18,8 @@ describe('AdminPage', () => {
 
   test.each([
     ['account', '成品号'], ['rental', '租号'], ['short_term', '短期'],
+    ['team_owner', '母号'], ['team_seat', '席位'],
+    ['team_rotating', '轮转（短效）'], ['team_non_rotating', '非轮转（长效）'],
   ])('成员判定 %s 展示当前审核结果与事实，不补充默认周期', async (kind, label) => {
     vi.stubGlobal('fetch', vi.fn(async input => jsonResponse(paged(new URL(input, 'http://localhost').pathname === '/api/admin/products' ? [{
       id: '1', name: '测试会员', membershipFeatures: {

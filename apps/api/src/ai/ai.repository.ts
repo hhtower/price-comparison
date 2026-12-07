@@ -33,6 +33,7 @@ import { withProtocolRepairFeedback } from './protocol-repair.js';
 import { needsStandardizationRepair, planStandardizationRepairs } from './standardization-repair.js';
 import { buildTagExtractionRequest, type TagExtractionInput, type TagExtractionResponse } from './tag-extraction-request.js';
 import { buildMembershipFeatureRequest, buildMembershipFeatureReviewRequest, assertMembershipFeatureRefs,
+  assertMembershipFeatureKind, membershipFeatureIdentity,
   assertMembershipFeatureReviewFeedback, needsMembershipFeatureRepair, type MembershipFeatureReviewFeedback } from './membership-feature-request.js';
 import { planReviewWorkflow, readReviewStage, type ReviewStage } from './review-workflow.js';
 import { completeReviewPublication, executeReviewCheckpoint, lockReviewPublication, type NextReviewBatch } from './review-executor.js';
@@ -655,6 +656,9 @@ export class AiRepository {
             && member.payload.warrantyEligible === true;
           const reasonCode = !product ? 'source_unavailable' : !assignment ? 'not_published' : assignment.assignment_source === 'human' && !reused.has(member.product_id) ? 'human_assignment'
             : job.job_type === 'membership_features' && !isAiMembership({ family: assignment.canonical_family ?? '', product: assignment.canonical_product ?? '', tier: assignment.canonical_tier ?? '' }) ? 'not_ai_membership'
+            : job.job_type === 'membership_features' && !isDeepStrictEqual(
+              membershipFeatureIdentity(member.payload as unknown as TagExtractionInput),
+              { family: assignment.canonical_family, product: assignment.canonical_product, tier: assignment.canonical_tier }) ? 'revision_changed'
             : job.job_type === 'tag_extraction' && warrantyEligible !== isAiMembership({
               family: assignment.canonical_family ?? '', product: assignment.canonical_product ?? '', tier: assignment.canonical_tier ?? '',
             }) ? 'revision_changed'
@@ -1068,9 +1072,9 @@ export class AiRepository {
           if (!Array.isArray(item.tags) || item.tags.length || !Array.isArray(item.rejectedTags) || item.rejectedTags.length) {
             throw new Error('Membership feature result must not contain tags');
           }
-          if (!item.membershipKind || !MEMBERSHIP_KINDS.includes(item.membershipKind)) throw new Error('Reviewed membership kind is required');
           const member = members.find(member => member.input_id === item.productId);
           if (!member) throw new Error('Membership feature input is missing');
+          assertMembershipFeatureKind(item.membershipKind, member.payload as unknown as TagExtractionInput);
           assertMembershipFeatureRefs(item.membershipRefs, member.payload as unknown as TagExtractionInput);
           if (stage === 'review') {
             assertMembershipFeatureReviewFeedback(item.membershipReview, member.payload as unknown as TagExtractionInput);
@@ -1127,7 +1131,7 @@ export class AiRepository {
         if (!Array.isArray(item.tags) || item.tags.length || !Array.isArray(item.rejectedTags) || item.rejectedTags.length) {
           throw new Error('Membership feature result must not contain tags');
         }
-        if (item.membershipKind !== undefined && !MEMBERSHIP_KINDS.includes(item.membershipKind)) throw new Error('Reviewed membership kind is required');
+        if (item.membershipKind !== undefined) assertMembershipFeatureKind(item.membershipKind);
       }
       const members = ids.length ? await tx.selectFrom('ai_job_input_members').selectAll().where('job_id', '=', jobId).where('input_id', 'in', ids).orderBy('product_id').execute() : [];
       const productIds = members.map(member => member.product_id);
@@ -1145,7 +1149,8 @@ export class AiRepository {
         .innerJoin('standard_products as sp', 'sp.id', 'm.standard_product_id')
         .select(['m.product_id', 'm.assignment_source', 'm.standard_product_id', 'sp.canonical_family', 'sp.canonical_product', 'sp.canonical_tier'])
         .where('m.product_id', 'in', productIds).where('m.publication_state', '=', 'published')
-        .where('sp.verification_state', '=', 'verified').where('sp.merged_into_id', 'is', null).execute() : [];
+        .where('sp.verification_state', '=', 'verified').where('sp.merged_into_id', 'is', null)
+        .$if(featureTask, query => query.orderBy('sp.id').orderBy('m.product_id').forShare(['m', 'sp']).skipLocked()).execute() : [];
       const reused = new Set(await readSourceChangeReusedProducts(tx, memberships.filter(row => row.assignment_source === 'human').map(row => row.product_id)));
       const byInput = new Map(items.map(item => [item.productId, item]));
       // Revalidate the complete response against every frozen member before any writes.
@@ -1153,6 +1158,7 @@ export class AiRepository {
         const item = byInput.get(member.input_id);
         if (!item) return [];
         if (featureTask) {
+          if (item.membershipKind !== undefined) assertMembershipFeatureKind(item.membershipKind, member.payload as unknown as TagExtractionInput);
           assertMembershipFeatureRefs(item.membershipRefs, member.payload as unknown as TagExtractionInput);
           assertMembershipFeatureReviewFeedback(item.membershipReview, member.payload as unknown as TagExtractionInput);
           if (item.classificationReviewed !== item.membershipReview.classificationDecision) throw new Error('Membership review verdict differs from feedback');
@@ -1192,13 +1198,16 @@ export class AiRepository {
         const sourceMatches = source && typeof source === 'object' && !Array.isArray(source)
           && Object.keys(source).length === 3 && source.url === product?.shop_url
           && source.protocol === product?.shop_protocol && source.platform === product?.shop_platform;
-        const previousFeatures = featureTask && product ? readCurrentMembershipFeatures(product.membership_features, product) : null;
+        const standardIdentity = membership ? { family: membership.canonical_family ?? '',
+          product: membership.canonical_product ?? '', tier: membership.canonical_tier ?? '' } : undefined;
+        const previousFeatures = featureTask && product ? readCurrentMembershipFeatures(product.membership_features, product, standardIdentity) : null;
         const warrantyEligible = member.payload && typeof member.payload === 'object' && !Array.isArray(member.payload)
           && member.payload.warrantyEligible === true;
         const before = featureTask || textTask ? []
           : await tx.selectFrom('product_tags').select(['name', 'value']).where('product_id', '=', member.product_id).orderBy('name').orderBy('value').execute();
         const skip = !product ? 'source_unavailable' : !membership ? 'not_published' : membership.assignment_source === 'human' && !reused.has(member.product_id) ? 'human_assignment'
           : featureTask && !isAiMembership({ family: membership.canonical_family ?? '', product: membership.canonical_product ?? '', tier: membership.canonical_tier ?? '' }) ? 'not_ai_membership'
+          : featureTask && !isDeepStrictEqual(membershipFeatureIdentity(member.payload as unknown as TagExtractionInput), standardIdentity) ? 'revision_changed'
           : !featureTask && !textTask && warrantyEligible !== isAiMembership({
             family: membership.canonical_family ?? '', product: membership.canonical_product ?? '', tier: membership.canonical_tier ?? '',
           }) ? 'revision_changed'
@@ -1209,7 +1218,7 @@ export class AiRepository {
           : product.standardization_revision !== member.standardization_revision ? 'revision_changed'
           : isManualDecisionForCurrentEvidence(manual.get(member.product_id), { content_version: product.content_version, content_fingerprint: productFingerprint(product) }) ? 'manual_decision' : null;
         const classificationRejected = featureTask
-          && (decision.reviewed !== true || decision.classificationReviewed !== true || !decision.membershipKind);
+          && (decision.reviewed !== true || decision.classificationReviewed !== true || !decision.membershipKind || decision.membershipKind === 'unclassified');
         const result = buildTagExtractionOutcome(decision, before,
           skip ? { outcome: 'skipped', reasonCode: skip } : classificationRejected ? { outcome: 'failed', reasonCode: 'classification_review_rejected' } : undefined);
         result.versions = tagExtractionVersions(member, job.pipeline_versions);
@@ -1217,8 +1226,10 @@ export class AiRepository {
           result.proposedMembershipKind = decision.membershipKind;
           result.classificationReviewed = decision.classificationReviewed;
         }
-        if (featureTask && !skip && !classificationRejected && decision && product) {
-          const features = buildMembershipFeatures([], product, [], decision.membershipKind!);
+        if (featureTask && !skip && !classificationRejected && decision && product
+          && decision.membershipKind && decision.membershipKind !== 'unclassified') {
+          assertMembershipFeatureKind(decision.membershipKind, { id: String(product.id), name: product.name, standardIdentity });
+          const features = buildMembershipFeatures([], product, [], decision.membershipKind);
           result.classification = features.decision;
           result.outcome = previousFeatures?.decision.kind === features.decision.kind ? 'unchanged' : 'updated';
           if (!isDeepStrictEqual(product.membership_features, features)) changed = true;

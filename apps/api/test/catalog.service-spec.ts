@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createCache } from '../src/cache/cache.js';
 import { CatalogService, normalizeCatalogQuery, type CatalogQueryInput } from '../src/catalog/catalog.service.js';
 import type { CatalogQuery, CatalogRepository } from '../src/catalog/catalog.repository.js';
-import { MEMBERSHIP_BRANCH_POLICIES } from '@price-comparison/catalog/membership-policy';
+import { MEMBERSHIP_BRANCH_POLICIES, MEMBERSHIP_GROUPS } from '@price-comparison/catalog/membership-policy';
 
 const emptyPage = { items: [], platformFacets: [], total: 0 };
 
@@ -35,9 +35,76 @@ test('rental and all four membership kinds pass catalog validation without chang
     { membershipKinds: ['rental'], newcomer: true, tags: [], limit: 20 });
   const kinds = ['account', 'top_up', 'top_up_half_price', 'rental', 'short_term'];
   assert.deepEqual(normalizeCatalogQuery({ membershipKinds: kinds }).membershipKinds, [...kinds].sort());
-  for (const membershipKinds of [[], ['unknown'], [...kinds, 'unclassified', 'rental']]) {
+  for (const membershipKinds of [[], ['unknown'], [...MEMBERSHIP_GROUPS, 'rental']]) {
     assert.throws(() => normalizeCatalogQuery({ membershipKinds }), { code: 'INVALID_MEMBERSHIP_KIND' });
   }
+});
+
+test('Team scenario searches preserve non-rotating wording and do not reinterpret other memberships', () => {
+  for (const [term, kind] of [
+    ['非轮转', 'team_non_rotating'], ['长效', 'team_non_rotating'], ['轮转', 'team_rotating'],
+    ['母号', 'team_owner'], ['席位', 'team_seat'],
+  ]) {
+    const query = normalizeCatalogQuery({ q: `ChatGPT Premium ${term}` });
+    assert.deepEqual(query.membershipSearch?.kinds, [kind]);
+    assert.equal(normalizeCatalogQuery({ q: `ChatGPT Premium 不要${term}` }).membershipSearch, undefined);
+  }
+  for (const q of ['Claude Team 席位', 'Claude 长效', 'Gmail 母号', 'ChatGPT Team 代充']) {
+    const query = normalizeCatalogQuery({ q });
+    assert.equal(query.membershipSearch, undefined, q);
+    assert.equal(query.search, q.toLowerCase());
+  }
+});
+
+test('global Team feature words infer groups without requiring the words in offer text', () => {
+  for (const [term, kind] of [
+    ['母号', 'team_owner'], ['席位', 'team_seat'], ['轮转', 'team_rotating'],
+    ['非轮转', 'team_non_rotating'], ['短效', 'team_rotating'], ['长效', 'team_non_rotating'],
+    ['轮转（短效）', 'team_rotating'], ['非轮转（长效）', 'team_non_rotating'],
+  ]) {
+    for (const prefix of ['', 'ChatGPT Team ', 'ChatGPT Premium ', 'ChatGPT Team · ', 'ChatGPT Premium · ']) {
+      const query = normalizeCatalogQuery({ q: prefix + term });
+      assert.deepEqual(query.membershipSearch?.kinds, [kind], prefix + term);
+      assert.ok(query.membershipSearch?.terms.length);
+      if (prefix.includes('·')) assert(query.membershipSearch.terms.some(value => value.includes('·')));
+    }
+    assert.equal(normalizeCatalogQuery({ q: term, searchMode: 'literal' }).membershipSearch, undefined);
+    assert.equal(normalizeCatalogQuery({ q: term, platform: 'claude' }).membershipSearch, undefined);
+    assert.equal(normalizeCatalogQuery({ q: `不要${term}` }).membershipSearch, undefined);
+  }
+  assert.deepEqual(normalizeCatalogQuery({ q: '非轮转 30天' }).membershipSearch?.kinds, ['team_non_rotating']);
+  for (const q of ['Claude Team 席位', 'Gmail 母号', 'Gemini 长效', 'ChatGPT Plus 母号']) {
+    assert.equal(normalizeCatalogQuery({ q }).membershipSearch, undefined, q);
+  }
+});
+
+test('scoped search uses the selected identity for both catalog and facets without overriding literal mode', async () => {
+  const queries: CatalogQuery[] = [];
+  let identityReads = 0;
+  const cache = createCache();
+  const service = new CatalogService({
+    publicProduct: async (id: string) => {
+      identityReads++;
+      return { id, identity: { family: 'openai', product: 'chatgpt', tier: id === '1' ? 'team' : 'plus' } };
+    },
+    search: async (query: CatalogQuery) => { queries.push(query); return emptyPage; },
+    facets: async (query: CatalogQuery) => { queries.push(query); return { tagFacets: [] }; },
+  } as unknown as CatalogRepository, cache);
+  try {
+    await service.getCatalog({ standardProductId: '1', q: '非轮转' });
+    await service.getFacets({ standardProductId: '1', q: '非轮转' });
+    for (const query of queries) assert.deepEqual(query.membershipSearch?.kinds, ['team_non_rotating']);
+    await service.getCatalog({ standardProductId: '2', q: 'ChatGPT Team 非轮转' });
+    assert.equal(queries.at(-1)?.membershipSearch, undefined);
+    await service.getCatalog({ standardProductId: '1', q: '代充' });
+    assert.equal(queries.at(-1)?.membershipSearch, undefined);
+    const beforeLiteral = identityReads;
+    await service.getCatalog({ standardProductId: '1', q: '非轮转', searchMode: 'literal' });
+    assert.equal(queries.at(-1)?.membershipSearch, undefined);
+    assert.equal(identityReads, beforeLiteral);
+    await assert.rejects(service.getCatalog({ standardProductId: 'bad', q: '非轮转' }), { code: 'INVALID_STANDARD_PRODUCT' });
+    assert.equal(identityReads, beforeLiteral);
+  } finally { await cache.disconnect(); }
 });
 
 test('top-up search includes both features unless a specific eligibility feature is requested', () => {

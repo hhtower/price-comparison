@@ -111,11 +111,10 @@ test('editor context exposes current identity and validated evidence without cha
     const before = await state(db);
     const context = await f.repo.membershipEditContext(f.product.id);
     assert.equal(context.standardProduct.id, String(f.old.id));
-    assert.equal(context.membershipKind, 'account');
+    assert.equal(context.membershipKind, null);
     assert.equal(context.version.revision, '4');
     assert(context.evidence.some(e => e.path === 'sourceData.evidence' && e.text.includes('Recharge your own account')));
-    assert(context.allowedKinds.includes('account'));
-    assert(!context.allowedKinds.includes('top_up_half_price'));
+    assert.deepEqual(context.allowedKinds, ['team_owner', 'team_seat', 'team_rotating', 'team_non_rotating']);
     assert.deepEqual(await state(db), before);
     await db.updateTable('standard_product_members').set({ publication_state: 'quarantined' }).where('product_id', '=', f.product.id).execute();
     await assert.rejects(f.repo.membershipEditContext(f.product.id),

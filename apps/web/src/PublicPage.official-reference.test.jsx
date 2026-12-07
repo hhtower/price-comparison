@@ -240,7 +240,11 @@ test('Notion Business ordinary cards show their existing official price', async 
 });
 
 test('business card labels the official price as a single seat rather than a whole workspace', async () => {
-  renderCatalog({ product: { name: 'ChatGPT Team' }, referenceCatalog: businessCatalog });
+  const seat = { ...offer, name: 'Team 席位', membershipKind: 'team_seat' };
+  renderCatalog({ product: { name: 'ChatGPT Team', identity: { family: 'openai', product: 'chatgpt', tier: 'team' }, offers: [seat] },
+    groups: [{ kind: 'team_seat', minPrice: '88', maxPrice: '88', shopCount: 1, productCount: 1, offers: [seat] }],
+    referenceCatalog: businessCatalog });
+  expect(await screen.findByRole('button', { name: 'ChatGPT Team · 席位' })).toBeInTheDocument();
   const prices = await screen.findAllByLabelText('官方最低参考价');
   expect(prices[0]).toHaveTextContent('¥175/席位/月');
   expect(prices[0]).not.toHaveAttribute('title', expect.stringContaining('App Store'));

@@ -10,7 +10,7 @@ import { buildTagWarrantyRequest } from '../src/ai/tag-warranty-request.js';
 import { isCurrentPipeline, pipelineVersionSnapshot } from '../src/ai/pipeline-versions.js';
 
 test('generation, review and tag repair receive the same title-first evidence policy', () => {
-  const inputs = [{ id: '1', name: 'ChatGPT Plus 1 month', spec: 'Claude Pro 12 months' }];
+  const inputs = [{ id: '1', standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'plus' }, name: 'ChatGPT Plus 1 month', spec: 'Claude Pro 12 months' }];
   const request = { model: 'mock', candidates: [], inputs: [
     { productId: 1n, payload: inputs[0]!, candidateStandardProductIds: [] },
   ] };

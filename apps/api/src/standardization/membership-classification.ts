@@ -1,6 +1,6 @@
 import { sql, type RawBuilder } from 'kysely';
 import { MEMBERSHIP_KINDS, MEMBERSHIP_POLICY_VERSION, MEMBERSHIP_BRANCH_PARENTS, MEMBERSHIP_BRANCH_POLICIES, membershipBaseKind, membershipDescendants,
-  type MembershipClassification, type MembershipKind } from '@price-comparison/catalog/membership-policy';
+  TEAM_MEMBERSHIP_IDENTITIES, TEAM_MEMBERSHIP_KINDS, isTeamMembership, type MembershipClassification, type MembershipKind } from '@price-comparison/catalog/membership-policy';
 import { type JsonValue } from '../database/types.js';
 
 type EvidenceVersion = { content_version: bigint; content_fingerprint: string; standardization_revision: bigint;
@@ -8,12 +8,14 @@ type EvidenceVersion = { content_version: bigint; content_fingerprint: string; s
   shop_url: string; shop_protocol: string | null; shop_platform: string };
 type Fact = { name: string; value: string; evidence?: readonly { path: string; quote: string }[] };
 const TOP_UP_POLICY_VERSION = 'top-up-eligibility-20261124-v1';
+const TEAM_SUBSCRIPTION_POLICY_VERSION = 'team-subscription-protection-20261207-v1';
 export interface MembershipFeaturesSnapshot {
   contentVersion: string;
   fingerprint: string;
   revision: string;
   policyVersion: string;
   topUpPolicyVersion?: string;
+  teamSubscriptionPolicyVersion?: string;
   decision: MembershipClassification;
   tags: Fact[];
   evidence: Array<{ name: string; value: string; path: string; quote: string }>;
@@ -33,6 +35,7 @@ export function buildMembershipFeatures(tags: readonly Fact[], product: Evidence
   return { contentVersion: String(product.content_version), fingerprint: product.content_fingerprint,
     revision: String(product.standardization_revision), policyVersion: MEMBERSHIP_POLICY_VERSION,
     ...(membershipBaseKind(membershipKind) === 'top_up' ? { topUpPolicyVersion: TOP_UP_POLICY_VERSION } : {}),
+    ...(['team_owner', 'team_seat'].includes(membershipKind) ? { teamSubscriptionPolicyVersion: TEAM_SUBSCRIPTION_POLICY_VERSION } : {}),
     source: { url: product.shop_url, protocol: product.shop_protocol, platform: product.shop_platform },
     decision, tags: tags.map(({ name, value }) => ({ name, value })), rejectedNames: [...rejectedNames],
     evidence: tags.flatMap(tag => (tag.evidence ?? []).map(citation => ({
@@ -40,7 +43,8 @@ export function buildMembershipFeatures(tags: readonly Fact[], product: Evidence
     }))) };
 }
 
-export function readCurrentMembershipFeatures(value: unknown, product: EvidenceVersion): MembershipFeaturesSnapshot | null {
+export function readCurrentMembershipFeatures(value: unknown, product: EvidenceVersion,
+  identity?: { family: string; product: string; tier: string }): MembershipFeaturesSnapshot | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const snapshot = value as MembershipFeaturesSnapshot;
   if (snapshot.contentVersion !== String(product.content_version) || snapshot.fingerprint !== product.content_fingerprint
@@ -49,7 +53,9 @@ export function readCurrentMembershipFeatures(value: unknown, product: EvidenceV
     || Object.keys(snapshot.decision).length !== 2
     || !Array.isArray(snapshot.tags) || !snapshot.tags.every(tag => tag && typeof tag.name === 'string' && typeof tag.value === 'string')
     || !Array.isArray(snapshot.rejectedNames) || !MEMBERSHIP_KINDS.includes(snapshot.decision?.kind)
+    || (identity !== undefined && isTeamMembership(identity) !== (TEAM_MEMBERSHIP_KINDS as readonly string[]).includes(snapshot.decision.kind))
     || (membershipBaseKind(snapshot.decision.kind) === 'top_up' && snapshot.topUpPolicyVersion !== TOP_UP_POLICY_VERSION)
+    || (['team_owner', 'team_seat'].includes(snapshot.decision.kind) && snapshot.teamSubscriptionPolicyVersion !== TEAM_SUBSCRIPTION_POLICY_VERSION)
     || !currentMembershipSource(snapshot, product)) return null;
   return snapshot;
 }
@@ -76,20 +82,38 @@ export function currentMembershipKind(productAlias = 'p', shopAlias = 'sh'): Raw
     and ${p}.membership_features #>> '{decision,kind}' = any(${[...MEMBERSHIP_KINDS]}::text[])
     and (not (${p}.membership_features #>> '{decision,kind}' = any(${membershipDescendants('top_up')}::text[]))
       or ${p}.membership_features->>'topUpPolicyVersion' = ${TOP_UP_POLICY_VERSION})
+    and (${p}.membership_features #>> '{decision,kind}' not in ('team_owner', 'team_seat')
+      or ${p}.membership_features->>'teamSubscriptionPolicyVersion' = ${TEAM_SUBSCRIPTION_POLICY_VERSION})
     and ${p}.membership_features->'source' =
       jsonb_build_object('url', ${sh}.url, 'protocol', ${sh}.protocol, 'platform', ${sh}.platform)
     then ${p}.membership_features #>> '{decision,kind}' else null end`;
 }
 
-export function membershipGroupKind(kind: RawBuilder<MembershipKind | null>, standardAlias = 'sp'): RawBuilder<MembershipKind | null> {
+function teamMembershipIdentity(standardAlias: string): RawBuilder<boolean> {
   const standard = sql.table(standardAlias);
+  return sql<boolean>`coalesce((${sql.join(TEAM_MEMBERSHIP_IDENTITIES.map(identity =>
+    sql`(${standard}.canonical_family = ${identity.family} and ${standard}.canonical_product = ${identity.product}
+      and ${standard}.canonical_tier = ${identity.tier})`), sql` or `)}), false)`;
+}
+
+export function membershipFeatureKind(kind: RawBuilder<MembershipKind | null>, standardAlias = 'sp'): RawBuilder<MembershipKind | null> {
+  const standard = sql.table(standardAlias);
+  const team = teamMembershipIdentity(standardAlias);
+  const teamKind = sql<boolean>`${kind} = any(${[...TEAM_MEMBERSHIP_KINDS]}::text[])`;
   const branches = Object.entries(MEMBERSHIP_BRANCH_PARENTS).map(([branch, parent]) => {
     const identities = MEMBERSHIP_BRANCH_POLICIES.filter(policy => policy.branches.some(item => item.kind === branch))
       .map(({ identity }) => sql`(${standard}.canonical_family = ${identity.family}
         and ${standard}.canonical_product = ${identity.product} and ${standard}.canonical_tier = ${identity.tier})`);
     return sql`when ${kind} = ${branch} and not coalesce(${identities.length ? sql.join(identities, sql` or `) : sql`false`}, false) then ${parent}`;
   });
-  return branches.length ? sql<MembershipKind | null>`case ${sql.join(branches, sql` `)} else ${kind} end` : kind;
+  return sql<MembershipKind | null>`case when ${team} <> (${teamKind}) then null
+    ${sql.join(branches, sql` `)} else ${kind} end`;
+}
+
+export function membershipGroupKind(kind: RawBuilder<MembershipKind | null>, standardAlias = 'sp'): RawBuilder<MembershipKind | null> {
+  // 展示兜底不能作为 AI 已审核或有轮转证据的判断。
+  return sql<MembershipKind | null>`coalesce(${membershipFeatureKind(kind, standardAlias)},
+    case when ${teamMembershipIdentity(standardAlias)} then 'team_rotating' end)`;
 }
 
 export function catalogMembershipKind(ai: RawBuilder<boolean>, productAlias = 'p', shopAlias = 'sh'): RawBuilder<MembershipKind | null> {

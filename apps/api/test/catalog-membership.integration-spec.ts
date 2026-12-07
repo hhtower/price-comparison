@@ -19,7 +19,7 @@ import { up as installMembershipKinds, down as removeMembershipKinds } from '../
 import { up as upgradeTopUpKinds } from '../src/database/migrations/052_top_up_half_price_feature_20261123.js';
 import { up as requireMembershipSource } from '../src/database/migrations/054_membership_source_binding_20261124.js';
 import { up as removeDecisionMetadata } from '../src/database/migrations/055_membership_decision_metadata_20261124.js';
-import { MEMBERSHIP_KINDS, MEMBERSHIP_GROUPS, MEMBERSHIP_BRANCH_POLICIES, membershipGroupingVersion, type MembershipGroup, type MembershipKind } from '@price-comparison/catalog/membership-policy';
+import { MEMBERSHIP_KINDS, membershipGroupKinds, MEMBERSHIP_BRANCH_POLICIES, membershipGroupingVersion, type MembershipGroup, type MembershipKind } from '@price-comparison/catalog/membership-policy';
 import { VersioningType } from '@nestjs/common';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import { Test } from '@nestjs/testing';
@@ -865,7 +865,8 @@ describe('membership catalog features share standard identities', { skip: !proce
       const all = await read('', {});
       assert.equal(all.total, 1);
       assert.equal(all.offerTotal, 35);
-      assert.deepEqual(all.items[0].membershipGroups.map((group: { kind: string }) => group.kind), MEMBERSHIP_GROUPS);
+      const groups = membershipGroupKinds({ family: 'openai', product: 'chatgpt', tier: 'plus' });
+      assert.deepEqual(all.items[0].membershipGroups.map((group: { kind: string }) => group.kind), groups);
       for (const [detailKind, membershipKind] of [['offers', 'short_term'], ['shops', 'top_up']] as const) {
         const scope = { q: '长效', searchMode: 'literal', detailKind, membershipKind, detailPageSize: '12', limit: '1' };
         const page = await read('', scope);
@@ -876,7 +877,7 @@ describe('membership catalog features share standard identities', { skip: !proce
         assert.deepEqual((await read('', { ...scope, q: 'ChatGPT Scoped 长效' })).items, page.items);
         assert.equal((await read('', { ...scope, q: '长效%' })).total, 0);
       }
-      for (const kind of [...MEMBERSHIP_GROUPS, ...MEMBERSHIP_GROUPS.toReversed()]) {
+      for (const kind of [...groups, ...groups.toReversed()]) {
         const expected = samples.filter(sample => sample.kind === kind);
         const scope = { membershipKind: kind, newcomer: 'true' };
         const summary = await read('', scope);

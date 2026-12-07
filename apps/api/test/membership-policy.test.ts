@@ -9,6 +9,39 @@ import {
 import { FINITE_CATALOG } from '../src/standardization/identity-policy.js';
 
 const identity = { family: 'openai', product: 'chatgpt', tier: 'plus' };
+const teamKinds = ['team_owner', 'team_seat', 'team_rotating', 'team_non_rotating'] as unknown as MembershipKind[];
+
+test('Team and Premium expose only their purchasing scenarios without legacy fallback', () => {
+  for (const tier of ['team', 'team_5x']) {
+    const team = { ...identity, tier };
+    assert.deepEqual(membershipGroupKinds(team), [...teamKinds, 'unclassified']);
+    assert.deepEqual(normalizeMembershipSelection(['account', 'top_up', 'rental', 'short_term'], team), []);
+    assert.deepEqual(normalizeMembershipSelection([teamKinds[3]!], team), ['team_non_rotating']);
+  }
+  assert.deepEqual(normalizeMembershipSelection(teamKinds, identity), []);
+  assert(!membershipGroupKinds({ family: 'anthropic', product: 'claude', tier: 'team' }).includes(teamKinds[0]!));
+});
+
+test('Team scenario searches distinguish non-rotating from rotating and retain full labels', () => {
+  for (const [term, kind] of [
+    ['母号', 'team_owner'], ['席位', 'team_seat'], ['轮转（短效）', 'team_rotating'],
+    ['非轮转（长效）', 'team_non_rotating'], ['长效', 'team_non_rotating'],
+  ]) {
+    assert.deepEqual(membershipSearchKinds(term!), [kind]);
+    assert.deepEqual(`GPT ${term}`.match(new RegExp(membershipSearchPattern(), 'gu')), [term]);
+  }
+  assert.equal(membershipKindLabel(teamKinds[0]!), '母号');
+  assert.equal(membershipKindLabel(teamKinds[3]!), '非轮转（长效）');
+});
+
+test('only subscription-guaranteed Team scenarios enter newcomer results', () => {
+  assert(isNewcomerMembership(teamKinds[0]!));
+  assert(isNewcomerMembership(teamKinds[1]!));
+  assert(!isNewcomerMembership(teamKinds[2]!));
+  assert(!isNewcomerMembership(teamKinds[3]!));
+  assert(newcomerMembershipKinds().includes(teamKinds[0]!));
+});
+
 test('branch declarations keep one parent and one label per product branch', () => {
   const seen = new Set<string>();
   for (const policy of MEMBERSHIP_BRANCH_POLICIES) {

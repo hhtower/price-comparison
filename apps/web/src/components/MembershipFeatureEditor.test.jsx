@@ -5,11 +5,11 @@ import userEvent from '@testing-library/user-event';
 import MembershipFeatureEditor from './MembershipFeatureEditor.jsx';
 
 const context = {
-  productId: '7', name: 'Team会员 质保一天', standardProduct: { id: '4094', name: 'ChatGPT Premium' },
-  membershipKind: 'account', allowedKinds: ['account', 'top_up', 'rental', 'short_term'],
+  productId: '7', name: 'Team会员 非轮转 质保一天', standardProduct: { id: '4094', name: 'ChatGPT Premium' },
+  membershipKind: 'team_owner', allowedKinds: ['team_owner', 'team_seat', 'team_rotating', 'team_non_rotating'],
   version: { contentVersion: '2', fingerprint: 'source', revision: '3' },
   contextFingerprint: 'b'.repeat(64),
-  evidence: [{ path: 'name', text: 'Team会员 质保一天' }, { path: 'sourceData.evidence', text: '交付卖家账号，仅质保一天。' }],
+  evidence: [{ path: 'name', text: 'Team会员 非轮转 质保一天' }, { path: 'sourceData.evidence', text: '非轮转账号，仅质保一天。' }],
 };
 const preview = {
   mode: 'preview', fingerprint: 'a'.repeat(64),
@@ -37,21 +37,27 @@ function setup({ response = preview, failApply = false } = {}) {
 }
 async function edit() {
   await screen.findByLabelText('会员特性');
-  await userEvent.selectOptions(screen.getByLabelText('会员特性'), 'short_term');
-  await userEvent.type(screen.getByLabelText('修改理由'), '仅一天保障，应为短期');
+  await userEvent.selectOptions(screen.getByLabelText('会员特性'), 'team_non_rotating');
+  await userEvent.type(screen.getByLabelText('修改理由'), '原文明确非轮转，保障期限单独展示');
 }
 
 test('预览后才保存特性，保留标准归属和历史，成功后刷新父列表', async () => {
   const { writes, onSaved } = setup();
   await edit();
+  expect(screen.getByRole('combobox', { name: '会员特性' }).querySelectorAll('option:not([disabled])')).toHaveLength(4);
+  expect(screen.getByRole('option', { name: '母号' })).toHaveValue('team_owner');
+  expect(screen.getByRole('option', { name: '席位' })).toHaveValue('team_seat');
+  expect(screen.getByRole('option', { name: '轮转（短效）' })).toHaveValue('team_rotating');
+  expect(screen.getByRole('option', { name: '非轮转（长效）' })).toHaveValue('team_non_rotating');
   await userEvent.click(screen.getByRole('button', { name: '预览修改' }));
   expect(await screen.findByRole('button', { name: '确认保存' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '确认保存' })).toHaveFocus();
+  expect(screen.getByRole('status')).toHaveTextContent('母号 → 非轮转（长效）');
   expect(writes).toHaveLength(1);
   expect(writes[0].body).toEqual({
     standardProductId: '4094', correction: {
-      mode: 'preview', reason: '仅一天保障，应为短期', membershipKind: 'short_term',
-      membershipEvidence: [{ path: 'name', quote: 'Team会员 质保一天' }],
+      mode: 'preview', reason: '原文明确非轮转，保障期限单独展示', membershipKind: 'team_non_rotating',
+      membershipEvidence: [{ path: 'name', quote: 'Team会员 非轮转 质保一天' }],
     },
   });
   await userEvent.click(screen.getByRole('button', { name: '确认保存' }));
@@ -66,7 +72,7 @@ test('预览后编辑任何依据或分类都会丢弃旧预览', async () => {
   await userEvent.click(screen.getByRole('button', { name: '预览修改' }));
   await screen.findByRole('button', { name: '确认保存' });
   await userEvent.selectOptions(screen.getByLabelText('依据来源'), '1');
-  expect(screen.getByLabelText('引用内容')).toHaveValue('交付卖家账号，仅质保一天。');
+  expect(screen.getByLabelText('引用内容')).toHaveValue('非轮转账号，仅质保一天。');
   expect(screen.queryByRole('button', { name: '确认保存' })).not.toBeInTheDocument();
   expect(writes).toHaveLength(1);
   fireEvent.change(screen.getByLabelText('引用内容'), { target: { value: '不存在的保障' } });
@@ -96,7 +102,7 @@ test('提交冲突保留用户输入但要求重新读取，不显示成功', as
   await userEvent.click(screen.getByRole('button', { name: '预览修改' }));
   await userEvent.click(await screen.findByRole('button', { name: '确认保存' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('已变化');
-  expect(screen.getByLabelText('修改理由')).toHaveValue('仅一天保障，应为短期');
+  expect(screen.getByLabelText('修改理由')).toHaveValue('原文明确非轮转，保障期限单独展示');
   expect(onSaved).not.toHaveBeenCalled();
   expect(screen.queryByRole('button', { name: '确认保存' })).not.toBeInTheDocument();
 });

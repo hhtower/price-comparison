@@ -1,36 +1,42 @@
-import type { MembershipKind } from '@price-comparison/catalog/membership-policy';
+import type { MembershipGroup } from '@price-comparison/catalog/membership-policy';
 import type { MembershipFeatureReviewFeedback } from '../../src/ai/membership-feature-request.js';
 
-export const MEMBERSHIP_FEATURE_FIXTURE_VERSION = 'membership-feature-cases-20261204-v3';
+export const MEMBERSHIP_FEATURE_FIXTURE_VERSION = 'membership-feature-cases-20261207-v5';
 export const MEMBERSHIP_FEATURE_HELD_OUT_IDS: readonly string[] = [
   '130', '131', '132', '133', '134', '135', '136', '137', '138', '139', '140', '141',
   '142', '143', '144', '145', '146', '147', '148', '149',
+  '150', '151', '152', '153', '154', '155', '156', '157', '158',
+  '159', '160', '161', '162', '163', '164', '165', '166', '167', '168',
+  '169', '170', '171', '172',
 ];
 
 export interface MembershipFeatureCase {
   id: string;
   name: string;
   spec: string;
-  expectedKind: MembershipKind;
-  proposedKind: MembershipKind;
+  standardIdentity: { family: string; product: string; tier: string };
+  expectedKind: MembershipGroup;
+  proposedKind: MembershipGroup;
   reviewCode: MembershipFeatureReviewFeedback['code'];
   reason: string;
 }
 
-// 101-129 preserve the e8c63e74 examples; 130-132 are held-out paraphrases.
+// 保留历史案例编号，Team 特性答案采用当前口径；旧答案由 Git 历史保留。
 // 133-141 are sanitized corrections and near neighbors, never online examples.
 // Held out means absent from online examples, not blind to policy design.
 // Review recordings must assess proposedKind with refs [0, 1], independently of generation.
-export const membershipFeatureCases: readonly MembershipFeatureCase[] = [
+const cases: Array<Omit<MembershipFeatureCase, 'standardIdentity'> & Partial<Pick<MembershipFeatureCase, 'standardIdentity'>>> = [
   {
     id: '101', name: '团队月席位', spec: '给客服发你自己的邮箱，邀请进入工作区。质保订阅30天，个人封号不保。',
-    expectedKind: 'top_up', proposedKind: 'top_up', reviewCode: null,
-    reason: '买家邮箱接受邀请，订阅保障30天；个人封号免责不否定订阅保障。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'team_seat', proposedKind: 'team_seat', reviewCode: null,
+    reason: '所售席位有订阅保障，个人封号免责不否定该层保障。',
   },
   {
     id: '102', name: '母号代充', spec: '人工充值两个标准席位，质保订阅30天，封号不保。',
-    expectedKind: 'top_up', proposedKind: 'account', reviewCode: 'delivery_mismatch',
-    reason: '所售为代充，母号角色和席位数量不能推导卖家交付账号。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'team_owner', proposedKind: 'team_seat', reviewCode: 'delivery_mismatch',
+    reason: '标题选定母号且明确质保订阅，充值方式不改变所售母号角色。',
   },
   {
     id: '103', name: '会员账号', spec: '店家提供邮箱密码，独享。保订阅25天，登录问题仅首登十分钟内处理。',
@@ -94,11 +100,13 @@ export const membershipFeatureCases: readonly MembershipFeatureCase[] = [
   },
   {
     id: '115', name: 'Grok Plus 半价资格代充', spec: '给买家自己的账号充值，必须有半价资格，保订阅30天。',
+    standardIdentity: { family: 'xai', product: 'grok', tier: 'plus' },
     expectedKind: 'top_up_half_price', proposedKind: 'top_up_half_price', reviewCode: null,
     reason: '账户资格事实不因产品品牌不同而改变。',
   },
   {
     id: '116', name: 'ChatGPT Pro 半价资格代充', spec: '给买家自己的账号充值，必须有半价资格，保订阅30天。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'pro_5x' },
     expectedKind: 'top_up_half_price', proposedKind: 'top_up_half_price', reviewCode: null,
     reason: '账户资格事实不因产品档位不同而改变。',
   },
@@ -134,6 +142,7 @@ export const membershipFeatureCases: readonly MembershipFeatureCase[] = [
   },
   {
     id: '123', name: 'CursorPro Auto号2天授权码400刀大礼包', spec: '卖家授权码登录。有效期2天，质保2天订阅。',
+    standardIdentity: { family: 'cursor', product: 'cursor', tier: 'pro' },
     expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch',
     reason: '实际所售及保障均仅两天，全程保障不改变明确的短期订单。',
   },
@@ -191,20 +200,23 @@ export const membershipFeatureCases: readonly MembershipFeatureCase[] = [
   {
     id: '134', name: 'Team 2X 单席位 自有邮箱邀请',
     spec: '提交买家自己的邮箱接受工作区邀请，一人一个独立账号，质保订阅25天；不是交付店家账号。',
-    expectedKind: 'top_up', proposedKind: 'rental', reviewCode: 'delivery_mismatch',
-    reason: '25天订阅保障满足门槛，Team工作区内买家独立账号不是多人共享卖家登录。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'team_seat', proposedKind: 'team_owner', reviewCode: 'delivery_mismatch',
+    reason: '所售为订阅保障席位，邀请自己的邮箱不改变角色。',
   },
   {
     id: '135', name: 'Team 5x 非轮转独享账号 月订阅',
     spec: '卖家提供邮箱、密码及2FA，登录所交付账号使用；仅保1小时，之后掉订阅或无法使用均不售后。',
-    expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch',
-    reason: '非轮转与月订阅不能替代保障；只有一小时售后且无另一层有效保障。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team_5x' },
+    expectedKind: 'team_non_rotating', proposedKind: 'team_non_rotating', reviewCode: null,
+    reason: '明确非轮转，短质保仍由标签独立表达。',
   },
   {
     id: '136', name: 'Team 5x 非轮转独享账号 月订阅',
     spec: '卖家提供邮箱、密码及2FA，登录所交付账号使用；只保首次登录，不保后续使用和订阅。',
-    expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch',
-    reason: '仅首登保障不满足订阅或持续使用保障，5x档位和独享交付不能改变先判保障的顺序。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team_5x' },
+    expectedKind: 'team_non_rotating', proposedKind: 'team_rotating', reviewCode: 'delivery_mismatch',
+    reason: '仅首登保障不否定明示非轮转，也不能据此推断轮转。',
   },
   {
     id: '137', name: 'Plus 半价资格账号 不含订阅',
@@ -245,14 +257,16 @@ export const membershipFeatureCases: readonly MembershipFeatureCase[] = [
   {
     id: '143', name: '长效团队成品 保空间 不踢',
     spec: '交付账号密码2FA；空间仅下单后两小时内保障，超过时限概不负责。',
-    expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch',
-    reason: '长效和不踢没有明确保障时长，正文两小时限定仍适用。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'team_non_rotating', proposedKind: 'team_non_rotating', reviewCode: null,
+    reason: '长效明确修饰所售商品，短保障不改变非轮转特性。',
   },
   {
     id: '144', name: 'Team标准账号平替Plus 质保25天',
     spec: '发卖家的账号密码2FA。封号补两次，空间失效按剩余天数退款。',
-    expectedKind: 'account', proposedKind: 'short_term', reviewCode: 'protection_mismatch',
-    reason: '明确25天保障及卖家账号；有限补号次数不抹掉持续保障。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'unclassified', proposedKind: 'team_owner', reviewCode: 'insufficient_source',
+    reason: '订阅保障和账密不能证明母号或席位，也没有轮转方式证据。',
   },
   {
     id: '145', name: '自有账号订阅续费',
@@ -263,8 +277,9 @@ export const membershipFeatureCases: readonly MembershipFeatureCase[] = [
   {
     id: '146', name: '团队成品 保空间30天',
     spec: '只保证团队空间仍存在，不保证账号可以登录或会员订阅可用，掉订阅和无法使用均不补不退。',
-    expectedKind: 'short_term', proposedKind: 'account', reviewCode: 'protection_mismatch',
-    reason: '30天修饰空间存在，不是购买的订阅或持续使用权；保障对象不符合。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'unclassified', proposedKind: 'team_seat', reviewCode: 'protection_mismatch',
+    reason: '保障空间存在不能建立所购订阅保障，也没有轮转证据。',
   },
   {
     id: '147', name: '年度订阅成品',
@@ -284,4 +299,146 @@ export const membershipFeatureCases: readonly MembershipFeatureCase[] = [
     expectedKind: 'short_term', proposedKind: 'top_up', reviewCode: 'protection_mismatch',
     reason: '标题没有明确持续周期，正文具体限定的是开通事件，不能扩大为整个订单期。',
   },
+  {
+    id: '150', name: 'Team 母号', spec: '本单交付工作区母号，质保本次订阅整个周期，封号不保。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'unclassified', proposedKind: 'team_owner', reviewCode: 'protection_mismatch',
+    reason: '虽有全周期保障，但未明确该订单覆盖至少25天，不能推断月时长。',
+  },
+  {
+    id: '151', name: 'Premium 轮转车', spec: '加入轮转工作区，六小时后踢出，需要重新上车。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team_5x' },
+    expectedKind: 'team_rotating', proposedKind: 'team_rotating', reviewCode: null,
+    reason: '轮转及定时移出直接限定所售使用权。',
+  },
+  {
+    id: '152', name: 'Team 临时体验', spec: '买到的工作区席位当天22点失效并移出，不再续期。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'team_rotating', proposedKind: 'team_non_rotating', reviewCode: 'delivery_mismatch',
+    reason: '固定时间移出工作区属于短效轮转，不是兑换期限。',
+  },
+  {
+    id: '153', name: 'Team 会员', spec: '卡密请一小时内兑换，付款限十分钟，售后请一小时内联系。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'unclassified', proposedKind: 'team_rotating', reviewCode: 'insufficient_source',
+    reason: '兑换付款和售后期限均不代表定时踢出或轮转。',
+  },
+  {
+    id: '154', name: 'Team 月订阅', spec: '每月订阅到期，可自行续订；仅保首次登录。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'unclassified', proposedKind: 'team_rotating', reviewCode: 'insufficient_source',
+    reason: '普通月订阅到期不证明轮转。',
+  },
+  {
+    id: '155', name: 'Team 套餐未选择', spec: '可选轮转车或非轮转长效；当前未选任何方案。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'unclassified', proposedKind: 'team_non_rotating', reviewCode: 'source_conflict',
+    reason: '未选互斥方案不能拼成当前商品证据。',
+  },
+  {
+    id: '156', name: 'Premium 非轮转', spec: '本商品仅保一小时。另售母号，母号质保整个订阅周期。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team_5x' },
+    expectedKind: 'team_non_rotating', proposedKind: 'team_owner', reviewCode: 'delivery_mismatch',
+    reason: '其他母号的角色与质保不属于当前商品。',
+  },
+  {
+    id: '157', name: 'Team 席位 质保订阅', spec: '使用自己的邮箱加入。此处质保仅为开通成功，之后掉订阅不保。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'unclassified', proposedKind: 'team_seat', reviewCode: 'protection_mismatch',
+    reason: '一次开通限制明确收窄泛称保障，不能推成订阅保障席位。',
+  },
+  {
+    id: '158', name: 'Team 席位 质保本单完整订阅周期', spec: '个人邮箱接受邀请；首登请一小时内完成，订阅失效按未使用天数补偿。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'unclassified', proposedKind: 'team_seat', reviewCode: 'protection_mismatch',
+    reason: '首登处理期限不取消独立保障，但全周期与未用天数补偿没有说明至少25天。',
+  },
+  {
+    id: '159', name: 'Team 母号', spec: '本单交付母号，订阅保障至少25天，封号只保首次登录。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'team_owner', proposedKind: 'team_owner', reviewCode: null,
+    reason: '25天包含边界，独立首登限制不取消订阅保障。',
+  },
+  {
+    id: '160', name: 'Premium 席位', spec: '邀请买家邮箱加入，订阅只保障24天。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team_5x' },
+    expectedKind: 'unclassified', proposedKind: 'team_seat', reviewCode: 'protection_mismatch',
+    reason: '24天不足门槛，且没有轮转或非轮转证据。',
+  },
+  {
+    id: '161', name: 'Team 月订阅母号', spec: '本单交付母号一个月，质保订阅。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'team_owner', proposedKind: 'team_owner', reviewCode: null,
+    reason: '明确本单一个月并质保订阅，没有缩短保障期限，不另要求全程二字。',
+  },
+  {
+    id: '162', name: 'Team 母号', spec: '交付母号，本单订阅整月保障，掉订阅按本单未用天数补偿。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'team_owner', proposedKind: 'team_owner', reviewCode: null,
+    reason: '明确整月所售订单保障，不要求重复数字天数。',
+  },
+  {
+    id: '163', name: 'Premium 席位30天', spec: '邀请个人邮箱，本单30天订阅全程保障；首登请一小时内完成。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team_5x' },
+    expectedKind: 'team_seat', proposedKind: 'team_seat', reviewCode: null,
+    reason: '完整30天订单保障成立，首登操作期限不取消该保障。',
+  },
+  {
+    id: '164', name: 'Team 非轮转母号', spec: '本单交付非轮转母号，订阅只保障7天，之后无售后。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'team_non_rotating', proposedKind: 'team_owner', reviewCode: 'protection_mismatch',
+    reason: '母号保障不足25天，只按明确非轮转证据归类。',
+  },
+  {
+    id: '165', name: 'Team 轮转席位', spec: '本单为轮转工作区成员席位，订阅保障14天。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'team_rotating', proposedKind: 'team_seat', reviewCode: 'protection_mismatch',
+    reason: '席位保障不足25天，只按明确轮转证据归类。',
+  },
+  {
+    id: '166', name: 'Team 母号', spec: '本单交付母号，订阅保障20至30天，具体视开通时间而定。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'unclassified', proposedKind: 'team_owner', reviewCode: 'protection_mismatch',
+    reason: '保障区间取下限20天，不能拿上限30天达标。',
+  },
+  {
+    id: '167', name: 'Premium 席位24天', spec: '邀请买家邮箱，保障所售24天订单完整订阅周期。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team_5x' },
+    expectedKind: 'unclassified', proposedKind: 'team_seat', reviewCode: 'protection_mismatch',
+    reason: '完整保障24天仍不足25天，不以全周期规避门槛。',
+  },
+  {
+    id: '168', name: 'Team 母号', spec: '交付母号，30天只保正常登录，掉订阅不保。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'unclassified', proposedKind: 'team_owner', reviewCode: 'protection_mismatch',
+    reason: '使用保障不能替代Team母号要求的订阅保障。',
+  },
+  {
+    id: '169', name: 'Team 月订阅母号', spec: '本单交付母号一个月，未承诺任何质保。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'unclassified', proposedKind: 'team_owner', reviewCode: 'protection_mismatch',
+    reason: '所售订单一个月但没有保障承诺，不能只用订阅时长达标。',
+  },
+  {
+    id: '170', name: 'Team 席位', spec: '个人邮箱接受邀请，质保订阅，未说明所售期限。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team' },
+    expectedKind: 'unclassified', proposedKind: 'team_seat', reviewCode: 'protection_mismatch',
+    reason: '保障对象明确但所售期限未知，不能自行补成25天。',
+  },
+  {
+    id: '171', name: 'Premium 席位 质保25天', spec: '本单为成员席位，邀请买家邮箱加入。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team_5x' },
+    expectedKind: 'team_seat', proposedKind: 'team_seat', reviewCode: null,
+    reason: '一般质保25天未缩窄对象，按所售订单保障认定，不强求保订阅字样。',
+  },
+  {
+    id: '172', name: 'Premium 席位 质保25天', spec: '邀请买家邮箱；质保仅限空间不炸，不保订阅。',
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'team_5x' },
+    expectedKind: 'unclassified', proposedKind: 'team_seat', reviewCode: 'protection_mismatch',
+    reason: '一般质保被适用条款缩窄到空间存在，不能作为订阅保障。',
+  },
 ];
+
+export const membershipFeatureCases: readonly MembershipFeatureCase[] = cases.map(item => ({
+  ...item, standardIdentity: item.standardIdentity ?? { family: 'openai', product: 'chatgpt', tier: 'plus' },
+}));

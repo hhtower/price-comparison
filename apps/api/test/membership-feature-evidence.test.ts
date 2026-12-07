@@ -6,9 +6,9 @@ import { estimateStandardizationRequest, readStandardizationRequestLimits } from
 import { planTagReviewRequests } from '../src/ai/tag-review-planner.js';
 
 const inputs = [
-  { id: '70000000000000001', name: '会员', spec: '商家账号，订阅1个月，保订阅。',
+  { id: '70000000000000001', standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'plus' }, name: '会员', spec: '商家账号，订阅1个月，保订阅。',
     sourceData: { evidence: '完整原文\n保订阅28天', category: '分类标签', selected: { warranty: '28天' } } },
-  { id: '8', name: '共享会员', spec: '同一账号多人共用，保使用25天。' },
+  { id: '8', standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'plus' }, name: '共享会员', spec: '同一账号多人共用，保使用25天。' },
 ];
 const proposals = { items: inputs.map(({ id }) => ({ id, membershipKind: 'account' as const, refs: [0, 1], tags: [] })) };
 
@@ -35,7 +35,7 @@ test('feature evidence removes category metadata, preserves complete original li
 });
 
 test('invalid, blank, duplicate or missing references cannot enter either stage', () => {
-  const source = [{ id: '7', name: '会员', spec: '' }];
+  const source = [{ id: '7', standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'plus' }, name: '会员', spec: '' }];
   for (const refs of [undefined, [], [1], [-1], [99], [0, 0], [0.5], ['0'], [0, 1, 2, 3]]) {
     assert.throws(() => parseMembershipFeatureResponse(JSON.stringify({ items: [{ id: '1', refs, membershipKind: 'account' }] }), source));
     assert.throws(() => buildMembershipFeatureReviewRequest(source, {
@@ -57,7 +57,7 @@ test('feature request estimates match tested sampling and output budgets and cap
   assert.equal(built.maxOutputTokens, 8192);
   assert.equal(estimateStandardizationRequest(built, limits).outputReserveTokens, 8192);
   assert.equal(estimateStandardizationRequest(built, { ...limits, outputReserveTokens: 256 }).outputReserveTokens, 256);
-  const many = Array.from({ length: 7 }, (_, i) => ({ id: String(i + 1), name: '会员', spec: '保订阅25天' }));
+  const many = Array.from({ length: 7 }, (_, i) => ({ id: String(i + 1), standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'plus' }, name: '会员', spec: '保订阅25天' }));
   const candidates = { items: many.map(({ id }) => ({ id, membershipKind: 'account' as const, refs: [0], tags: [] })) };
   const groups = planTagReviewRequests({ model: 'mock', inputs: many, proposals: candidates, membershipFeatures: true }, limits);
   assert.deepEqual(groups.map(group => group.request.inputs.length), [3, 3, 1]);

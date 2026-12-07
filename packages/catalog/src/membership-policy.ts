@@ -1,10 +1,16 @@
 
 const BASE_MEMBERSHIP_KINDS = ['account', 'top_up', 'rental', 'short_term'] as const;
 type BaseMembershipKind = typeof BASE_MEMBERSHIP_KINDS[number];
+export const TEAM_MEMBERSHIP_KINDS = ['team_owner', 'team_seat', 'team_rotating', 'team_non_rotating'] as const;
+const TEAM_MEMBERSHIP_LABELS = {
+  team_owner: '母号', team_seat: '席位',
+  team_rotating: '轮转（短效）', team_non_rotating: '非轮转（长效）',
+} as const;
+export const TEAM_MEMBERSHIP_IDENTITIES = ['team', 'team_5x'].map(tier => ({ family: 'openai', product: 'chatgpt', tier }));
 export const MEMBERSHIP_BRANCH_PARENTS = { top_up_half_price: 'top_up' } as const satisfies Record<string, BaseMembershipKind>;
-export const MEMBERSHIP_KINDS = BASE_MEMBERSHIP_KINDS.flatMap(kind => [kind,
+export const MEMBERSHIP_KINDS = [...BASE_MEMBERSHIP_KINDS.flatMap(kind => [kind,
   ...(Object.keys(MEMBERSHIP_BRANCH_PARENTS) as Array<keyof typeof MEMBERSHIP_BRANCH_PARENTS>)
-    .filter(branch => MEMBERSHIP_BRANCH_PARENTS[branch] === kind)]);
+    .filter(branch => MEMBERSHIP_BRANCH_PARENTS[branch] === kind)]), ...TEAM_MEMBERSHIP_KINDS];
 export type MembershipKind = typeof MEMBERSHIP_KINDS[number];
 export const MEMBERSHIP_GROUPS = [...MEMBERSHIP_KINDS, 'unclassified'] as const;
 export type MembershipGroup = typeof MEMBERSHIP_GROUPS[number];
@@ -17,6 +23,10 @@ export const AI_MEMBERSHIP_TIERS: Readonly<Record<string, readonly string[]>> = 
 };
 export const MEMBERSHIP_POLICY_VERSION = 'ai-membership-20261110-v3';
 type Identity = { family: string; product: string; tier: string };
+export function isTeamMembership(identity: Identity | undefined): boolean {
+  return TEAM_MEMBERSHIP_IDENTITIES.some(candidate => identity && candidate.family === identity.family
+    && candidate.product === identity.product && candidate.tier === identity.tier);
+}
 export const MEMBERSHIP_BRANCH_POLICIES: readonly {
   identity: Identity; parent: BaseMembershipKind; defaultLabel: string;
   branches: readonly { kind: keyof typeof MEMBERSHIP_BRANCH_PARENTS; label: string }[];
@@ -28,6 +38,8 @@ export const MEMBERSHIP_BRANCH_POLICIES: readonly {
 export function membershipGroupingVersion(): string {
   return `${MEMBERSHIP_POLICY_VERSION}:${JSON.stringify({
     parents: MEMBERSHIP_BRANCH_PARENTS, policies: MEMBERSHIP_BRANCH_POLICIES,
+    team: { identities: TEAM_MEMBERSHIP_IDENTITIES, kinds: TEAM_MEMBERSHIP_KINDS,
+      unclassified: 'team_rotating', subscriptionMinimumDays: 25 },
   })}`;
 }
 
@@ -42,7 +54,7 @@ export function membershipDescendants(kind: MembershipKind): MembershipKind[] {
 
 export function isNewcomerMembership(kind: MembershipGroup | null | undefined): boolean {
   const base = membershipBaseKind(kind);
-  return base === 'account' || base === 'top_up';
+  return base === 'account' || base === 'top_up' || base === 'team_owner' || base === 'team_seat';
 }
 
 export function newcomerMembershipKinds(): MembershipKind[] {
@@ -55,8 +67,10 @@ export function membershipBranches(identity: Identity | undefined) {
 }
 
 export function membershipGroupKinds(identity: Identity | undefined): MembershipGroup[] {
+  if (isTeamMembership(identity)) return [...TEAM_MEMBERSHIP_KINDS, 'unclassified'];
   const enabled = new Set(membershipBranches(identity).flatMap(policy => policy.branches.map(branch => branch.kind)));
-  return MEMBERSHIP_GROUPS.filter(kind => !(kind in MEMBERSHIP_BRANCH_PARENTS) || enabled.has(kind as keyof typeof MEMBERSHIP_BRANCH_PARENTS));
+  return MEMBERSHIP_GROUPS.filter(kind => (!identity || !Object.hasOwn(TEAM_MEMBERSHIP_LABELS, kind))
+    && (!(kind in MEMBERSHIP_BRANCH_PARENTS) || enabled.has(kind as keyof typeof MEMBERSHIP_BRANCH_PARENTS)));
 }
 
 export function membershipFilterKinds(kind: MembershipGroup, identity: Identity | undefined): MembershipGroup[] {
@@ -77,6 +91,7 @@ export function membershipSelections(kinds: readonly MembershipGroup[], identity
 export function normalizeMembershipSelection(kinds: readonly MembershipGroup[], identity: Identity | undefined): MembershipGroup[] {
   const available = membershipGroupKinds(identity);
   const selected = new Set(kinds.flatMap(kind => {
+    if (!available.includes(kind) && (isTeamMembership(identity) || Object.hasOwn(TEAM_MEMBERSHIP_LABELS, kind))) return [];
     const group = available.includes(kind) ? kind : MEMBERSHIP_BRANCH_PARENTS[kind as keyof typeof MEMBERSHIP_BRANCH_PARENTS];
     return membershipFilterKinds(group, identity);
   }));
@@ -93,6 +108,7 @@ export function isAiMembership(identity: Identity): boolean {
 }
 
 export function membershipKindLabel(kind: MembershipGroup, identity?: Identity): string {
+  if (Object.hasOwn(TEAM_MEMBERSHIP_LABELS, kind)) return TEAM_MEMBERSHIP_LABELS[kind as keyof typeof TEAM_MEMBERSHIP_LABELS];
   const base = membershipBaseKind(kind) as BaseMembershipKind | 'unclassified';
   const label = { account: '成品号', top_up: '代充',
     rental: '租号', short_term: '短期', unclassified: '未分类' }[base];
@@ -106,6 +122,10 @@ export function membershipKindLabel(kind: MembershipGroup, identity?: Identity):
 }
 
 export function membershipSearchKinds(term: string): MembershipKind[] {
+  if (/非轮转|长效/u.test(term)) return ['team_non_rotating'];
+  if (/轮转|短效/u.test(term)) return ['team_rotating'];
+  if (/母号/u.test(term)) return ['team_owner'];
+  if (/席位/u.test(term)) return ['team_seat'];
   for (const policy of MEMBERSHIP_BRANCH_POLICIES) {
     if (!term.includes(membershipKindLabel(policy.parent))) continue;
     const branch = policy.branches.find(branch => term.includes(branch.label));
@@ -125,5 +145,17 @@ export function membershipSearchPattern(): string {
     const labels = [policy.defaultLabel, ...policy.branches.map(branch => branch.label)].map(escape).join('|');
     return [`(?:需)?(?:${labels})(?:号)?\\s*${parent}`, `${parent}\\s*[·]?\\s*(?:需)?(?:${labels})`];
   });
-  return [...new Set(branches), '成品账号|成品帐号|现成账号|成品号|代充|充值|租号(?:\\s*[（(]\\s*(?:共享|合租)\\s*[）)])?|共享|合租|短期|\\b(?:ready\\s+account|account\\s+ready|top[ -]?up|shared(?:\\s+access)?)\\b'].join('|');
+  return ['(?:·\\s*)?(?:非轮转(?:[（(]长效[）)])?|轮转(?:[（(]短效[）)])?|(?:母号|席位)(?:[（(]质保订阅[）)])?|长效|短效)',
+    ...new Set(branches), '成品账号|成品帐号|现成账号|成品号|代充|充值|租号(?:\\s*[（(]\\s*(?:共享|合租)\\s*[）)])?|共享|合租|短期|\\b(?:ready\\s+account|account\\s+ready|top[ -]?up|shared(?:\\s+access)?)\\b'].join('|');
+}
+
+export function isTeamMembershipSearch(text: string, identity?: Identity): boolean {
+  if (identity) return isTeamMembership(identity);
+  const query = text.normalize('NFKC');
+  if (/\b(?:chat\s*gpt|gpt|openai|codex)\s+(?:team|business|premium)\b/iu.test(query)
+    && !/\b(?:claude|anthropic|gemini|grok|cursor)\b/iu.test(query)) return true;
+  const pattern = new RegExp(membershipSearchPattern(), 'giu');
+  const terms = query.match(pattern) ?? [];
+  return terms.length > 0 && !query.replace(pattern, '').trim()
+    && terms.every(term => membershipSearchKinds(term).every(kind => (TEAM_MEMBERSHIP_KINDS as readonly string[]).includes(kind)));
 }

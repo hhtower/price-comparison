@@ -137,6 +137,7 @@ test('general requests preserve raw source conditions while responses reject eve
 
 test('tag projection preserves full raw conditions but excludes operational data without changing membership input', () => {
   const input = { id: '1', name: 'Account', spec: 'selected', category: 'AI', description: 'body\n'.repeat(5000),
+    standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'plus' },
     evidence: 'original evidence', details: { limitation: 'only selected SKU', price: 8 }, warranty: 'first login only; no ban cover',
     sourceData: { evidence: 'second original body', content: 'full content', warranty_info: 'within one hour',
       selectedOptions: [{ name: 'duration', value: 'one month', stock: 4, access_token: 'secret' }],
@@ -154,7 +155,7 @@ test('tag projection preserves full raw conditions but excludes operational data
   assert.equal(sent.sourceData.content, 'full content');
   assert.equal(sent.sourceData.warranty_info, 'within one hour');
   assert.deepEqual(sent.sourceData.selectedOptions, [{ name: 'duration', value: 'one month' }]);
-  for (const key of ['shopText', 'taskId', 'price', 'inventory']) assert.equal(Object.hasOwn(sent, key), false);
+  for (const key of ['shopText', 'taskId', 'price', 'inventory', 'standardIdentity']) assert.equal(Object.hasOwn(sent, key), false);
   for (const key of ['price', 'stock', 'ratingText', 'API-Key', 'authorization']) assert.equal(Object.hasOwn(sent.sourceData, key), false);
   const featureLines = JSON.parse(buildMembershipFeatureRequest([input], 'mock').messages[1]!.content).inputs[0].lines;
   for (const text of ['second original body', 'full content', 'within one hour', 'one month']) {

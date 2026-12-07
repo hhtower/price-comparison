@@ -1,7 +1,7 @@
 import { PURCHASE_GUIDE_CONTENT as guide, PURCHASE_GUIDE_FIELDS, PURCHASE_GUIDE_GROUPS } from '@price-comparison/catalog/purchase-guide-content';
 import { standardProductDisplayName } from '@price-comparison/catalog/catalog-display';
 import { CATALOG_SEO_CONTENT, PRODUCT_SEO_CONTENT } from '@price-comparison/catalog/seo-content';
-import { MEMBERSHIP_GROUPS, membershipKindLabel, type MembershipGroup } from '@price-comparison/catalog/membership-policy';
+import { MEMBERSHIP_GROUPS, membershipGroupKinds, membershipKindLabel, type MembershipGroup } from '@price-comparison/catalog/membership-policy';
 import type { FastifyAdapter } from '@nestjs/platform-fastify';
 import { decodeCatalogCursor } from '../catalog/catalog.repository.js';
 import type { CatalogOffer, CatalogPage, PublicCatalogProduct, PublicCatalogProducts } from '../catalog/catalog.repository.js';
@@ -182,7 +182,7 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
       const product = await options.getProduct(id);
       if (!product) return missing();
       if (product.mergedIntoId) return reply.code(308).redirect(productPagePath(product.mergedIntoId, pageNumber, membershipKind));
-      if (membershipKind && !product.isAiMembership) return missing();
+      if (membershipKind && (!product.isAiMembership || !membershipGroupKinds(product.identity).includes(membershipKind))) return missing();
       const catalog = await options.getCatalog({ standardProductId: id, detailKind: 'offers', detailPage: pageNumber - 1, detailPageSize: PRODUCT_PAGE_SIZE, currency: 'CNY', offerSort: 'price',
         ...(membershipKind ? { membershipKinds: [membershipKind] } : {}) });
       const item = catalog.items[0];

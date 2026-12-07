@@ -246,7 +246,7 @@ export class ProductsRepository {
       const source = await tx.selectFrom('shops').select(['id', 'url', 'protocol', 'platform', 'enabled', 'deleted_at'])
         .where('id', '=', product.shop_id).executeTakeFirstOrThrow();
       const payload = membershipCorrectionPayload(product);
-      const evidence = encodeMembershipFeatureInput(payload).lines.filter(line => {
+      const evidence = encodeMembershipFeatureInput({ ...payload, standardIdentity: identity }).lines.filter(line => {
         if (!line.text.trim() || line.path.length > 250) return false;
         try { validateTagCitations([{ path: line.path, quote: line.text }], payload); return true; }
         catch { return false; }
@@ -255,7 +255,7 @@ export class ProductsRepository {
         productId: String(id), name: product.name,
         standardProduct: { id: String(target.id), name: target.name },
         membershipKind: readCurrentMembershipFeatures(product.membership_features, { ...product,
-          shop_url: source.url, shop_protocol: source.protocol, shop_platform: source.platform })?.decision.kind ?? null,
+          shop_url: source.url, shop_protocol: source.protocol, shop_platform: source.platform }, identity)?.decision.kind ?? null,
         allowedKinds: membershipGroupKinds(identity).filter(kind => kind !== 'unclassified'),
         version: { contentVersion: String(product.content_version), fingerprint: product.content_fingerprint, revision: String(product.standardization_revision) },
         contextFingerprint: assignmentContextFingerprint({ product, source, member, target }),

@@ -6,10 +6,10 @@ import { DomainValidationError } from '../common/errors.js';
 import { buildCursorPage, normalizePageRequest, type PageRequest } from '../common/pagination.js';
 import type { AiJobStatus, AiJobType, DatabaseSchema, JsonValue } from '../database/types.js';
 import { currentManualDecision, currentUnclassifiedQuery } from './ai-retry-pool.js';
-import { currentAttributeMemberHistory, currentTagMemberSource } from './tag-extraction-jobs.js';
+import { currentAttributeMemberHistory, currentTagMemberSource, currentMembershipFeatureIdentity } from './tag-extraction-jobs.js';
 import { hasUsableOffer } from './offer-eligibility.js';
-import { currentMembershipKind } from '../standardization/membership-classification.js';
-import { hasLostMemberRequest, lostBatchRequest } from './request-outcome.js';
+import { currentMembershipKind, membershipFeatureKind } from '../standardization/membership-classification.js';
+import { hasLostMemberRequest, hasUncertainMemberRequest, lostBatchRequest } from './request-outcome.js';
 import { currentSourceChangeReuse } from '../standardization/decision-history.js';
 
 export interface TaskQueueFilter extends PageRequest { status?: string; jobType?: string; scopeShopId?: bigint; totalOnly?: boolean }
@@ -193,9 +193,15 @@ async function readAttributeTaskQueue(db:Kysely<DatabaseSchema>,input:TaskQueueF
      and is_ai_membership(standard.canonical_family,standard.canonical_product,standard.canonical_tier)
  )` : undefined;
  const currentSource=(member:'m'|'newer')=>sql<boolean>`${currentTagMemberSource(member, warrantyEligible)}
+   ${input.jobType==='membership_features'?sql`and (exists(
+     select 1 from standard_product_members a join standard_products standard on standard.id=a.standard_product_id
+     where a.product_id=p.id and ${currentMembershipFeatureIdentity(member)})
+     or coalesce(${sql.ref(`${member}.output`)}->>'reasonCode',${sql.ref(`${member}.reason_code`)})='request_outcome_unknown'
+     or ${hasUncertainMemberRequest(member)})`:sql``}
    ${input.jobType==='text_review'?sql`and ${sql.ref(`${member}.payload`)}->'shopText'->>'hash'=${capture}->>'hash'`:sql``}`;
  const currentFeatures = input.jobType === 'membership_features' ? sql<boolean>`coalesce(
-   ${currentMembershipKind('p','s')} is not null
+   exists(select 1 from standard_product_members a join standard_products standard on standard.id=a.standard_product_id
+     where a.product_id=p.id and ${membershipFeatureKind(currentMembershipKind('p','s'), 'standard')} is not null)
    and jsonb_typeof(p.membership_features->'tags')='array'
    and jsonb_typeof(p.membership_features->'rejectedNames')='array'
    and not exists(select 1 from jsonb_array_elements(case when jsonb_typeof(p.membership_features->'tags')='array'
@@ -274,7 +280,7 @@ async function readAttributeTaskQueue(db:Kysely<DatabaseSchema>,input:TaskQueueF
       select 1 from products p join shops s on s.id=p.shop_id
       where p.id=m.product_id and ${eligible}
         and m.content_version=p.content_version and m.standardization_revision=p.standardization_revision
-        and m.fingerprint=p.content_fingerprint and ${currentTagMemberSource('m')}
+        and m.fingerprint=p.content_fingerprint and ${currentSource('m')}
     )`:sql``}
  `:sql`
    join products p on p.id=m.product_id join shops s on s.id=p.shop_id

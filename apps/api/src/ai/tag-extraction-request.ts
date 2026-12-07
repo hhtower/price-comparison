@@ -23,6 +23,7 @@ export interface TagExtractionResponse {
 export interface TagExtractionInput {
   id: string;
   name: string;
+  standardIdentity?: { family: string; product: string; tier: string };
   spec?: string | null;
   category?: string | null;
   sourceData?: unknown;

@@ -35,9 +35,9 @@ const filters = {
   priceMax: money.optional(),
   tags: z.array(tag).max(50).optional(),
   membershipKinds: z.array(z.enum(MEMBERSHIP_GROUPS)).min(1).max(MEMBERSHIP_GROUPS.length).optional()
-    .describe('AI membership query groups. top_up is top-up; products with an eligibility branch distinguish general top-ups from top_up_half_price. Select both for all top-ups. unclassified selects offers without a valid classification. Explicit groups override newcomer scope.'),
+    .describe('ChatGPT Team/Premium use team_owner (subscription-protected owner account), team_seat (subscription-protected member seat), team_rotating (rotating or fixed-time temporary access), and team_non_rotating (explicit long-lived/non-rotating access). Other AI memberships use account, top_up, top_up_half_price, rental or short_term. Select both top_up and top_up_half_price for all top-ups. unclassified selects offers without a valid classification. Explicit groups override newcomer scope.'),
   newcomer: z.boolean().optional()
-    .describe('When true, AI memberships must be account, top_up or top_up_half_price; other products are unaffected. No rental or short-term fallback.'),
+    .describe('When true, ChatGPT Team/Premium must be team_owner or team_seat; other AI memberships must be account, top_up or top_up_half_price. Non-AI products are unaffected. No fallback to other categories.'),
 };
 const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 

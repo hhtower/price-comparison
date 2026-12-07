@@ -57,6 +57,7 @@ async function fixture(kind: 'manual_full' | AttributeJobType = 'manual_full') {
     pipeline_versions: jsonb(pipelineVersionSnapshot('mock')),
   }).returningAll().executeTakeFirstOrThrow();
   const payload = { id: String(product.id), name: product.name, spec: product.spec, warrantyEligible: true,
+    ...(kind === 'membership_features' ? { standardIdentity: { family: 'openai', product: 'chatgpt', tier: 'plus' } } : {}),
     shopSource: { url: shop.url, protocol: shop.protocol, platform: shop.platform } };
   await db.insertInto('ai_job_inputs').values({
     job_id: job.id, input_id: product.id, fingerprint: product.content_fingerprint,
@@ -201,6 +202,59 @@ async function manualAttributeRetry(f: Fixture, kind: AttributeJobType) {
   return (kind === 'tag_extraction' ? createManualTagJob : createManualMembershipFeatureJob)(db, {
     ...scope, requestId: randomUUID(), previewDigest: preview.previewDigest,
   });
+}
+
+for (const identity of ['missing', 'changed'] as const) {
+  for (const outcome of ['stored', 'unknown', 'unresolved'] as const) {
+    test(`membership unknown safety survives ${identity} identity with ${outcome} outcome`, async () => {
+      const f = await fixture('membership_features');
+      if (outcome === 'stored') {
+        await changeVersions(f, { membershipFeaturePrompt: 'before-identity-context', reviewWorkflow: 'older' });
+        await db.updateTable('ai_jobs').set({ status: 'failed' }).where('id', '=', f.job.id).execute();
+        await db.updateTable('ai_job_input_members').set({
+          status: 'failed', reason_code: 'request_outcome_unknown',
+          output: jsonb({ outcome: 'failed', reasonCode: 'request_outcome_unknown' }),
+        }).where('job_id', '=', f.job.id).execute();
+      } else {
+        await unmaterializedRequest(f, outcome);
+      }
+      if (identity === 'missing') {
+        const frozen = await db.selectFrom('ai_job_inputs').select('payload').where('job_id', '=', f.job.id).executeTakeFirstOrThrow();
+        const { standardIdentity: _identity, ...payload } = frozen.payload as Record<string, JsonValue>;
+        await db.updateTable('ai_job_inputs').set({ payload: jsonb(payload) }).where('job_id', '=', f.job.id).execute();
+        await db.updateTable('ai_job_input_members').set({ payload: jsonb(payload) }).where('job_id', '=', f.job.id).execute();
+      } else {
+        await db.updateTable('standard_products').set({ canonical_tier: 'team' })
+          .where('id', 'in', db.selectFrom('standard_product_members').select('standard_product_id')
+            .where('product_id', '=', f.product.id)).execute();
+      }
+      for (const status of ['all', 'attention']) {
+        const scope = { jobType: 'membership_features', status, scopeShopId: f.shop.id };
+        const queue = await readAiTaskQueue(db, scope);
+        assert.equal(queue.summary.currentReasons!.request_outcome_unknown, 1);
+        assert.equal(queue.summary.pendingProducts, 0);
+        assert.equal(queue.summary.coveredProducts, 0);
+        assert.deepEqual(await readAiTaskQueue(db, { ...scope, totalOnly: true }),
+          { ...queue, summary: { total: queue.summary.total } });
+      }
+      await assert.rejects(autoAttribute(f, 'membership_features'), emptyScope);
+      const pending = await createManualMembershipFeatureJob(db, { allPending: true, model: 'mock', requestId: randomUUID() });
+      const prepare = await db.selectFrom('ai_job_batches').select('id').where('job_id', '=', pending.id)
+        .where('step', '=', 'prepare').executeTakeFirstOrThrow();
+      const claim = { workerId: 'unknown-safety-test', attempt: 1n, token: randomUUID() };
+      await db.updateTable('ai_job_batches').set({
+        status: 'running', claimed_by: claim.workerId, attempts: claim.attempt, claim_token: claim.token,
+        lease_until: new Date(Date.now() + 60_000),
+      }).where('id', '=', prepare.id).execute();
+      await prepareAllPendingTagJob(db, prepare.id, claim);
+      assert.equal((await db.selectFrom('ai_job_input_members').select('product_id')
+        .where('job_id', '=', pending.id).where('product_id', '=', f.product.id).execute()).length, 0);
+      const retry = await manualAttributeRetry(f, 'membership_features');
+      await new AiRepository(db).cancelJob(retry.id);
+      await assert.rejects(autoAttribute(f, 'membership_features'), emptyScope);
+      assert.equal((await history(f)).summary.currentReasons!.request_outcome_unknown, 1);
+    });
+  }
 }
 
 for (const kind of ['tag_extraction', 'membership_features'] as const) {

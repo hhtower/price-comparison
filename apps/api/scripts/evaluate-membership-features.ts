@@ -44,7 +44,7 @@ export function evaluateMembershipFeatures(recording: unknown) {
 
   const cases = membershipFeatureCases.map(fixture => {
     const record = records.get(fixture.id);
-    const input = [{ id: fixture.id, name: fixture.name, spec: fixture.spec }];
+    const input = [{ id: fixture.id, name: fixture.name, spec: fixture.spec, standardIdentity: fixture.standardIdentity }];
     const expectedVerdict = fixture.expectedKind === fixture.proposedKind;
     const protocolErrors: Array<{ stage: 'generation' | 'review'; message: string }> = [];
     let generation: ReturnType<typeof parseMembershipFeatureResponse>['items'][number] | null = null;

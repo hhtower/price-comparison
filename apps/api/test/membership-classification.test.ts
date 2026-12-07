@@ -15,6 +15,20 @@ test('approved feature snapshot is bound to current evidence and revision', () =
   assert.equal(readCurrentMembershipFeatures({ ...snapshot, policyVersion: 'old' }, product), null);
 });
 
+test('current feature reads reject removed or out-of-scope categories for the assigned identity', () => {
+  const team = { family: 'openai', product: 'chatgpt', tier: 'team' };
+  const plus = { ...team, tier: 'plus' };
+  const old = buildMembershipFeatures([], product, [], 'account');
+  const current = buildMembershipFeatures([], product, [], 'team_non_rotating');
+  assert.equal(readCurrentMembershipFeatures(old, product, team), null);
+  assert.equal(readCurrentMembershipFeatures(current, product, team)?.decision.kind, 'team_non_rotating');
+  assert.equal(readCurrentMembershipFeatures(current, product, plus), null);
+  assert.equal(readCurrentMembershipFeatures(old, product, plus)?.decision.kind, 'account');
+  const eligibility = buildMembershipFeatures([], product, [], 'top_up_half_price');
+  assert.equal(readCurrentMembershipFeatures(eligibility, product, { family: 'google', product: 'gemini', tier: 'pro' })
+    ?.decision.kind, 'top_up_half_price');
+});
+
 test('source binding is required and cannot be bypassed by old snapshots or incomplete callers', () => {
   const snapshot = buildMembershipFeatures([], product, [], 'account');
   const { source: _source, ...withoutSource } = snapshot;
@@ -69,4 +83,20 @@ test('legacy top-up snapshots require eligibility review while other feature sna
   assert.equal(readCurrentMembershipFeatures(snapshot, product)?.decision.kind, 'top_up');
   assert.equal(readCurrentMembershipFeatures({ ...snapshot, topUpPolicyVersion: 'old' }, product), null);
   assert.equal(readCurrentMembershipFeatures(buildMembershipFeatures([], product, [], 'account'), product)?.decision.kind, 'account');
+});
+
+test('only owner and seat snapshots require the current subscription protection policy', () => {
+  for (const kind of ['team_owner', 'team_seat'] as const) {
+    const snapshot = buildMembershipFeatures([], product, [], kind);
+    assert.equal(Reflect.get(snapshot, 'teamSubscriptionPolicyVersion'), 'team-subscription-protection-20261207-v1');
+    assert.equal(readCurrentMembershipFeatures(snapshot, product)?.decision.kind, kind);
+    for (const version of [undefined, null, '', 'old', 1]) {
+      assert.equal(readCurrentMembershipFeatures({ ...snapshot, teamSubscriptionPolicyVersion: version }, product), null);
+    }
+  }
+  for (const kind of ['account', 'top_up', 'top_up_half_price', 'rental', 'short_term', 'team_rotating', 'team_non_rotating'] as const) {
+    const snapshot = buildMembershipFeatures([], product, [], kind);
+    assert.equal(Object.hasOwn(snapshot, 'teamSubscriptionPolicyVersion'), false);
+    assert.equal(readCurrentMembershipFeatures(snapshot, product)?.decision.kind, kind);
+  }
 });
