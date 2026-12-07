@@ -1,9 +1,10 @@
-import { ANALYTICS_PAGES, PAGE_ACTIONS, validReferenceContext, validStandardProductId } from '../../api/src/analytics/analytics-contract.ts';
+import { ANALYTICS_PAGES, PAGE_ACTIONS, validAnalyticsChannel, validReferenceContext, validStandardProductId } from '../../api/src/analytics/analytics-contract.ts';
 const SESSION_IDLE_MS = 30 * 60 * 1000;
 const VISITOR_TTL_MS = 365 * 86400000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const VISITOR_KEY = 'price-radar:visitor';
 const SESSION_KEY = 'price-radar:session';
+const CHANNEL_KEY = 'price-radar:channel';
 function id() {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   bytes[6] = (bytes[6] & 15) | 64; bytes[8] = (bytes[8] & 63) | 128;
@@ -26,17 +27,46 @@ export function createVisitTracker() {
   let current = null;
   let visitor = null;
   let session = null;
-  function identities() {
+  let attribution = null;
+  let entryCode = null;
+  function readAttribution() {
+    try { return JSON.parse(sessionStorage.getItem(CHANNEL_KEY)) || attribution; } catch { return attribution; }
+  }
+  function entryChannel() {
+    const values = new URLSearchParams(location.search).getAll('c');
+    const next = values.length === 1 && validAnalyticsChannel(values[0]) ? values[0] : undefined;
+    if (entryCode === next) return undefined;
+    const initial = entryCode === null;
+    entryCode = next;
+    if (initial && next) {
+      const navigation = performance.getEntriesByType?.('navigation')[0];
+      if (navigation?.type === 'reload' || navigation?.type === 'back_forward') return undefined;
+      let internal = false;
+      try { internal = Boolean(document.referrer) && new URL(document.referrer).origin === location.origin; } catch { /* 无有效来源。 */ }
+      // 刷新、历史恢复及站内导航不把地址栏残留的代码当作新广告点击。
+      if (readAttribution()?.entry === next && (navigation?.type !== 'navigate' || internal)) return undefined;
+    }
+    return next;
+  }
+  function saveAttribution(channel) {
+    attribution = { channel, entry: entryCode, at: Date.now() };
+    try { sessionStorage.setItem(CHANNEL_KEY, JSON.stringify(attribution)); } catch { /* 存储受限时保留本页归因。 */ }
+  }
+  function identities(entry, expired) {
     const now = Date.now();
     const savedVisitor = read(VISITOR_KEY) || visitor;
     visitor = validIdentity(savedVisitor) && now - savedVisitor.at < VISITOR_TTL_MS ? savedVisitor : { id: id(), at: now };
     const savedSession = read(SESSION_KEY) || session;
     session = { id: validIdentity(savedSession) && now - savedSession.at < SESSION_IDLE_MS ? savedSession.id : id(), at: now };
+    const savedChannel = readAttribution();
+    const channel = entry ?? (!expired && Number.isFinite(savedChannel?.at)
+      && savedChannel.at <= now && now - savedChannel.at < SESSION_IDLE_MS && validAnalyticsChannel(savedChannel.channel) ? savedChannel.channel : undefined);
+    saveAttribution(channel);
     write(VISITOR_KEY, visitor); write(SESSION_KEY, session);
-    return { visitorId: visitor.id, sessionId: session.id };
+    return { visitorId: visitor.id, sessionId: session.id, ...(channel ? { channel } : {}) };
   }
-  function newVisit(page) {
-    const identity = identities();
+  function newVisit(page, entry = entryChannel(), expired = false) {
+    const identity = identities(entry, expired);
     return { ...identity, visitId: id(), page, ...categories(), activeMs: 0, actions: [], tick: Date.now(), lastActivity: Date.now(), visible: document.visibilityState !== 'hidden' };
   }
   function accrue() {
@@ -51,7 +81,7 @@ export function createVisitTracker() {
     const { tick, lastActivity, visible, ...payload } = current;
     current.actions = [];
     try {
-      // No credentials, URLs, user input or raw UA can enter this fixed payload.
+      // 仅允许短渠道码，禁止上报完整网址、凭据、用户输入或原始 UA。
       void fetch('/api/analytics/collect', { method: 'POST', credentials: 'omit', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...payload, activeMs: Math.floor(payload.activeMs) }) }).catch(() => {});
     } catch { /* Telemetry must never interrupt the consumer flow. */ }
   }
@@ -59,11 +89,14 @@ export function createVisitTracker() {
     if (!current || document.visibilityState === 'hidden') return;
     accrue();
     const saved = read(SESSION_KEY);
-    if (Date.now() - current.lastActivity >= SESSION_IDLE_MS || validIdentity(saved) && saved.id !== current.sessionId) {
-      const page = current.page; send(); current = newVisit(page); send();
+    const entry = entryChannel();
+    const expired = Date.now() - current.lastActivity >= SESSION_IDLE_MS;
+    if (expired || validIdentity(saved) && saved.id !== current.sessionId || entry && entry !== current.channel) {
+      const page = current.page; send(); current = newVisit(page, entry, expired); send();
     }
     current.lastActivity = Date.now();
     session = { id: current.sessionId, at: current.lastActivity }; write(SESSION_KEY, session);
+    saveAttribution(current.channel);
   }
   function action(name, context) {
     try {
@@ -91,12 +124,14 @@ export function createVisitTracker() {
       else { current.visible = document.visibilityState !== 'hidden'; current.tick = Date.now(); activity(); }
     };
     const onPageHide = () => { send(); if (current) current.visible = false; };
+    const onHistory = () => { entryChannel(); };
     const interval = window.setInterval(() => { if (current?.visible) send(); }, 30000);
     document.addEventListener('visibilitychange', onVisibility);
     document.addEventListener('pointerdown', activity, { passive: true });
     document.addEventListener('keydown', activity);
     document.addEventListener('scroll', activity, { passive: true, capture: true });
     window.addEventListener('pagehide', onPageHide); window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('popstate', onHistory);
     let stopped = false;
     return () => {
       if (stopped) return; stopped = true; send(); current = null;
@@ -105,6 +140,7 @@ export function createVisitTracker() {
       document.removeEventListener('pointerdown', activity); document.removeEventListener('keydown', activity);
       document.removeEventListener('scroll', activity, true);
       window.removeEventListener('pagehide', onPageHide); window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('popstate', onHistory);
     };
   }
   return { start, action };

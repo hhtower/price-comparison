@@ -1,4 +1,5 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { randomBytes } from 'node:crypto';
 import type { Pool, QueryResultRow } from 'pg';
 import { PG_POOL } from '../database/database.providers.js';
 import { analyticsPeriod } from './analytics-input.js';
@@ -10,6 +11,7 @@ const networkFields = `host(ip) as ip, country_code as "countryCode", country, r
 type AnalyticsVisit = AnalyticsNetwork & {
   id: string; visitorId: string; sessionId: string; page: AnalyticsCollection['page'];
   device: AnalyticsCollection['device']; browser: AnalyticsCollection['browser']; source: AnalyticsCollection['source'];
+  channel: string | null;
   activeMs: number; startedAt: string; lastSeenAt: string; actions: number; geoFromCache: boolean;
 };
 
@@ -23,7 +25,7 @@ const reportableIp = `not exists (
 )`;
 
 // Preserve original snapshots; annotate the current cache supplement separately.
-const enrichedVisits = `select v.id, v.visitor_id, v.session_id, v.page, v.device, v.browser, v.source, v.ip,
+const enrichedVisits = `select v.id, v.visitor_id, v.session_id, v.page, v.device, v.browser, v.source, v.channel, v.ip,
   v.active_ms, v.started_at, v.last_seen_at,
   coalesce(v.country_code, c."countryCode") as country_code, coalesce(v.country, c.country) as country,
   coalesce(v.region, c.region) as region, coalesce(v.city, c.city) as city, coalesce(v.isp, c.isp) as isp,
@@ -81,6 +83,27 @@ export class AnalyticsRepository {
     await this.pool.query('delete from analytics_excluded_ips where ip = $1::inet', [ip]);
   }
 
+  async channels(): Promise<{ code: string; name: string; enabled: boolean }[]> {
+    return (await this.pool.query('select code, name, enabled from analytics_channels order by code')).rows;
+  }
+
+  async createChannel(input: { name: string }) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const code = randomBytes(3).toString('hex');
+      const result = await this.pool.query(`insert into analytics_channels (code, name) values ($1,$2)
+        on conflict (code) do nothing returning code, name, enabled`, [code, input.name]);
+      if (result.rows.length) return result.rows[0];
+    }
+    throw new ServiceUnavailableException('渠道创建繁忙，请重试');
+  }
+
+  async updateChannel(code: string, input: { name: string; enabled: boolean }) {
+    const result = await this.pool.query(`update analytics_channels set name=$2, enabled=$3
+      where code=$1 returning code, name, enabled`, [code, input.name, input.enabled]);
+    if (!result.rows.length) throw new NotFoundException('渠道不存在');
+    return result.rows[0];
+  }
+
   private async cachedNetworks(start: string, end: string): Promise<AnalyticsNetwork[]> {
     if (!this.network) return [];
     const result = await this.reportQuery(`select distinct host(ip) as ip from analytics_visits v
@@ -101,13 +124,14 @@ export class AnalyticsRepository {
       await client.query('begin');
       // Identity/page/network snapshot are immutable. Overlapping requests cannot decrease duration or
       // add the same action twice. Duration cannot exceed elapsed server time.
-      const accepted = await client.query(`insert into analytics_visits (id, visitor_id, session_id, page, device, browser, source, ip, country_code, country, region, city, isp, geo_status)
-        values ($1,$2,$3,$4,$5,$6,$7,$9::inet,$10,$11,$12,$13,$14,$15) on conflict (id) do update set
+      const accepted = await client.query(`insert into analytics_visits (id, visitor_id, session_id, page, device, browser, source, ip, country_code, country, region, city, isp, geo_status, channel)
+        values ($1,$2,$3,$4,$5,$6,$7,$9::inet,$10,$11,$12,$13,$14,$15,
+          (select code from analytics_channels where code=$16 and enabled)) on conflict (id) do update set
         active_ms = greatest(analytics_visits.active_ms, least($8::integer, greatest(0, floor(extract(epoch from (clock_timestamp() - analytics_visits.started_at)) * 1000))::bigint)),
         last_seen_at = greatest(analytics_visits.last_seen_at, clock_timestamp())
         where analytics_visits.visitor_id = excluded.visitor_id and analytics_visits.session_id = excluded.session_id and analytics_visits.page = excluded.page
         returning id`, [input.visitId, input.visitorId, input.sessionId, input.page, input.device, input.browser, input.source, input.activeMs,
-        network?.ip ?? null, network?.countryCode ?? null, network?.country ?? null, network?.region ?? null, network?.city ?? null, network?.isp ?? null, network?.geoStatus ?? 'unknown']);
+        network?.ip ?? null, network?.countryCode ?? null, network?.country ?? null, network?.region ?? null, network?.city ?? null, network?.isp ?? null, network?.geoStatus ?? 'unknown', input.channel ?? null]);
       if (accepted.rows.length && input.actions.length) {
         await client.query(`insert into analytics_actions (id, visit_id, name, reference_app_id, reference_plan_id, standard_product_id)
           select action.id::uuid, $1::uuid, action.name, action.reference->>'appId', action.reference->>'planId', action."standardProductId"::bigint
@@ -124,7 +148,7 @@ export class AnalyticsRepository {
   async summary(query: AnalyticsQuery) {
     const period = analyticsPeriod(query.days);
     const result = await this.reportQuery(`with visits as materialized (${enrichedVisits}), actions as materialized (
-        select a.*, v.visitor_id from analytics_actions a join analytics_visits v on v.id = a.visit_id
+        select a.*, v.visitor_id, v.session_id, v.channel from analytics_actions a join analytics_visits v on v.id = a.visit_id
         where a.created_at >= $1::timestamptz and a.created_at < $2::timestamptz and ${reportableIp}
       ), visit_usage as (
         select visitor_id, count(*)::integer as page_views, sum(active_ms)::double precision as active_ms, max(last_seen_at) as last_seen_at
@@ -134,6 +158,11 @@ export class AnalyticsRepository {
       ), daily as (
         select (started_at at time zone 'Asia/Shanghai')::date as day, count(*)::integer as pv, count(distinct visitor_id)::integer as uv, count(distinct session_id)::integer as sessions
         from visits group by 1
+      ), channel_activity as (
+        select channel, visitor_id, session_id, 1 as pv, 0 as product_view, false as outbound from visits
+        union all
+        select channel, visitor_id, session_id, 0, (name = 'product_view')::integer,
+          name in ('outbound', 'assistant_outbound') from actions
       ), days as (select generate_series(($1::timestamptz at time zone 'Asia/Shanghai')::date, ($2::timestamptz at time zone 'Asia/Shanghai')::date - 1, interval '1 day')::date as day)
       select jsonb_build_object(
         'overview', (select jsonb_build_object('pageViews', count(*)::integer, 'visitors', count(distinct visitor_id)::integer, 'sessions', count(distinct session_id)::integer, 'avgActiveMs', coalesce(round(avg(active_ms)),0)::integer, 'actions', (select count(*)::integer from actions)) from visits),
@@ -142,6 +171,13 @@ export class AnalyticsRepository {
         'devices', (select coalesce(jsonb_agg(row order by row.count desc, row.key), '[]'::jsonb) from (select device as key, count(*)::integer as count from visits group by device) row),
         'browsers', (select coalesce(jsonb_agg(row order by row.count desc, row.key), '[]'::jsonb) from (select browser as key, count(*)::integer as count from visits group by browser) row),
         'sources', (select coalesce(jsonb_agg(row order by row.count desc, row.key), '[]'::jsonb) from (select source as key, count(*)::integer as count from visits group by source) row),
+        'channels', (select coalesce(jsonb_agg(row order by row.visitors desc, row.channel nulls last), '[]'::jsonb) from (
+          select a.channel, c.name as "channelName", count(distinct a.visitor_id)::integer as visitors,
+            count(distinct a.session_id)::integer as sessions, sum(a.pv)::integer as "pageViews",
+            sum(a.product_view)::integer as "productViews",
+            count(distinct a.visitor_id) filter (where a.outbound)::integer as "outboundVisitors"
+          from channel_activity a left join analytics_channels c on c.code = a.channel group by a.channel, c.name
+        ) row),
         'countries', ${geographicDistribution("coalesce(country, '未知')")},
         'regions', ${geographicDistribution("case when region is null then '未知' else concat_ws(' / ', country, region) end")},
         'cities', ${geographicDistribution("case when city is null then '未知' else concat_ws(' / ', country, region, city) end")},
@@ -180,7 +216,7 @@ export class AnalyticsRepository {
       select jsonb_build_object('total', (select count(*)::integer from analytics_visits v
         where v.started_at >= $1::timestamptz and v.started_at < $2::timestamptz and ${reportableIp}),
         'items', (select coalesce(jsonb_agg(row order by row."startedAt" desc, row.id desc), '[]'::jsonb) from (
-        select v.id, v.visitor_id as "visitorId", v.session_id as "sessionId", v.page, v.device, v.browser, v.source, v.active_ms as "activeMs", v.started_at as "startedAt", v.last_seen_at as "lastSeenAt",
+        select v.id, v.visitor_id as "visitorId", v.session_id as "sessionId", v.page, v.device, v.browser, v.source, v.channel, v.active_ms as "activeMs", v.started_at as "startedAt", v.last_seen_at as "lastSeenAt",
         host(v.ip) as ip, v.country_code as "countryCode", v.country, v.region, v.city, v.isp, v.geo_status as "geoStatus", false as "geoFromCache",
         (select count(*)::integer from analytics_actions a where a.visit_id = v.id and a.created_at < $2::timestamptz) as actions
         from page v

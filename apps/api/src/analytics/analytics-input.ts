@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { normalizeIp } from './analytics-network.js';
-import { ANALYTICS_PAGES, ANALYTICS_DEVICES, ANALYTICS_BROWSERS, ANALYTICS_SOURCES, PAGE_ACTIONS, validReferenceContext, validStandardProductId, type AnalyticsCollection, type AnalyticsPage, type AnalyticsQuery, type AnalyticsPeriod } from './analytics-contract.js';
+import { ANALYTICS_PAGES, ANALYTICS_DEVICES, ANALYTICS_BROWSERS, ANALYTICS_SOURCES, PAGE_ACTIONS, validAnalyticsChannel, validReferenceContext, validStandardProductId, type AnalyticsCollection, type AnalyticsPage, type AnalyticsQuery, type AnalyticsPeriod } from './analytics-contract.js';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 function invalid(): never { throw new BadRequestException('访问统计参数无效'); }
 function object(value: unknown): Record<string, unknown> {
@@ -15,10 +15,30 @@ export function parseExcludedIp(value: unknown): string {
   if (!ip) throw new BadRequestException('请输入有效的 IPv4 或 IPv6 地址，不支持网段');
   return ip;
 }
+export function parseChannelCode(value: unknown): string {
+  if (!validAnalyticsChannel(value)) throw new BadRequestException('渠道短码须以小写字母或数字开头，限 1–32 位小写字母、数字、下划线和短横线');
+  return value;
+}
+function channelName(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > 60 || /[\u0000-\u001f\u007f-\u009f]/.test(value)) {
+    throw new BadRequestException('渠道名称须为 1–60 个字符，不能包含控制字符');
+  }
+  return value.trim();
+}
+export function parseChannelCreate(value: unknown): { name: string } {
+  const input = object(value); keys(input, ['name']);
+  return { name: channelName(input.name) };
+}
+export function parseChannelUpdate(value: unknown): { name: string; enabled: boolean } {
+  const input = object(value); keys(input, ['name', 'enabled']);
+  if (typeof input.enabled !== 'boolean') invalid();
+  return { name: channelName(input.name), enabled: input.enabled as boolean };
+}
 
 export function parseCollection(value: unknown): AnalyticsCollection {
   const input = object(value);
-  keys(input, ['visitId', 'visitorId', 'sessionId', 'page', 'device', 'browser', 'source', 'activeMs', 'actions']);
+  keys(input, ['visitId', 'visitorId', 'sessionId', 'page', 'device', 'browser', 'source', 'channel', 'activeMs', 'actions']);
+  if (input.channel !== undefined && !validAnalyticsChannel(input.channel)) invalid();
   for (const field of ['visitId', 'visitorId', 'sessionId']) if (typeof input[field] !== 'string' || !UUID.test(input[field] as string)) invalid();
   category(input.page, ANALYTICS_PAGES); category(input.device, ANALYTICS_DEVICES); category(input.browser, ANALYTICS_BROWSERS); category(input.source, ANALYTICS_SOURCES);
   if (!Number.isSafeInteger(input.activeMs) || Number(input.activeMs) < 0 || Number(input.activeMs) > 86400000 || !Array.isArray(input.actions) || input.actions.length > 20) invalid();

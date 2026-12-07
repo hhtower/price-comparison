@@ -17,7 +17,7 @@ it('shows server-observed IP, geographic and ISP distributions and honest missin
     { ...visits.items[0], id: 'ipv6', ip: '2001:4860:4860::8888', country: null, region: null, city: null, isp: null, geoStatus: 'unavailable' },
     { ...visits.items[0], id: 'local', ip: '127.0.0.1', country: null, region: null, city: null, isp: null, geoStatus: 'local' },
   ] };
-  vi.stubGlobal('fetch', vi.fn(async url => json(String(url).includes('/excluded-ips') ? exclusions : String(url).includes('/summary') ? geoSummary : geoVisits)));
+  vi.stubGlobal('fetch', vi.fn(async url => json(String(url).includes('/channels') ? { items: [] } : String(url).includes('/excluded-ips') ? exclusions : String(url).includes('/summary') ? geoSummary : geoVisits)));
   render(<VisitorAnalytics />);
   expect(await screen.findByText('8.8.8.8')).toBeInTheDocument();
   expect(screen.getByText('2001:4860:4860::8888')).toBeInTheDocument();
@@ -36,7 +36,7 @@ it('ranks features by usage or visitors and displays anonymous visitor activity 
     { visitorId: 'active-visitor-one', pageViews: 4, actions: 8, activeMs: 90000, lastSeenAt: '2026-09-29T01:00:00Z' },
     { visitorId: 'active-visitor-two', pageViews: 2, actions: 3, activeMs: 30000, lastSeenAt: '2026-09-29T02:00:00Z' },
   ] };
-  vi.stubGlobal('fetch', vi.fn(async url => json(String(url).includes('/excluded-ips') ? exclusions : String(url).includes('/summary') ? data : visits)));
+  vi.stubGlobal('fetch', vi.fn(async url => json(String(url).includes('/channels') ? { items: [] } : String(url).includes('/excluded-ips') ? exclusions : String(url).includes('/summary') ? data : visits)));
   const user = userEvent.setup(); render(<VisitorAnalytics />);
   const features = await screen.findByRole('region', { name: '功能使用排行' });
   expect(within(features).getAllByRole('row')[1]).toHaveTextContent('商品搜索');
@@ -52,7 +52,7 @@ it('ranks features by usage or visitors and displays anonymous visitor activity 
 });
 it('shows real metrics, accessible charts and paginated visits while date changes reset pagination', async () => {
   const calls = [];
-  vi.stubGlobal('fetch', vi.fn(async url => { calls.push(String(url)); return json(String(url).includes('/excluded-ips') ? exclusions : String(url).includes('/summary') ? summary : { ...visits, page: Number(new URL(String(url), 'http://localhost').searchParams.get('page')) }); }));
+  vi.stubGlobal('fetch', vi.fn(async url => { calls.push(String(url)); return json(String(url).includes('/channels') ? { items: [] } : String(url).includes('/excluded-ips') ? exclusions : String(url).includes('/summary') ? summary : { ...visits, page: Number(new URL(String(url), 'http://localhost').searchParams.get('page')) }); }));
   const user = userEvent.setup(); render(<VisitorAnalytics />);
   expect(await screen.findByRole('heading', { name: '访问统计' })).toBeInTheDocument();
   expect(await screen.findByRole('img', { name: '访问趋势：浏览量与独立访客' })).toBeInTheDocument();
@@ -67,9 +67,11 @@ it('shows real metrics, accessible charts and paginated visits while date change
 it('shows empty data honestly and permits retry after a failed request', async () => {
   const empty = { ...summary, overview: { pageViews: 0, visitors: 0, sessions: 0, avgActiveMs: 0, actions: 0 }, trend: [], pages: [], devices: [], browsers: [], sources: [], actions: [] };
   let failed = true;
-  vi.stubGlobal('fetch', vi.fn(async url => { if (failed) throw new Error('网络不可用'); return json(String(url).includes('/excluded-ips') ? exclusions : String(url).includes('/summary') ? empty : { ...visits, items: [], total: 0 }); }));
+  vi.stubGlobal('fetch', vi.fn(async url => { if (failed) throw new Error('网络不可用'); return json(String(url).includes('/channels') ? { items: [] } : String(url).includes('/excluded-ips') ? exclusions : String(url).includes('/summary') ? empty : { ...visits, items: [], total: 0 }); }));
   const user = userEvent.setup(); render(<VisitorAnalytics />);
-  expect(await screen.findByRole('alert')).toHaveTextContent('网络不可用');
+  const alerts = await screen.findAllByRole('alert');
+  expect(alerts).toHaveLength(2);
+  for (const alert of alerts) expect(alert).toHaveTextContent('网络不可用');
   failed = false; await user.click(screen.getByRole('button', { name: '重试' }));
   expect(await screen.findByText('所选时段暂无访问记录')).toBeInTheDocument();
   expect(within(screen.getByLabelText('浏览量 PV')).getByText('0')).toBeInTheDocument();
@@ -84,7 +86,7 @@ it('shows reference usage and distinguishes popular billing periods using the pu
       { appId: '6448311069', planId: yearly, count: 2, visitors: 1 },
     ],
   } };
-  vi.stubGlobal('fetch', vi.fn(async url => json(String(url).includes('/excluded-ips') ? exclusions : String(url).includes('/summary') ? data
+  vi.stubGlobal('fetch', vi.fn(async url => json(String(url).includes('/channels') ? { items: [] } : String(url).includes('/excluded-ips') ? exclusions : String(url).includes('/summary') ? data
     : String(url).includes('/official-reference/catalog') ? { apps: [{ id: '6448311069', plans: [{ id: monthly, name: 'ChatGPT Plus', period: 'P1M' }, { id: yearly, name: 'ChatGPT Plus', period: 'P1Y' }] }] } : visits)));
   render(<VisitorAnalytics />);
   const reference = await screen.findByRole('region', { name: '官网正价参考使用情况' });
@@ -102,7 +104,7 @@ it('keeps reference counts readable when current catalog labels cannot be loaded
   const data = { ...summary, reference: { opens: 1, visitors: 1, products: [], plans: [{ appId: '6473753684', planId: '["6744120541","subscription","P1M"]', count: 1, visitors: 1 }] } };
   vi.stubGlobal('fetch', vi.fn(async url => {
     if (String(url).includes('/official-reference/catalog')) throw new Error('offline');
-    return json(String(url).includes('/excluded-ips') ? exclusions : String(url).includes('/summary') ? data : visits);
+    return json(String(url).includes('/channels') ? { items: [] } : String(url).includes('/excluded-ips') ? exclusions : String(url).includes('/summary') ? data : visits);
   }));
   render(<VisitorAnalytics />);
   const reference = await screen.findByRole('region', { name: '官网正价参考使用情况' });

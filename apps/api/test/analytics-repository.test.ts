@@ -8,6 +8,32 @@ import type { AnalyticsNetworkService } from '../src/analytics/analytics-network
 
 const query = { days: 30, page: 1, limit: 20 };
 
+test('channel creation generates short codes and retries only a uniqueness collision', async () => {
+  const attempted: string[] = [];
+  const pool = { query: async (text: string, values: unknown[]) => {
+    assert.match(text, /on conflict \(code\) do nothing/i);
+    assert.equal(values[1], '推广');
+    assert.match(values[0] as string, /^[a-f0-9]{6}$/);
+    attempted.push(values[0] as string);
+    return { rows: attempted.length === 1 ? [] : [{ code: values[0], name: values[1], enabled: true }] };
+  } } as unknown as Pool;
+  const created = await new AnalyticsRepository(pool).createChannel({ name: '推广' });
+  assert.equal(attempted.length, 2);
+  assert.deepEqual(created, { code: attempted[1], name: '推广', enabled: true });
+});
+
+test('channel allocation is bounded and preserves database errors', async () => {
+  let attempts = 0;
+  const collision = { query: async () => { attempts++; return { rows: [] }; } } as unknown as Pool;
+  await assert.rejects(new AnalyticsRepository(collision).createChannel({ name: '推广' }), /渠道创建繁忙/);
+  assert.equal(attempts, 5);
+  attempts = 0;
+  const failure = new Error('database unavailable');
+  const unavailable = { query: async () => { attempts++; throw failure; } } as unknown as Pool;
+  await assert.rejects(new AnalyticsRepository(unavailable).createChannel({ name: '推广' }), error => error === failure);
+  assert.equal(attempts, 1);
+});
+
 for (const report of ['summary', 'visits'] as const) {
   test(`${report} runs on one client with transaction-local JIT disabled`, async () => {
     const statements: string[] = [];

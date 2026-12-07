@@ -1,8 +1,8 @@
-import { BadRequestException, Body, Controller, Delete, Get, Header, HttpCode, Inject, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Header, HttpCode, Inject, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import type { FastifyRequest } from 'fastify';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { AnalyticsRepository } from './analytics.repository.js';
-import { parseCollection, parseAnalyticsQuery, parseExcludedIp } from './analytics-input.js';
+import { parseCollection, parseAnalyticsQuery, parseExcludedIp, parseChannelCode, parseChannelCreate, parseChannelUpdate } from './analytics-input.js';
 import { AnalyticsNetworkService, analyticsClientIp } from './analytics-network.js';
 
 @Controller({ path: 'analytics', version: '1' })
@@ -25,6 +25,17 @@ export class AdminAnalyticsController {
   summary(@Query() query: Record<string, unknown>) { return this.repository.summary(parseAnalyticsQuery(query)); }
   @Get('visits') @Header('Cache-Control', 'no-store')
   visits(@Query() query: Record<string, unknown>) { return this.repository.visits(parseAnalyticsQuery(query)); }
+
+  @Get('channels') @Header('Cache-Control', 'no-store')
+  async channels() { return { items: await this.repository.channels() }; }
+
+  @Post('channels') @Header('Cache-Control', 'no-store')
+  createChannel(@Body() body: unknown) { return this.repository.createChannel(parseChannelCreate(body)); }
+
+  @Patch('channels/:code') @Header('Cache-Control', 'no-store')
+  updateChannel(@Param('code') code: string, @Body() body: unknown) {
+    return this.repository.updateChannel(parseChannelCode(code), parseChannelUpdate(body));
+  }
 
   @Get('excluded-ips') @Header('Cache-Control', 'no-store')
   async excludedIps(@Req() request: FastifyRequest) {

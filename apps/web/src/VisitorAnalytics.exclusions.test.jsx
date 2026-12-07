@@ -21,6 +21,7 @@ function mockAnalytics({ currentIp = '8.8.8.8', failSave = false, failRead = fal
       if (method === 'DELETE') ips.delete(decodeURIComponent(url.slice(endpoint.length + 1)));
       return { ok: true, status: 204 };
     }
+    if (String(url).includes('/channels')) return json({ items: [] });
     if (String(url).includes('/summary')) return json({
       overview: { pageViews: ips.has('8.8.8.8') ? 4 : 5, visitors: 1, sessions: 1, avgActiveMs: 0, actions: 0 },
       trend: [], pages: [], devices: [], browsers: [], sources: [], actions: [],

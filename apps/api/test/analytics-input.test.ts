@@ -33,6 +33,14 @@ test('accepts only bounded analytics fields and rejects credentials, URLs and in
   assert.throws(() => parseCollection(null));
   assert.throws(() => parseCollection({ ...collection, actions: [{ id: collection.visitId, name: 'search', query: 'secret' }] }));
 });
+test('accepts only short channel codes without broadening collection metadata', () => {
+  for (const channel of ['a', 'ad_1-x', 'a'.repeat(32)]) {
+    assert.equal(parseCollection({ ...collection, channel }).channel, channel);
+  }
+  for (const channel of ['', null, 1, [], 'A', '-a', 'a b', 'a\n', 'a'.repeat(33), 'https://example.com']) {
+    assert.throws(() => parseCollection({ ...collection, channel }));
+  }
+});
 test('assistant actions accept only fixed categories on supported public pages', () => {
   for (const page of ['catalog', 'tools_ai', 'tools_ip', 'guide', 'assistant']) {
     for (const name of Object.keys(ASSISTANT_ACTIONS)) {

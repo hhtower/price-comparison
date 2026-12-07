@@ -70,11 +70,14 @@ afterEach(() => {
 });
 
 test('direct product load emits its canonical int64 ID once, including StrictMode', async () => {
-  server(); window.history.replaceState({}, '', `/products/${product.id}`);
+  server(); window.history.replaceState({}, '', `/products/${product.id}?c=a`);
   const page = render(<StrictMode><App /></StrictMode>);
   await screen.findByRole('link', { name: '去商家' });
   await waitFor(() => expect(events('product_view')).toHaveLength(1));
   expect(events('product_view')[0]).toMatchObject({ standardProductId: '9223372036854775807' });
+  const view = fetch.mock.calls.filter(([url]) => url === '/api/analytics/collect')
+    .map(([, options]) => JSON.parse(options.body)).find(payload => payload.actions.some(action => action.name === 'product_view'));
+  expect(view.channel).toBe('a');
   page.rerender(<StrictMode><App /></StrictMode>);
   fireEvent.change(screen.getByLabelText('报价排序'), { target: { value: 'updated' } });
   await waitFor(() => expect(fetch.mock.calls.some(([url]) => url.includes('offerSort=updated'))).toBe(true));

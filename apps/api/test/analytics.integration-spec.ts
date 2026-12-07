@@ -559,7 +559,8 @@ test('visitor analytics migration, atomic writes, deduplication and reports over
         let waiting = false;
         while (!waiting && Date.now() < deadline) {
           waiting = (await pool.query(`select 1 from pg_locks
-            where relation = 'analytics_actions'::regclass and mode = 'AccessExclusiveLock' and not granted`)).rows.length > 0;
+            where relation in ('analytics_actions'::regclass, 'analytics_visits'::regclass)
+              and mode = 'AccessExclusiveLock' and not granted`)).rows.length > 0;
           if (!waiting) await new Promise(resolve => setTimeout(resolve, 10));
         }
         assert.ok(waiting, 'downgrade must contend with the separate writer connection');

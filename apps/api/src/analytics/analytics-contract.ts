@@ -12,6 +12,9 @@ export const PAGE_ACTIONS = { catalog: ['search', 'filter', 'product_view', 'pro
 export const ANALYTICS_DEVICES = { desktop: '桌面', mobile: '手机', tablet: '平板' } as const;
 export const ANALYTICS_BROWSERS = { chrome: 'Chrome', edge: 'Edge', firefox: 'Firefox', safari: 'Safari', other: '其他' } as const;
 export const ANALYTICS_SOURCES = { direct: '直接访问', internal: '站内跳转', external: '外部来源' } as const;
+export function validAnalyticsChannel(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 32 && /^[a-z0-9]/.test(value) && !/[^a-z0-9_-]/.test(value);
+}
 export type AnalyticsPage = keyof typeof ANALYTICS_PAGES;
 export interface AnalyticsReference { appId: string; planId?: string; }
 export function validStandardProductId(name: unknown, value: unknown): boolean {
@@ -36,6 +39,7 @@ export function validReferenceContext(name: unknown, value: unknown): boolean {
 }
 export interface AnalyticsCollection {
   visitId: string; visitorId: string; sessionId: string; page: AnalyticsPage;
+  channel?: string;
   device: keyof typeof ANALYTICS_DEVICES; browser: keyof typeof ANALYTICS_BROWSERS; source: keyof typeof ANALYTICS_SOURCES;
   activeMs: number; actions: { id: string; name: keyof typeof ANALYTICS_ACTIONS; reference?: AnalyticsReference; standardProductId?: string }[];
 }
