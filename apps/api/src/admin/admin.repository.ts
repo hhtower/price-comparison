@@ -7,9 +7,8 @@ import { canonicalProductDisplayName, CATALOG_DISPLAY_SEARCH_LABELS } from '@pri
 import { advanceAdminDisplayRevision } from './membership-tag-edit.js';
 import { recordManualDecisions } from '../standardization/decision-history.js';
 import { publicationEvidenceConflict } from '../standardization/publication-evidence.js';
-import { productProcessingState, productProcessingReason, productProcessingSummary, productStandardizationOutcome, hasPublishedAssignment,
+import { productProcessingState, productProcessingReason, productProcessingResults, productProcessingSummary, productStandardizationOutcome, hasPublishedAssignment,
   hasManualIsolation, hasCurrentRelayExclusion, PROCESSING_REASON_CODES, type ProductProcessingSummary } from '../ai/product-standardization-state.js';
-import { lostStandardizationResults } from '../ai/standardization-result-source.js';
 import { sql, type Kysely, type Transaction } from 'kysely';
 import { DomainValidationError } from '../common/errors.js';
 import { DATABASE } from '../database/database.providers.js';
@@ -270,37 +269,63 @@ export class AdminRepository {
     return this.database.transaction().setIsolationLevel('repeatable read').execute(async transaction => {
       // JIT compilation costs more than execution for this interactive status query.
       await sql`set local jit = off`.execute(transaction);
-      const page = await this.listProductPage(transaction, filter);
+      const page = queue ? await this.listProcessingQueue(transaction, filter) : await this.listProductPage(transaction, filter);
       if (!queue) return page;
       const states = page.items.length ? await transaction.selectFrom('products as p')
         .select(['p.id', productProcessingState().as('processing_state')])
         .where('p.id', 'in', page.items.map(item => item.id)).execute() : [];
       const summaries = new Map(states.map(row => [row.id, productProcessingSummary(row.processing_state)]));
-      const processingStats = await this.processingStats(transaction, filter);
-      return { ...page, processingStats, items: page.items.map(item => ({ ...item, processing_summary: summaries.get(item.id) })) };
+      return { ...page, items: page.items.map(item => ({ ...item, processing_summary: summaries.get(item.id) })) };
     });
   }
 
-  private async processingStats(database: Kysely<DatabaseSchema>, filter: ProductListFilter): Promise<ProcessingStats> {
-    const rows = await database
-      .with(cte => cte('queue_lost_results').materialized(), () => sql`(${lostStandardizationResults()})`)
-      .with(cte => cte('queue_states').materialized(), db => db.selectFrom('products as p')
-        .select(['p.content_changed_at', productProcessingReason('p',
-          sql`select * from queue_lost_results where product_id=p.id`).as('reason_code')])
-        .where(productListPredicate(filter, 'p')))
-      .selectFrom('queue_states')
-      .select(['reason_code',
-        sql<string>`count(*)`.as('count'), sql<Date | null>`min(content_changed_at)`.as('oldest')])
-      .groupBy('reason_code').orderBy('reason_code').execute();
-    const dates = rows.flatMap(row => row.oldest ? [row.oldest.getTime()] : []);
-    return { total: rows.reduce((total, row) => total + Number(row.count), 0),
-      oldestContentChangedAt: dates.length ? new Date(Math.min(...dates)).toISOString() : null,
-      reasons: rows.map(row => ({ reasonCode: row.reason_code, count: Number(row.count) })) };
+  private async listProcessingQueue(database: Kysely<DatabaseSchema>, filter: ProductListFilter): Promise<AdminProductPage> {
+    const page = normalizePageRequest(filter);
+    // 队列原因只计算一次，筛选、总数和统计共用；完整证据仍在分页后读取。
+    const queue = database
+      .with(cte => cte('queue_candidates').materialized(), db => db.selectFrom('products as p')
+        .select(['p.id', 'p.content_changed_at', 'p.content_version', 'p.content_fingerprint', 'p.standardization_revision', 'p.standardization_locked'])
+        .where(productListPredicate(filter, 'p', true)))
+      .with(cte => cte('queue_scope').materialized(), db => db.selectFrom('queue_candidates as p').selectAll()
+        .where(filter.pending === true || filter.processingStatus === 'pending'
+          ? sql<boolean>`not ${hasCurrentRelayExclusion('p')}` : sql<boolean>`true`))
+      .with(cte => cte('queue_results').materialized(), () => sql`(${productProcessingResults(sql`queue_scope`)})`)
+      .with(cte => cte('queue_states').materialized(), db => db.selectFrom('queue_scope as p')
+        .leftJoin(sql<{ product_id: bigint }>`${sql.id('queue_results')}`.as('r'), 'r.product_id', 'p.id')
+        .select(['p.id', 'p.content_changed_at', productProcessingReason('p', true).as('reason_code')]))
+      .with('queue_counts', db => db.selectFrom('queue_states').select(['reason_code',
+        sql<string>`count(*)`.as('count'), sql<Date | null>`min(content_changed_at)`.as('oldest')]).groupBy('reason_code'))
+      .with(cte => cte('product_scope').materialized(), db => {
+        let scope = db.selectFrom('queue_states').select('id');
+        if (filter.processingReason) scope = scope.where('reason_code', '=', filter.processingReason);
+        if (filter.minAgeHours !== undefined) scope = scope.where(sql<boolean>`content_changed_at <= now() - (${filter.minAgeHours} * interval '1 hour')`);
+        if (page.afterId !== undefined) scope = scope.where('id', '>', page.afterId);
+        return scope;
+      })
+      .with('product_page', db => db.selectFrom('product_scope').select('id').orderBy('id')
+        .limit(page.page === undefined ? page.limit + 1 : page.limit).offset(page.page === undefined ? 0 : (page.page - 1) * page.limit));
+    const totals = sql<{ _total: string | null; _processing_stats: ProcessingStats }>`(
+      select ${page.page === undefined ? sql`null` : sql`(select count(*) from product_scope)`} as _total,
+        jsonb_build_object('total',coalesce(sum(count),0),
+          'oldestContentChangedAt',min(oldest),
+          'reasons',coalesce(jsonb_agg(jsonb_build_object('reasonCode',reason_code,'count',count) order by reason_code),'[]'::jsonb)) as "_processing_stats"
+      from queue_counts)`.as('totals');
+    const result = await queue.selectFrom(totals)
+      .leftJoin(this.productDetails(database, filter)
+        .innerJoin(sql<{ id: bigint }>`product_page`.as('product_page'), 'product_page.id', 'products.id')
+        .clearOrderBy().as('items'), join => join.onTrue())
+      .selectAll('items').select(['totals._total', 'totals._processing_stats']).orderBy('items.id').execute();
+    const items = result.flatMap(({ _total, _processing_stats, ...item }) => item.id === null ? [] : [item as AdminProductRow]);
+    const stats = result[0]?._processing_stats ?? { total: 0, oldestContentChangedAt: null, reasons: [] };
+    return {
+      ...(page.page === undefined ? buildCursorPage(items, page.limit)
+        : { items, total: Number(result[0]?._total ?? 0), page: page.page, pageSize: page.limit }),
+      processingStats: { ...stats, oldestContentChangedAt: stats.oldestContentChangedAt ? new Date(stats.oldestContentChangedAt).toISOString() : null },
+    };
   }
 
-  private async listProductPage(database: Kysely<DatabaseSchema>, filter: ProductListFilter): Promise<CursorPage<AdminProductRow>> {
-    const page = normalizePageRequest(filter);
-    const details = database
+  private productDetails(database: Kysely<DatabaseSchema>, filter: ProductListFilter) {
+    return database
       .selectFrom('products')
       .innerJoin('shops as feature_shop', 'feature_shop.id', 'products.shop_id')
       .select([
@@ -318,10 +343,12 @@ export class AdminRepository {
         sql<string | null>`(select o.currency from offers o where o.product_id = products.id order by o.captured_at desc, o.id desc limit 1)`.as('latest_currency'),
       ])
       .orderBy('products.id', 'asc');
+  }
 
+  private async listProductPage(database: Kysely<DatabaseSchema>, filter: ProductListFilter): Promise<CursorPage<AdminProductRow>> {
+    const page = normalizePageRequest(filter);
+    const details = this.productDetails(database, filter);
     let query = details.where(productListPredicate(filter, 'products'));
-    if (filter.processingReason) query = query.where(productProcessingReason('products'), '=', filter.processingReason);
-    if (filter.minAgeHours !== undefined) query = query.where(sql<boolean>`products.content_changed_at <= now() - (${filter.minAgeHours} * interval '1 hour')`);
     if (page.afterId !== undefined) query = query.where('products.id', '>', page.afterId);
     if (page.page !== undefined) {
       // Reuse eligibility once, keeping wide JSON and detail subqueries outside the full result scope.
@@ -933,7 +960,7 @@ function containsPattern(value: string): string {
   return `%${value.replace(/[\\%_]/g, '\\$&')}%`;
 }
 
-function productListPredicate(filter: ProductListFilter, product: string) {
+function productListPredicate(filter: ProductListFilter, product: string, pendingCandidates = false) {
   const field = (name: string) => sql.ref(`${product}.${name}`);
   const conditions = [filter.deleted ? sql<boolean>`${field('deleted_at')} is not null` : sql<boolean>`${field('deleted_at')} is null`];
   if (filter.shopId !== undefined) conditions.push(sql<boolean>`${field('shop_id')}=${filter.shopId}`);
@@ -946,7 +973,10 @@ function productListPredicate(filter: ProductListFilter, product: string) {
   if (filter.standardized !== undefined) conditions.push(filter.standardized
     ? hasPublishedAssignment(product) : sql<boolean>`not ${hasPublishedAssignment(product)}`);
   const status = filter.processingStatus ?? (filter.pending ? 'pending' : undefined);
-  if (status === 'pending') conditions.push(sql<boolean>`${productStandardizationOutcome(product)} is null`);
+  if (status === 'pending') {
+    conditions.push(sql<boolean>`not ${hasPublishedAssignment(product)}`, sql<boolean>`not ${hasManualIsolation(product)}`);
+    if (!pendingCandidates) conditions.push(sql<boolean>`not ${hasCurrentRelayExclusion(product)}`);
+  }
   else if (status === 'quarantine' || status === 'exclude') {
     const manual = sql<boolean>`(${hasManualIsolation(product)} and (select action from product_standardization_decisions
       where product_id=${field('id')} order by id desc limit 1)=${status})`;

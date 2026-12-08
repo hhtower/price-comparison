@@ -15,7 +15,9 @@ test('pending lists disable JIT only within their transaction and fetch summarie
         if (query.sql.includes('as "processing_state"')) {
           return { rows: [{ id: 1n, processing_state: { reasonCode: 'request_outcome_unknown', requestError: 'timed out after 60000ms secret upstream body' } }] };
         }
-        if (query.sql.includes('as "reason_code"')) return { rows: [{ reason_code: 'request_outcome_unknown', count: '3', oldest: new Date('2026-11-01T00:00:00Z') }] };
+        if (query.sql.includes('as "_processing_stats"')) return { rows: [{ id: 1n, _total: '3',
+          _processing_stats: { total: 3, oldestContentChangedAt: '2026-11-01T00:00:00+00:00',
+            reasons: [{ reasonCode: 'request_outcome_unknown', count: 3 }] } }] };
         return { rows: query.sql.includes('from "products"') ? [{ id: 1n, _total: 3 }] : [] };
       } };
     }
@@ -27,6 +29,8 @@ test('pending lists disable JIT only within their transaction and fetch summarie
   try {
     const result = await new AdminRepository(database).listProducts({ pending: true, page: 1, limit: 1 });
     assert.equal(result.total, 3);
+    assert.deepEqual(result.processingStats, { total: 3, oldestContentChangedAt: '2026-11-01T00:00:00.000Z',
+      reasons: [{ reasonCode: 'request_outcome_unknown', count: 3 }] });
     assert.deepEqual(result.items[0]?.processing_summary, {
       reasonCode: 'request_outcome_unknown', processingDisposition: 'retry_available',
       reason: '模型请求超时（60 秒），结果未知',
@@ -42,6 +46,28 @@ test('pending lists disable JIT only within their transaction and fetch summarie
     await new AdminRepository(database).listProducts({ page: 1, limit: 1 });
     assert.equal(queries.length, 1, 'raw products do not change JIT or read failure histories');
     assert.ok(!queries[0]!.sql.includes('set local'));
+  } finally { await database.destroy(); }
+});
+
+test('conflicting pending and processing status filters are rejected before querying', async () => {
+  let queries = 0;
+  class Driver extends DummyDriver {
+    async acquireConnection(): Promise<any> {
+      return { executeQuery: async () => { queries++; return { rows: [] }; } };
+    }
+  }
+  const database = new Kysely<DatabaseSchema>({ dialect: {
+    createAdapter: () => new PostgresAdapter(), createDriver: () => new Driver(),
+    createIntrospector: db => new PostgresIntrospector(db), createQueryCompiler: () => new PostgresQueryCompiler(),
+  } });
+  try {
+    for (const pending of [true, false]) {
+      for (const processingStatus of ['pending', 'quarantine', 'exclude'] as const) {
+        await assert.rejects(new AdminRepository(database).listProducts({ pending, processingStatus }),
+          { code: 'INVALID_PROCESSING_FILTER' });
+      }
+    }
+    assert.equal(queries, 0);
   } finally { await database.destroy(); }
 });
 

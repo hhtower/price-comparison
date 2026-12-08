@@ -73,17 +73,18 @@ test('product cursor pagination retains ascending IDs and does not count the ent
   } finally { await f.database.destroy(); }
 });
 
-test('pending numbered pages share their eligibility scope and read queue statistics separately', async () => {
+test('pending pages share eligibility and reasons with exact queue statistics', async () => {
   const f = fixture([]);
   try {
     await new AdminRepository(f.database).listProducts({ pending: true, page: 1, limit: 20 });
     assert.equal(f.queries[0]!.sql, 'set local jit = off');
-    assert.equal(f.queries.length, 3);
+    assert.equal(f.queries.length, 2);
     const query = f.queries[1]!.sql;
     assert.equal(query.match(/from ai_standardization_results r/gu)?.length, 1);
     assert.match(query, /"product_scope" as materialized/u);
     assert.match(query, /null as "standardization_outcome"/u);
-    assert.match(f.queries[2]!.sql, /"queue_states" as materialized/u);
+    assert.match(query, /"queue_states" as materialized/u);
+    assert.match(query, /as "_processing_stats"/u);
   } finally { await f.database.destroy(); }
 });
 
@@ -96,5 +97,29 @@ test('reason filtering and queue counts do not materialize response citations fo
     const stats = f.queries.find(q => q.sql.includes('"queue_states"'))!.sql;
     assert.doesNotMatch(scope, /'evidence'\s*,\s*r\.evidence/u);
     assert.doesNotMatch(stats, /'evidence'\s*,\s*r\.evidence/u);
+    assert.equal(f.queries.filter(q => q.sql.includes('"queue_states"')).length, 1);
+    assert.match(page, /from "queue_states"/u);
+  } finally { await f.database.destroy(); }
+});
+
+test('pending eligibility exposes anti joins and queue reasons join history once by product', async () => {
+  const f = fixture([]);
+  try {
+    await new AdminRepository(f.database).listProducts({ pending: true, page: 1, limit: 20 });
+    const page = f.queries.find(q => q.sql.includes('"product_scope"'))!.sql;
+    const scope = page.slice(0, page.indexOf('), "product_page"'));
+    assert.doesNotMatch(scope, /case when exists \(select 1 from standard_product_members assignment/u);
+    assert.match(scope, /not exists \(select 1 from standard_product_members assignment/u);
+    const stats = f.queries.find(q => q.sql.includes('"queue_states"'))!.sql;
+    assert.match(stats, /left join "queue_results" as "r" on "r"\."product_id" = "p"\."id"/u);
+    assert.doesNotMatch(stats, /select \* from queue_lost_results where product_id=p.id/u);
+    const candidates = stats.slice(0, stats.indexOf('), "queue_scope"'));
+    assert.doesNotMatch(candidates, /from ai_standardization_results/u,
+      'published products must be removed before probing current relay results');
+    assert.match(stats, /scoped_results as materialized/u,
+      'result policy and member versions must be joined after restricting history to the queue');
+    assert.match(stats, /join lateral\(select prompt_version,rule_version,pipeline_versions from ai_jobs where id=result.job_id offset 0\)/u);
+    assert.match(stats, /where job_id=result.job_id and product_id=result.product_id offset 0/u,
+      'bounded queue history must not trigger full scans of historical jobs and members');
   } finally { await f.database.destroy(); }
 });

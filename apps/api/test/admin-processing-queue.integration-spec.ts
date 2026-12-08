@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { Kysely, PostgresDialect, sql } from 'kysely';
+import { CompiledQuery, Kysely, PostgresDialect, sql } from 'kysely';
 import { Migrator } from 'kysely/migration';
 import { Pool } from 'pg';
 import { ValidationPipe } from '@nestjs/common';
@@ -9,13 +9,17 @@ import { migrationProvider } from '../scripts/migrate.js';
 import { AdminRepository } from '../src/admin/admin.repository.js';
 import { AdminController } from '../src/admin/admin.controller.js';
 import { jsonb, type DatabaseSchema } from '../src/database/types.js';
-import { pipelineVersionSnapshot } from '../src/ai/pipeline-versions.js';
+import { pipelineVersionSnapshot, STANDARDIZATION_POLICY_VERSION } from '../src/ai/pipeline-versions.js';
 import { seedMatchOnlyReviewFixture } from './standardization-review-fixture.js';
 import { recordManualDecisions } from '../src/standardization/decision-history.js';
 import { ListProductsQueryDto } from '../src/admin/dto/admin-query.dto.js';
 import { recoverStaleAiJobs } from '../src/ai/ai-stale-jobs.js';
+import { lostStandardizationResults } from '../src/ai/standardization-result-source.js';
+import { productProcessingReason, productStandardizationOutcome } from '../src/ai/product-standardization-state.js';
+import { encodeIdCursor } from '../src/common/pagination.js';
 
 let db: Kysely<DatabaseSchema>, admin: Pool, schema: string;
+let queueQuery: CompiledQuery | undefined;
 before(async () => {
   assert.ok(process.env.TEST_DATABASE_URL, 'Use a dedicated local TEST_DATABASE_URL');
   schema = `admin_processing_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -23,7 +27,7 @@ before(async () => {
   await admin.query(`create schema "${schema}"`);
   db = new Kysely({ dialect: new PostgresDialect({ pool: new Pool({
     connectionString: process.env.TEST_DATABASE_URL, options: `-c search_path=${schema},public`, max: 2,
-  }) }) });
+  }) }), log: event => { if (event.level === 'query' && event.query.sql.includes('"queue_states"')) queueQuery = event.query; } });
   const migrated = await new Migrator({ db, provider: migrationProvider, migrationTableSchema: schema }).migrateToLatest();
   if (migrated.error) throw migrated.error;
 });
@@ -69,6 +73,158 @@ test('lost requests stay visible across policy changes without labelling live st
   const summary = (await repo.listProducts(scope)).items[0]!.processing_summary;
   assert.equal(summary?.reasonCode, 'request_outcome_unknown');
   assert.equal(summary.reason, '模型请求超时（60 秒），结果未知');
+});
+
+test('set based lost results preserve containment, deduplication and saved result precedence', async () => {
+  const f = await seedMatchOnlyReviewFixture(db, ['ChatGPT Plus', 'Claude Pro']);
+  const id = String(f.products[0]!.id);
+  await db.updateTable('ai_job_batches').set({ status: 'failed', lease_until: null, unknown_requests: 1 })
+    .where('id', '=', f.batch.id).execute();
+  for (const productIds of [[id, id, Number(id), null], [Number(id)], [], id, { id }]) {
+    await db.updateTable('ai_job_batches').set({ product_ids: jsonb(productIds) }).where('id', '=', f.batch.id).execute();
+    const individual = (await lostStandardizationResults(sql.val(f.products[0]!.id)).execute(db)).rows;
+    const grouped = (await lostStandardizationResults().execute(db)).rows.filter(row => row.product_id === f.products[0]!.id);
+    assert.deepEqual(grouped, individual);
+  }
+  await db.updateTable('ai_job_batches').set({ product_ids: jsonb([id]) }).where('id', '=', f.batch.id).execute();
+  await result(f, 0, 'invalid_response');
+  const grouped = (await lostStandardizationResults().execute(db)).rows.filter(row => row.product_id === f.products[0]!.id);
+  assert.equal(grouped.length, 0);
+});
+
+test('queue pages and reason counts agree with individual history selection and retain cursor scope', async () => {
+  const f = await seedMatchOnlyReviewFixture(db, ['ChatGPT Plus A', 'ChatGPT Plus B', 'ChatGPT Plus C']);
+  await result(f, 0, 'invalid_response');
+  await result(f, 1, 'insufficient_source');
+  await db.updateTable('ai_job_batches').set({ status: 'failed', lease_until: null, unknown_requests: 1 })
+    .where('id', '=', f.batch.id).execute();
+  const repo = new AdminRepository(db), scope = { pending: true, shopId: f.products[0]!.shop_id };
+  const reasons = await db.selectFrom('products as p').select(['p.id', productProcessingReason().as('reason')])
+    .where('p.shop_id', '=', scope.shopId).orderBy('p.id').execute();
+  for (const row of reasons) {
+    const page = await repo.listProducts({ ...scope, processingReason: row.reason, page: 1 });
+    assert.deepEqual(page.items.map(item => item.id), reasons.filter(item => item.reason === row.reason).map(item => item.id));
+    assert.equal(page.processingStats?.reasons.find(item => item.reasonCode === row.reason)?.count, page.total);
+    assert.ok(page.items.every(item => item.processing_summary?.reasonCode === row.reason));
+  }
+  const first = await repo.listProducts({ ...scope, limit: 1 });
+  const second = await repo.listProducts({ ...scope, limit: 1, cursor: first.nextCursor });
+  assert.equal(second.items[0]?.id, f.products[1]!.id);
+  assert.equal(second.total, undefined);
+  assert.equal(second.processingStats?.total, 3);
+  const empty = await repo.listProducts({ ...scope, cursor: encodeIdCursor(f.products[2]!.id), limit: 1 });
+  assert.equal(empty.items.length, 0);
+  assert.equal(empty.nextCursor, undefined);
+  assert.equal(empty.processingStats?.total, 3);
+  const missing = await repo.listProducts({ ...scope, keyword: 'nonexistent-fixture-name', page: 1 });
+  assert.equal(missing.total, 0);
+  assert.deepEqual(missing.processingStats, { total: 0, oldestContentChangedAt: null, reasons: [] });
+});
+
+test('queue statistics do not rescan all lost history for each pending product', async () => {
+  const size = 200;
+  const f = await seedMatchOnlyReviewFixture(db, Array.from({ length: size }, (_, i) => `ChatGPT Plus ${i}`));
+  await db.updateTable('ai_job_batches').set({ status: 'failed', lease_until: null, unknown_requests: 1 })
+    .where('id', '=', f.batch.id).execute();
+  await sql`analyze products, ai_job_input_members, ai_job_batches, ai_standardization_results`.execute(db);
+  const page = await new AdminRepository(db).listProducts({ pending: true, shopId: f.products[0]!.shop_id, page: 1, limit: 1 });
+  assert.equal(page.total, size);
+  assert.deepEqual(page.processingStats?.reasons, [{ reasonCode: 'request_outcome_unknown', count: size }]);
+  assert.ok(queueQuery);
+  const query = queueQuery;
+  type PlanNode = { 'Node Type': string; 'CTE Name'?: string; 'Actual Loops': number;
+    'Actual Rows': number; 'Rows Removed by Filter'?: number; Plans?: PlanNode[] };
+  const plan = await db.transaction().execute(async tx => {
+    await sql`set local jit=off`.execute(tx);
+    return tx.executeQuery<{ 'QUERY PLAN': Array<{ Plan: PlanNode }> }>(
+      CompiledQuery.raw(`explain (analyze,buffers,format json) ${query.sql}`, [...query.parameters]));
+  });
+  const nodes = (node: PlanNode): PlanNode[] => [node, ...(node.Plans ?? []).flatMap(nodes)];
+  const historyReads = nodes(plan.rows[0]!['QUERY PLAN'][0]!.Plan)
+    .filter(node => ['queue_results', 'queue_lost_results'].includes(node['CTE Name'] ?? ''))
+    .reduce((total, node) => total + node['Actual Loops'] * (node['Actual Rows'] + (node['Rows Removed by Filter'] ?? 0)), 0);
+  assert.ok(historyReads <= size * 4, `history rows visited ${historyReads} must grow with the queue, not its square`);
+});
+
+test('a narrow shop queue restricts history reconstruction before reading unrelated input members', async t => {
+  const other = await seedMatchOnlyReviewFixture(db, Array.from({ length: 1500 }, (_, i) => `Other offer ${i}`));
+  const target = await seedMatchOnlyReviewFixture(db, ['Target offer']);
+  await db.updateTable('ai_job_batches').set({ status: 'failed', lease_until: null, unknown_requests: 1 })
+    .where('id', 'in', [other.batch.id, target.batch.id]).execute();
+  await sql`analyze products, ai_jobs, ai_job_input_members, ai_job_batches, ai_standardization_results`.execute(db);
+  const page = await new AdminRepository(db).listProducts({ pending: true, shopId: target.products[0]!.shop_id, page: 1, limit: 1 });
+  assert.equal(page.total, 1);
+  assert.deepEqual(page.processingStats?.reasons, [{ reasonCode: 'request_outcome_unknown', count: 1 }]);
+  assert.ok(queueQuery);
+  const query = queueQuery;
+  type PlanNode = { 'Node Type': string; 'Relation Name'?: string; 'Actual Loops': number; 'Actual Rows': number;
+    'Rows Removed by Filter'?: number; Plans?: PlanNode[] };
+  const plan = await db.transaction().execute(async tx => {
+    await sql`set local jit=off`.execute(tx);
+    return tx.executeQuery<{ 'QUERY PLAN': Array<{ Plan: PlanNode }> }>(
+      CompiledQuery.raw(`explain (analyze,buffers,format json) ${query.sql}`, [...query.parameters]));
+  });
+  const nodes = (node: PlanNode): PlanNode[] => [node, ...(node.Plans ?? []).flatMap(nodes)];
+  const memberReads = nodes(plan.rows[0]!['QUERY PLAN'][0]!.Plan)
+    .filter(node => node['Relation Name'] === 'ai_job_input_members')
+    .reduce((total, node) => total + node['Actual Loops'] * (node['Actual Rows'] + (node['Rows Removed by Filter'] ?? 0)), 0);
+  assert.ok(memberReads < 100, `one product must not visit ${memberReads} historical members from other shops`);
+  const expandedInputs = nodes(plan.rows[0]!['QUERY PLAN'][0]!.Plan)
+    .filter(node => node['Node Type'] === 'Function Scan')
+    .reduce((total, node) => total + node['Actual Loops'] * (node['Actual Rows'] + (node['Rows Removed by Filter'] ?? 0)), 0);
+  assert.ok(expandedInputs < 100, `one product must not expand ${expandedInputs} inputs from unrelated jobs`);
+  t.diagnostic(`narrow queue: member visits=${memberReads}, expanded batch inputs=${expandedInputs}`);
+});
+
+test('mixed queue statistics preserve current history priority, manual locks and stale evidence', async () => {
+  const f = await seedMatchOnlyReviewFixture(db, Array.from({ length: 9 }, (_, i) => `Mixed offer ${i}`));
+  await db.updateTable('ai_job_batches').set({ status: 'succeeded', step: 'done' }).where('id', '=', f.batch.id).execute();
+  await db.updateTable('ai_jobs').set({ status: 'succeeded' }).where('id', '=', f.job.id).execute();
+  for (const i of [0, 2, 3]) await result(f, i, 'invalid_response');
+  const oldJob = await db.insertInto('ai_jobs').values({ model: 'mock', total: 3n, status: 'succeeded',
+    prompt_version: 'old-policy', rule_version: STANDARDIZATION_POLICY_VERSION, pipeline_versions: jsonb(pipelineVersionSnapshot('mock')),
+  }).returning('id').executeTakeFirstOrThrow();
+  for (const i of [0, 1, 7]) {
+    const p = f.products[i]!;
+    await db.insertInto('ai_job_inputs').values({ job_id: oldJob.id, input_id: p.id,
+      content_version: p.content_version, fingerprint: p.content_fingerprint, payload: jsonb({}) }).execute();
+    await db.insertInto('ai_job_input_members').values({ job_id: oldJob.id, input_id: p.id, product_id: p.id,
+      content_version: p.content_version, fingerprint: p.content_fingerprint, standardization_revision: p.standardization_revision }).execute();
+    await db.insertInto('ai_standardization_results').values({ job_id: oldJob.id, input_id: p.id, product_id: p.id,
+      content_version: p.content_version, fingerprint: p.content_fingerprint, status: 'unclassified',
+      reason_code: i === 7 ? 'request_outcome_unknown' : 'insufficient_source', reason: 'Old result', decision: jsonb({}) }).execute();
+  }
+  await db.updateTable('products').set({ standardization_revision: 1n }).where('id', '=', f.products[2]!.id).execute();
+  await db.deleteFrom('ai_job_input_members').where('job_id', '=', f.job.id).where('product_id', '=', f.products[3]!.id).execute();
+  await db.transaction().execute(async tx => {
+    await recordManualDecisions(tx, [4, 5, 6].map(i => f.products[i]!.id), {
+      action: 'quarantine', standardProductId: null, reason: 'Need verification',
+    });
+    await recordManualDecisions(tx, [f.products[8]!.id], {
+      action: 'assign', standardProductId: f.standards[0]!.id, reason: 'Locked assignment',
+    });
+  });
+  await db.updateTable('products').set({ content_version: 2n }).where('id', 'in', [5, 6].map(i => f.products[i]!.id)).execute();
+  await db.updateTable('products').set({ standardization_locked: true }).where('id', 'in', [6, 8].map(i => f.products[i]!.id)).execute();
+  const repo = new AdminRepository(db), scope = { shopId: f.products[0]!.shop_id, page: 1 };
+  const individual = await db.selectFrom('products as p').select(['p.id', productProcessingReason().as('reason')])
+    .where('p.shop_id', '=', scope.shopId).where(productStandardizationOutcome(), 'is', null).orderBy('p.id').execute();
+  const pending = await repo.listProducts({ ...scope, pending: true });
+  assert.deepEqual(pending.items.map(p => p.id), [0, 1, 2, 3, 5, 7, 8].map(i => f.products[i]!.id));
+  assert.deepEqual(pending.items.map(p => p.processing_summary?.reasonCode), individual.map(p => p.reason));
+  assert.deepEqual(Object.fromEntries(pending.processingStats!.reasons.map(r => [r.reasonCode, r.count])), {
+    invalid_response: 1, policy_stale: 1, source_changed: 2, not_processed: 1,
+    request_outcome_unknown: 1, manual_decision_preserved: 1,
+  });
+  for (const { reasonCode, count } of pending.processingStats!.reasons) {
+    const filtered = await repo.listProducts({ ...scope, pending: true, processingReason: reasonCode });
+    assert.equal(filtered.total, count);
+    assert.equal(filtered.processingStats!.total, 7);
+    assert.ok(filtered.items.every(p => p.processing_summary?.reasonCode === reasonCode));
+  }
+  const quarantine = await repo.listProducts({ ...scope, processingStatus: 'quarantine' });
+  assert.deepEqual(quarantine.items.map(p => p.id), [4, 6].map(i => f.products[i]!.id));
+  assert.deepEqual(quarantine.processingStats!.reasons, [{ reasonCode: 'manual_quarantine', count: 2 }]);
 });
 
 test('pending queues distinguish an unavailable standard from expired processing policy', async () => {

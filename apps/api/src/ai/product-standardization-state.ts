@@ -1,11 +1,10 @@
-import { sql, type RawBuilder, type Selectable } from 'kysely';
+import { sql, type RawBuilder } from 'kysely';
 import { hasUncertainMemberRequest, unknownRequestReason } from './request-outcome.js';
 import { PIPELINE_VERSIONS, STANDARDIZATION_POLICY_VERSION, taskResultVersions, currentExecutionPipeline } from './pipeline-versions.js';
 import type { EvidenceCitation } from './ai.schemas.js';
 import { API_RELAY_EXCLUSION_CODE } from '../standardization/catalog-exclusion.js';
 import { hasUsableOffer } from './offer-eligibility.js';
-import { standardizationResultSource } from './standardization-result-source.js';
-import type { AiStandardizationResultTable } from '../database/types.js';
+import { lostStandardizationResults, standardizationResultSource } from './standardization-result-source.js';
 
 export const RETRYABLE_RESULT_REASONS = ['unmatched', 'request_outcome_unknown', 'invalid_response', 'provider_error', 'evidence_invalid', 'attribute_conflict', 'missing_id', 'result_not_saved'] as const;
 export const PROCESSING_REASON_CODES = [
@@ -65,19 +64,51 @@ export function productProcessingSummary(state: ProductProcessingState): Product
 }
 
 /** One reason definition for pagination, filtering and queue statistics. */
-export function productProcessingState(product = 'p', lost?: RawBuilder<Selectable<AiStandardizationResultTable>>) {
-  return processingStateQuery<ProductProcessingState>(product, lost, true);
+export function productProcessingState(product = 'p') {
+  return processingStateQuery<ProductProcessingState>(product, true);
 }
 
-export function productProcessingReason(product = 'p', lost?: RawBuilder<Selectable<AiStandardizationResultTable>>) {
-  return processingStateQuery<string>(product, lost, false);
+export function productProcessingReason(product = 'p', joinedResult = false) {
+  return processingStateQuery<string>(product, false, joinedResult);
 }
 
-function processingStateQuery<T>(product: string, lost: RawBuilder<Selectable<AiStandardizationResultTable>> | undefined, details: boolean) {
+export function productProcessingResults(scope: RawBuilder<unknown>) {
+  return processingResults('p', false, scope);
+}
+
+function processingResults(product: string, details: boolean, scope?: RawBuilder<unknown>) {
   const field = (name: string) => sql.ref(`${product}.${name}`);
   const policy = sql<boolean>`result_job.prompt_version=${PIPELINE_VERSIONS.prompt}
     and result_job.rule_version=${STANDARDIZATION_POLICY_VERSION}
     and result_job.pipeline_versions @> ${JSON.stringify(taskResultVersions('standardization'))}::jsonb`;
+  // 队列范围估算偏大时仍按结果主键读取，避免为少量待处理结果扫描全库任务和成员。
+  const history = scope ? sql`
+    join lateral(select prompt_version,rule_version,pipeline_versions from ai_jobs where id=result.job_id offset 0) result_job on true
+    left join lateral(select content_version,fingerprint,standardization_revision from ai_job_input_members
+      where job_id=result.job_id and product_id=result.product_id offset 0) input on true`
+    : sql`join ai_jobs result_job on result_job.id=result.job_id
+      left join ai_job_input_members input on input.job_id=result.job_id and input.product_id=result.product_id`;
+  return sql`${scope ? sql`with scoped_results as materialized (
+      select result.product_id,result.job_id,result.batch_id,result.content_version,result.fingerprint,result.status,result.reason_code
+      from ${standardizationResultSource(undefined, lostStandardizationResults(undefined, scope))} result
+      join ${scope} ${sql.id(product)} on ${field('id')}=result.product_id
+    )` : sql``}
+    select ${scope ? sql`distinct on (result.product_id)` : sql``}
+      result.product_id,result.job_id,result.batch_id,result.content_version,result.fingerprint,result.status,result.reason_code,
+      ${details ? sql`result.reason,result.evidence,` : sql``}input.content_version input_version,input.fingerprint input_fingerprint,
+      input.standardization_revision input_revision,(${policy}) policy_current
+    from ${scope ? sql`scoped_results` : standardizationResultSource(field('id'))} result
+    ${scope ? sql`join ${scope} ${sql.id(product)} on ${field('id')}=result.product_id` : sql``}
+    ${history}
+    order by ${scope ? sql`result.product_id,` : sql``}
+      (result.content_version=${field('content_version')} and result.fingerprint=${field('content_fingerprint')}
+        and input.standardization_revision=${field('standardization_revision')}
+        and (result.reason_code='request_outcome_unknown' or (${policy}))) desc nulls last,result.job_id desc
+    ${scope ? sql`` : sql`limit 1`}`;
+}
+
+function processingStateQuery<T>(product: string, details: boolean, joinedResult = false) {
+  const field = (name: string) => sql.ref(`${product}.${name}`);
   const manual = sql<boolean>`(${field('standardization_locked')} or (d.evidence_known
     and d.content_version=${field('content_version')} and d.content_fingerprint=${field('content_fingerprint')}))`;
   const reason = sql<string>`case
@@ -107,15 +138,7 @@ function processingStateQuery<T>(product: string, lost: RawBuilder<Selectable<Ai
     from (select 1) anchor
     left join lateral(select action,evidence_known,content_version,content_fingerprint,reason
       from product_standardization_decisions where product_id=${field('id')} order by id desc limit 1) d on true
-    left join lateral(select result.job_id,result.batch_id,result.content_version,result.fingerprint,result.status,result.reason_code,
-        ${details ? sql`result.reason,result.evidence,` : sql``}input.content_version input_version,input.fingerprint input_fingerprint,
-        input.standardization_revision input_revision,(${policy}) policy_current
-      from ${standardizationResultSource(field('id'), lost)} result
-      join ai_jobs result_job on result_job.id=result.job_id
-      left join ai_job_input_members input on input.job_id=result.job_id and input.product_id=result.product_id
-      order by (result.content_version=${field('content_version')} and result.fingerprint=${field('content_fingerprint')}
-        and input.standardization_revision=${field('standardization_revision')}
-        and (result.reason_code='request_outcome_unknown' or (${policy}))) desc nulls last,result.job_id desc limit 1) r on true
+    ${joinedResult ? sql`` : sql`left join lateral(${processingResults(product, details)}) r on true`}
     ${details ? sql`left join ai_job_batches b on b.id=r.batch_id` : sql``}
   )`;
 }
