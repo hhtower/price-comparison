@@ -2,7 +2,7 @@ import { canonicalizeMatchText } from './fingerprint.js';
 import { EXPLICIT_SALE, saleEvidenceView } from './sale-evidence.js';
 import { visibleEvidenceText } from './evidence-text.js';
 
-export const IDENTITY_POLICY_VERSION = 'catalog-identity-20261202-v35';
+export const IDENTITY_POLICY_VERSION = 'catalog-identity-20261208-v36';
 
 export interface Identity { family: string; product: string; tier: string }
 
@@ -93,6 +93,13 @@ function readProPlanAmounts(value: string) {
     const connector = previous?.named ? text.slice(previous.end, start) : '';
     const continuation = !!previous?.named && (/^\s*[/|、\-–—~至到]\s*(?:pro\s*)?(?:(?:\$|usd|dollars?)\s*)?$/iu.test(connector)
       || token[0].startsWith('-') && !connector.trim());
+    // 未写单位的单个倍率简称不构成美元金额；并列套餐和金额范围仍须拒绝。
+    if (direct && !suffix && !prefixCurrency && !continuation
+      && Object.hasOwn(CHATGPT_PRO_MULTIPLIERS, token[0])
+      && !/^\s*[/|、\-–—~至到]\s*(?:pro\s*)?(?:(?:\$|usd|dollars?)\s*)?\d/iu.test(after)) {
+      previous = undefined;
+      continue;
+    }
     const isNamed = direct || continuation;
     if (isNamed) named.push({ raw: token[0], range: continuation && (/[-–—~至到]/u.test(connector) || token[0].startsWith('-')) });
     else if ((suffix || prefixCurrency)
@@ -284,7 +291,7 @@ function evidenceText(evidence: Record<string, unknown>): string {
 const BRAND_MARKERS: Record<string, RegExp> = {
   chatgpt: /(?<![a-z])(?:chat\s*gpt|open\s*ai|oai|codex|gp(?=\s*plus))(?![a-z])/u,
   claude: /(?<![a-z])(?:anthropic|claude)(?![a-z])|克劳德/u,
-  gemini: /(?<![a-z])(?:google|gemini)(?![a-z])/u,
+  gemini: /(?<![a-z])(?:google(?!\s*(?:邮箱|邮件)?注册(?!\s*(?:的)?(?:账号|账户|邮箱)))|gemini)(?![a-z])/u,
 };
 const ACCOUNT_PRODUCT = /(?<![a-z])(?:chat\s*gpt|codex|claude|gemini|google\s*ai)(?![a-z])|克劳德/u;
 const ACCOUNT = /账号|帐号|账户|帐户|成品|会员|订阅|续费|续订|合租|独享|代充|充值|卡充|直充|普号|未订阅|月卡|季卡|年卡|账密|席位|母号|车位|首车|(?:长效|过夜|新发)车|已接[码马]|未接[码马]|(?<![a-z])(?:accounts?|subscriptions?|memberships?|seats?)(?![a-z])/u;
@@ -392,7 +399,7 @@ function codexCreditDeclaration(name: string): Identity | null {
   if (!/(?<![a-z])codex\s*[1-9]\d*\s*(?:点数?|额度|积分)/u.test(title)) return null;
   const remainder = title
     .replace(/(?<![a-z])codex\s*[1-9]\d*\s*(?:点数?额度|点数?|额度|积分)/gu, ' ')
-    .replace(/官方(?:正规)?充值|官方正规额度|正规代付|充值到自己号上|充个人账号|充值|非api|卡充cdk|质保订阅|开发者专属/gu, ' ')
+    .replace(/官方(?:正规)?充值|官方正规额度|正规代付|充值到自己号上|充个人账号|代充|充值|非api|卡充cdk|质保订阅|开发者专属/gu, ' ')
     .replace(/(?:\d+|一)(?:个)?月/gu, ' ')
     .replace(/[\s【】[\]（）()|/，,。;；·-]/gu, '');
   return remainder ? null : { family: 'openai', product: 'codex', tier: 'credits' };
@@ -524,11 +531,12 @@ export function assessProductEvidence(evidence: Record<string, unknown>, format:
     && bodyClauses.some(clause => ACCOUNT_PRODUCT.test(clause) && /(?:交付|提供|发货).*(?:账密|(?:账号|账户)(?:和|及)?密码)/u.test(clause));
   const deliveredTeam = /(?<![a-z])(?:team|business)(?![a-z])/u.test(title)
     && bodyClauses.some(clause => /(?<![a-z])(?:team|business)(?![a-z])/u.test(clause) && /成品|订阅|账号|账户|席位/u.test(clause));
-  const subscribedAccount = deliveredTeam || registeredFreeAccount || (ACCOUNT_PRODUCT.test(title) && /(?<![a-z])(?:free|go|plus|pro|max|ultra|team|business|premium)(?![a-z])/u.test(title)
+  const subscribedAccount = deliveredTeam || registeredFreeAccount || ((ACCOUNT_PRODUCT.test(title) || BRAND_MARKERS.chatgpt!.test(title))
+    && /(?<![a-z])(?:free|go|plus|pro|max|ultra|team|business|premium)(?![a-z])/u.test(title)
     && (!mailboxProductTitle || /成品|订阅/u.test(title)));
   if (subscribedAccount && bodyClauses.some(clause => /(?:仅|只)(?:交付|出售|提供|售)[^,，。;；]*(?:邮箱|邮件)/u.test(clause) && !ACCOUNT_PRODUCT.test(clause)))
     return ambiguous('The account title conflicts with explicitly exclusive mailbox delivery', ['conflicting_sale_objects']);
-  if ((/邮箱|邮件|(?<![a-z])(?:gmail|hotmail|outlook|icloud|email|e-mail)(?![a-z])/u.test(title)
+  if ((/邮箱|邮件|(?<![a-z])(?:gmail|hotmail|outlook|icloud|email|e-mail)(?![a-z])|(?:google|谷歌)[^,，。;；|]*?(?:账号|账户)/u.test(title)
     && !subscribedAccount && !((ACCOUNT_PRODUCT.test(title) || BRAND_MARKERS.chatgpt!.test(title) || /(?<![a-z])(?:plus|pro|team|business)(?![a-z])/u.test(title)) && ACCOUNT.test(title) && !mailboxProductTitle))) {
     if (bodyClauses.some(clause => ACCOUNT_PRODUCT.test(clause) && ACCOUNT.test(clause))) {
       return ambiguous('The mailbox title conflicts with the explicitly delivered product', ['conflicting_sale_objects']);

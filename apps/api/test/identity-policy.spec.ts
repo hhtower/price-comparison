@@ -6,6 +6,57 @@ import { buildCanonicalStandardKey } from '../src/standardization/canonical-key.
 import { buildExtractionPayload } from '../src/ai/adaptive-batching.js';
 import { identityGuardRegressions } from './fixtures/identity-guard-regressions.js';
 
+for (const format of ['raw', 'text'] as const) {
+  for (const [name, body, identity] of [
+    ['OpenAI普通账号 | Google注册', '仅交付OpenAI账号，不支持登录Gmail邮箱。',
+      { family: 'openai', product: 'chatgpt', tier: 'free' }],
+    ['【代充】Codex 1000额度充值', '充到自己的账号，不给账号。套餐额度用完才扣充值额度。',
+      { family: 'openai', product: 'codex', tier: 'credits' }],
+    ['Google长效稳定账户 谷歌账号', '本品为Google账号，不含任何AI订阅。',
+      { family: 'google', product: 'email', tier: 'standard' }],
+    ['Plus 20美金档位 月卡', 'Plus卡密充值。用iOS / Google Play订阅过的，等原订阅结束后再充。',
+      { family: 'openai', product: 'chatgpt', tier: 'plus' }],
+    ['Plus会员月卡', 'Google Pay付款，兑换后获得OpenAI Plus订阅。',
+      { family: 'openai', product: 'chatgpt', tier: 'plus' }],
+    ['IOS渠道Pro10 CDK 官方充值', 'G Pro100月卡。兑换后获得Pro 5x订阅，官方价100美元。',
+      { family: 'openai', product: 'chatgpt', tier: 'pro_5x' }],
+  ] as const) test(`sale roles do not reject reviewed identity: ${name} (${format})`, () => {
+    const raw = { id: 'sale-roles', name, spec: '', sourceData: { evidence: body } };
+    const input = format === 'raw' ? raw : buildExtractionPayload(raw);
+    assert.equal(policy.identityEvidenceConflict(identity, input, format), null);
+    assert.equal(policy.explicitIdentityConflict(identity, input, format), null);
+    const assessment = policy.assessProductEvidence(input, format);
+    if (identity.product === 'email') {
+      assert.equal(assessment.kind, 'other');
+      assert.ok(assessment.rules.includes('mailbox_product'));
+    } else assert.deepEqual(assessment.identity, identity);
+  });
+}
+
+test('email registration and payment context cannot erase independently sold brands or objects', () => {
+  const free = { family: 'openai', product: 'chatgpt', tier: 'free' };
+  const plus = { ...free, tier: 'plus' };
+  const mailbox = { family: 'google', product: 'email', tier: 'standard' };
+  for (const [name, body, rejected] of [
+    ['OpenAI Free Google注册', '实际交付Claude Free账号。', free],
+    ['OpenAI Free', '实际交付Google注册账号。', free],
+    ['OpenAI Free Google注册', '仅交付Google邮箱账号。', free],
+    ['Google账户', '实际交付Claude Pro账号。', mailbox],
+    ['Google AI Plus订阅', 'Google Pay付款，交付Gemini Plus订阅。', plus],
+    ['ChatGPT Plus Google AI Pro账号', '两种会员账号一起交付。', plus],
+    ['ChatGPT Plus成品账号 + Google邮箱账号', '两种账号一起交付。', plus],
+    ['Plus会员月卡', '实际交付Google Play账号和OpenAI Plus订阅。', plus],
+    ['Plus会员月卡', '实际交付Google Play账号，用Google Play支付OpenAI Plus订阅。', plus],
+    ['Plus会员月卡', '实际交付Google Play礼品卡，不提供会员。', plus],
+    ['OpenAI Free Google注册', '实际交付ChatGPT Free账号以及Google邮箱账号。', free],
+    ['Codex API额度充值', '交付模型API余额，不提供订阅。', plus],
+    ['【代充】Codex 1000额度充值', '充值到买家账号。', plus],
+  ] as const) for (const format of ['raw', 'text'] as const) {
+    const raw = { id: 'sale-conflict', name, spec: '', sourceData: { evidence: body } };
+    assert.ok(policy.identityEvidenceConflict(rejected, format === 'raw' ? raw : buildExtractionPayload(raw), format), name);
+  }
+});
+
 for (const format of ['raw', 'text'] as const) test('reviewed Team offers keep mailbox credentials and quota roles separate: ' + format, () => {
   for (const [name, evidence, family, product, tier] of [
     ['Team 5x真首车 |22:00踢|2fa-G邮箱|质保空间不炸', '格式：账号密码2FA。质保下单后1小时，空间失效不售后。', 'openai', 'chatgpt', 'team_5x'],

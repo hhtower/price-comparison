@@ -12,7 +12,7 @@ const platformPatterns = [/(?<![a-z])(?:chat\s*gpt|open\s*ai|codex)(?![a-z])/giu
   /(?<![a-z])(?:google|gemini)(?![a-z])|谷歌/giu];
 const platformsIn = (value: string) => platformPatterns.filter(pattern => [...value.matchAll(pattern)].length);
 const descriptionKeys = new Set(['evidence', 'description', 'descriptions', 'detail', 'details', 'intro']);
-export const EXPLICIT_SALE = /实际(?:仅|只)?(?:交付|出售|提供|售)|(?:只|仅)(?:售|交付|提供)(?!后)|(?:本|此)(?:商品|产品)(?:为|是)|(?:商品|产品)内容\s*[:：]|(?:成品|商品|产品)(?:拆成|拆分为|分为)|^\s*(?:交付|出售|提供|发货)/u;
+export const EXPLICIT_SALE = /实际(?:仅|只)?(?:交付|出售|提供|售)|(?:只|仅)(?:售|交付|提供)(?!后)|(?:本|此)(?:商品|产品)(?:为|是)|(?:商品|产品)内容\s*[:：]|(?:成品|商品|产品)(?:拆成|拆分为|分为)|^\s*(?:交付|出售|提供|发货|兑换后获得)/u;
 const accountClaim = /(?<![a-z])(?:(?:chat\s*gpt|open\s*ai|codex|claude|gemini|grok)[\s_-]*)?(?:free|go|plus|pro|max|ultra|team|business|premium|super|heavy)(?![a-z])[^,，。;；\n]*(?:账号|账户|成品|订阅|会员|席位)/iu;
 const ancillaryClause = /教程|教学|请勿|勿下|禁止|不能充|无法升级|充值要求|账号限制|账号现有|如果|如若|若显示|首次登录|第一次登录|不保证|不担保|售后|质保|使用规范|使用说明|推荐|建议|浏览器|网络|支付渠道|登录方式|登录方法|验证码|进阶操作|(?:^|[^a-z])ip(?:[^a-z]|$)|(?:同样|也)(?:可能|会).*(?:波动|不稳定)|(?:必须|需要).*免费版|账号必须|原\s*(?:plus|pro|team).*订阅|加入\s*team.*(?:退出|切换)|不是.*(?:账号|套餐)|(?:额度|用量).*是.*(?:额度|用量)|额外购买|升级需要|(?:与|和).*(?:并存|共存)|不想升级|如介意.*(?:去买|购买)/iu;
 const prerequisiteOrComparison = /(?:账号|账户)(?:目前没有|需为|现有|必须)|(?:仅限|只限)(?:当前|目前)?没有|只能充值|不能充|无法升级|原\s*(?:plus|pro|team).*订阅|加入\s*team.*(?:退出|切换)|如需|复制|点(?:击|一下)|查看.*(?:是否|显示)|必须先退出|不是给|并不是固定|就去玩|不包.*可开|不要(?:再)?(?:去)?开通|plantype.*(?:改成|改为|提交)|普通.*(?:的|约为).*\d.*倍|(?:额度|用量).*约为|免费账号本身/iu;
@@ -23,6 +23,8 @@ const conditionalInstruction = /^[\s\d.、•]*(?:后期|以后|之后)?(?:如�
 function cleanAssertion(value: string, description = false): string {
   // Keep actual-delivery claims even when a seller appends them to instructions.
   let text = value.normalize('NFKC')
+    // 支付渠道不声明会员品牌，保留其后的独立售卖对象。
+    .replace(/(?<![a-z])google\s*(?:play|pay)(?![a-z])(?=\s*(?:支付|付款|充值渠道|订阅过|渠道|内购))/giu, '支付渠道')
     // Negated plan names and comparisons do not supply a delivered multiplier.
     .replace(/(?:也)?(?:并非|并不是|不是|非)\s*(?:(?:5|10|20)\s*[x×倍]\s*(?:team|business)|(?:team|business)\s*(?:5|10|20)\s*[x×倍])\s*(?:账号|套餐)?/giu, ' ')
     .replace(/(?:额度|用量|配额)[^,，。;；\n]*?(?:是|为|约为|相当于)\s*(?:plus|pro|team|business)(?:\s*的)?\s*\d+(?:\.\d+)?\s*倍/giu, ' ')
