@@ -62,14 +62,17 @@ test('global Team feature words infer groups without requiring the words in offe
     ['非轮转', 'team_non_rotating'], ['短效', 'team_rotating'], ['长效', 'team_non_rotating'],
     ['轮转（短效）', 'team_rotating'], ['非轮转（长效）', 'team_non_rotating'],
   ]) {
-    for (const prefix of ['', 'ChatGPT Team ', 'ChatGPT Premium ', 'ChatGPT Team · ', 'ChatGPT Premium · ']) {
+    for (const prefix of ['', 'ChatGPT Team ', 'ChatGPT Premium ', 'ChatGPT Team · ', 'ChatGPT Premium · ',
+      'Claude Team Premium ', 'Claude Team 5x ', 'Claude Team Premium · ']) {
       const query = normalizeCatalogQuery({ q: prefix + term });
       assert.deepEqual(query.membershipSearch?.kinds, [kind], prefix + term);
       assert.ok(query.membershipSearch?.terms.length);
       if (prefix.includes('·')) assert(query.membershipSearch.terms.some(value => value.includes('·')));
     }
     assert.equal(normalizeCatalogQuery({ q: term, searchMode: 'literal' }).membershipSearch, undefined);
+    assert.deepEqual(normalizeCatalogQuery({ q: term, platform: 'anthropic' }).membershipSearch?.kinds, [kind]);
     assert.equal(normalizeCatalogQuery({ q: term, platform: 'claude' }).membershipSearch, undefined);
+    assert.equal(normalizeCatalogQuery({ q: term, platform: 'gemini' }).membershipSearch, undefined);
     assert.equal(normalizeCatalogQuery({ q: `不要${term}` }).membershipSearch, undefined);
   }
   assert.deepEqual(normalizeCatalogQuery({ q: '非轮转 30天' }).membershipSearch?.kinds, ['team_non_rotating']);

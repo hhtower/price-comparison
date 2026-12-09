@@ -602,7 +602,7 @@ export default function TagExtractionPanel({ shops, onProductsChanged, onRefresh
     </ModalDialog> : null}
     {dialog ? <ModalDialog open onClose={() => { if (!busy) { setDialog(null); invalidateDraft(); } }} aria-label={`创建${noun}任务`} className="management-dialog tag-create-dialog"><div className="dialog-body">
       <h3>{dialog.allPending ? `批量新建${noun}任务` : `创建${noun}任务`}</h3>
-      {text ? <p>独立审查商品标题和完整正文，包含 8 项信息披露与 6 项一致性判定。</p> : feature ? <p>仅处理已完成标准化、通过身份验证并已发布的 AI 会员报价。特性属于单件报价：ChatGPT Team / Premium 使用母号、席位、轮转（短效）、非轮转（长效）；其他会员沿用各自的特性分类。</p> : <p>标签抽取在标准化发布后独立执行，不依赖会员分类。</p>}
+      {text ? <p>独立审查商品标题和完整正文，包含 8 项信息披露与 6 项一致性判定。</p> : feature ? <p>仅处理已完成标准化、通过身份验证并已发布的 AI 会员报价。特性属于单件报价：ChatGPT Team / Premium 和 Claude Team Premium 使用母号、席位、轮转（短效）、非轮转（长效）；其他会员沿用各自的特性分类。</p> : <p>标签抽取在标准化发布后独立执行，不依赖会员分类。</p>}
       {dialog.allPending ? <p>{text ? '为全站符合条件、需要文案审查的商品创建新任务。' : feature ? '为符合上述条件、需要分类的报价创建新任务。' : '为全站符合条件、需要抽取标签的商品创建新任务。'}看板中的“待处理商品”仅统计当前已有任务。</p> : null}
       {!dialog.allPending ? <>
         <label>范围店铺<select disabled={busy} value={scopeShop} onChange={event => { setScopeShop(event.target.value); invalidateDraft(); }}><option value="">使用商品 ID</option>{shops?.items?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>

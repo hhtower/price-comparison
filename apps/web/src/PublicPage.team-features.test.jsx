@@ -17,13 +17,14 @@ function setup({ tier = 'team', query = '', scoped = false, family = 'openai', p
       price: String(10 + index), currency: 'CNY', inStock: true, tags: [] };
     return { kind, offers: [offer], shopCount: 1, productCount: 1, minPrice: offer.price };
   });
-  const item = { id: '17', name: family === 'anthropic' ? 'Claude Team' : tier === 'team' ? 'ChatGPT Team' : 'ChatGPT Premium',
+  const item = { id: '17', name: family === 'anthropic' ? (tier === 'team_5x' ? 'Claude Team Premium' : 'Claude Team') : tier === 'team' ? 'ChatGPT Team' : 'ChatGPT Premium',
     platform: family, identity: { family, product, tier }, isAiMembership: true,
     membershipGroups: groups, offers: groups.flatMap(group => group.offers), shopCount: 1, productCount: 4 };
   const catalog = [item,
     { id: '18', name: 'ChatGPT Plus', platform: 'openai', isAiMembership: true, identity: { family: 'openai', product: 'chatgpt', tier: 'plus' } },
     { id: '19', name: 'Claude Team Premium 席位', platform: 'anthropic', isAiMembership: true, identity: { family: 'anthropic', product: 'claude', tier: 'team_5x' } },
     { id: '20', name: 'Gmail 邮箱', platform: 'google', isAiMembership: false },
+    { id: '21', name: 'Claude Team', platform: 'anthropic', isAiMembership: true, identity: { family: 'anthropic', product: 'claude', tier: 'team' } },
   ];
   window.history.replaceState({}, '', '/?' + new URLSearchParams({ q: query, platform, ...(scoped ? { standardProductId: '17' } : {}) }));
   vi.stubGlobal('fetch', vi.fn(async input => {
@@ -40,8 +41,11 @@ function setup({ tier = 'team', query = '', scoped = false, family = 'openai', p
   return { requests, item };
 }
 
-test.each(['team', 'team_5x'])('%s shows only its four feature filters and labels grouped cards', async tier => {
-  const { requests, item } = setup({ tier, scoped: true });
+test.each([
+  { tier: 'team' }, { tier: 'team_5x' },
+  { family: 'anthropic', product: 'claude', tier: 'team_5x' },
+])('%j shows only its four feature filters and labels grouped cards', async identity => {
+  const { requests, item } = setup({ ...identity, scoped: true });
   for (const [kind, label] of features) {
     const title = await screen.findByRole('button', { name: `${item.name} · ${label}` });
     const card = title.closest('article');
@@ -75,7 +79,9 @@ test.each([
 });
 
 test.each([
-  { query: '席位', platform: 'claude' },
+  { query: 'Claude Team 席位', platform: 'claude' },
+  { query: 'Claude Team 席位', platform: 'anthropic' },
+  { query: 'Claude Pro 母号', platform: 'anthropic' },
   { query: 'Gmail 母号' },
   { query: 'ChatGPT Plus 母号' },
   { query: '不要非轮转' },
@@ -129,5 +135,40 @@ test.each([
     const request = requests.filter(url => url.pathname === '/api/catalog').at(-1);
     expect(request?.searchParams.get('q')).toBe(text);
     expect(request.searchParams.getAll('membershipKind')).toEqual(kinds);
+  });
+});
+
+
+test.each(features.flatMap(([kind, label]) => [false, true].map(scoped => [kind, label, scoped])))('Claude Premium search consumes %s / %s (selected=%s)', async (kind, label, scoped) => {
+  const platform = 'anthropic';
+  const { requests } = setup({ family: 'anthropic', product: 'claude', tier: 'team_5x',
+    query: 'Claude Team Premium · ' + label, scoped, platform });
+  await waitFor(() => {
+    const request = requests.filter(url => url.pathname === '/api/catalog').at(-1);
+    expect(request?.searchParams.get('q')).toBe('Claude Team Premium');
+    expect(request.searchParams.get('platform')).toBe(platform);
+    expect(request.searchParams.getAll('membershipKind')).toEqual([kind]);
+    expect(request.searchParams.get('newcomer')).toBe('false');
+  });
+});
+
+test.each(['Claude Team Premium 席位', 'Claude Team 5x 席位'])('Claude Premium explicit identity search: %s', async query => {
+  const { requests } = setup({ query });
+  await waitFor(() => {
+    const request = requests.filter(url => url.pathname === '/api/catalog').at(-1);
+    expect(request?.searchParams.get('q')).toBe(query.replace(' 席位', ''));
+    expect(request.searchParams.getAll('membershipKind')).toEqual(['team_seat']);
+  });
+});
+
+
+test.each(features.flatMap(([, label]) => [false, true].map(scoped => [label, scoped])))('raw claude platform keeps %s literal (selected=%s)', async (label, scoped) => {
+  const query = 'Claude Team Premium · ' + label;
+  const { requests } = setup({ family: 'anthropic', product: 'claude', tier: 'team_5x', query, scoped, platform: 'claude' });
+  await waitFor(() => {
+    const request = requests.filter(url => url.pathname === '/api/catalog').at(-1);
+    expect(request?.searchParams.get('q')).toBe(query);
+    expect(request.searchParams.get('platform')).toBe('claude');
+    expect(request.searchParams.getAll('membershipKind')).toEqual([]);
   });
 });

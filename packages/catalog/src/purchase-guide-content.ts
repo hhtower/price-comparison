@@ -34,34 +34,34 @@ export const PURCHASE_GUIDE_CONTENT = {
   scenarios: [
     {
       id: 'guide-account', title: '成品号', choice: '用商家提供的账号',
-      text: '适用于 ChatGPT Team / Premium 以外的会员。已包含订阅保障，会员权益在商家提供的账号上。',
+      text: '适用于 ChatGPT Team / Premium 和 Claude Team Premium 以外的会员。已包含订阅保障，会员权益在商家提供的账号上。',
     },
     {
       id: 'guide-top-up', title: '代充', choice: '用你自己的账号',
-      text: '适用于 ChatGPT Team / Premium 以外的会员。已包含订阅保障，为自己的账号开通或续费会员。ChatGPT Plus 的代充进一步区分“通用”和“半价资格”，其他适用会员显示“代充”。通用不保证没有地区、订阅状态等其他购买限制，下单前仍需核对商品说明。',
+      text: '适用于 ChatGPT Team / Premium 和 Claude Team Premium 以外的会员。已包含订阅保障，为自己的账号开通或续费会员。ChatGPT Plus 的代充进一步区分“通用”和“半价资格”，其他适用会员显示“代充”。通用不保证没有地区、订阅状态等其他购买限制，下单前仍需核对商品说明。',
     },
     {
       id: 'guide-rental', title: '租号', choice: '使用商家账号，按约定租用',
-      text: '适用于 ChatGPT Team / Premium 以外的会员。可为独享或多人共享，按约定的期限和方式使用。',
+      text: '适用于 ChatGPT Team / Premium 和 Claude Team Premium 以外的会员。可为独享或多人共享，按约定的期限和方式使用。',
     },
     {
       id: 'guide-short-term', title: '短期', choice: '保障较短，或条件尚不明确',
-      text: '适用于 ChatGPT Team / Premium 以外的会员。包括明确的短期商品（不足 25 天）、仅有短时或首登保障，以及没有保障承诺或交付方式不明确的商品。“质保订阅”或“保整个订阅周期”按订单保障理解，不因未写具体天数归入短期。',
+      text: '适用于 ChatGPT Team / Premium 和 Claude Team Premium 以外的会员。包括明确的短期商品（不足 25 天）、仅有短时或首登保障，以及没有保障承诺或交付方式不明确的商品。“质保订阅”或“保整个订阅周期”按订单保障理解，不因未写具体天数归入短期。',
     },
     {
-      id: 'guide-team-owner', title: '母号', choice: 'ChatGPT Team / Premium 的母号',
+      id: 'guide-team-owner', title: '母号', choice: 'ChatGPT Team / Premium 和 Claude Team Premium 的母号',
       text: '商家明确交付团队母号，并保障所售订单至少 25 天。未缩窄对象的“质保25天”、明确本单一个月并承诺“保订阅”，或整月及完整覆盖至少 25 天的订单保障均符合。只有订阅时长而无保障承诺，或只保订阅但所售期限未知，均不符合；使用保障仍需单独核对。',
     },
     {
-      id: 'guide-team-seat', title: '席位', choice: 'ChatGPT Team / Premium 的成员席位',
+      id: 'guide-team-seat', title: '席位', choice: 'ChatGPT Team / Premium 和 Claude Team Premium 的成员席位',
       text: '商家明确交付团队成员席位，并保障所售订单至少 25 天。未缩窄对象的“质保25天”、明确本单一个月并承诺“保订阅”，或整月及完整覆盖至少 25 天的订单保障均符合。只有订阅时长而无保障承诺，或只保订阅但所售期限未知，均不符合；席位不等于母号或个人会员代充。',
     },
     {
-      id: 'guide-team-rotating', title: '轮转（短效）', choice: 'ChatGPT Team / Premium 的轮转商品',
+      id: 'guide-team-rotating', title: '轮转（短效）', choice: 'ChatGPT Team / Premium 和 Claude Team Premium 的轮转商品',
       text: '包括明确轮转、临时使用到点过期或踢出的商品，以及暂未分类的商品。暂未分类不代表已确认轮转；付款、兑换或售后截止时间不属于轮转依据，实际使用期限和保障以商品说明为准。',
     },
     {
-      id: 'guide-team-non-rotating', title: '非轮转（长效）', choice: 'ChatGPT Team / Premium 的非轮转商品',
+      id: 'guide-team-non-rotating', title: '非轮转（长效）', choice: 'ChatGPT Team / Premium 和 Claude Team Premium 的非轮转商品',
       text: '商品明确标注“长效”或“非轮转”。长效不代表长期质保，也不保证固定使用天数；实际保障仍以商品说明为准。证据不足时暂归轮转（短效）组展示。',
     },
   ],

@@ -114,6 +114,8 @@ export async function prepareAssignmentCorrection(
         ...evidence.map(citation => ({ name: 'membership_kind', value: correction.membershipKind!, ...citation }))] };
     delete updated.topUpPolicyVersion;
     if (next.topUpPolicyVersion) updated.topUpPolicyVersion = next.topUpPolicyVersion;
+    delete updated.teamSubscriptionPolicyVersion;
+    if (next.teamSubscriptionPolicyVersion) updated.teamSubscriptionPolicyVersion = next.teamSubscriptionPolicyVersion;
     features = snapshot(updated);
   }
   const before = snapshot({ product, source: shop, member: member ?? null, target: standard, tags, history });

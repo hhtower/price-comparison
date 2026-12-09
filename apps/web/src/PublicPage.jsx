@@ -14,7 +14,7 @@ import { MAX_DURATION_DAYS, minimumDaysDimension, normalizeCatalogFilter, parseC
 import { PURCHASE_GUIDE_FIELDS } from '@price-comparison/catalog/purchase-guide-content';
 import { FilterRow, SearchFilterRow } from './components/PurchaseFilterRow.jsx';
 import { standardProductDisplayName } from '@price-comparison/catalog/catalog-display';
-import { MEMBERSHIP_GROUPS, TEAM_MEMBERSHIP_KINDS, isTeamMembership, isTeamMembershipSearch, membershipKindLabel, membershipSearchKinds, membershipSearchPattern, membershipGroupKinds, membershipFilterKinds, normalizeMembershipSelection, membershipSelections, isNewcomerMembership } from '@price-comparison/catalog/membership-policy';
+import { MEMBERSHIP_GROUPS, TEAM_MEMBERSHIP_KINDS, TEAM_MEMBERSHIP_IDENTITIES, isTeamMembership, isTeamMembershipSearch, membershipKindLabel, membershipSearchKinds, membershipSearchPattern, membershipGroupKinds, membershipFilterKinds, normalizeMembershipSelection, membershipSelections, isNewcomerMembership } from '@price-comparison/catalog/membership-policy';
 import { REFERENCE_WEBSITES } from '@price-comparison/catalog/official-reference';
 import { updatePageMetadata } from './page-metadata.js';
 import { PRODUCT_PAGE_SIZE, productPagePath, publicPageNumber } from '../../api/src/seo/page-metadata.ts';
@@ -958,7 +958,7 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
   const matchedProducts = matchingProducts(products, search, platform);
   const searchIdentity = selectedProduct ? productQuery.data?.identity
     : matchedProducts.length > 0 && matchedProducts.every(item => isTeamMembership(item.identity)) ? matchedProducts[0].identity : undefined;
-  const teamSearch = (platform === '全部' || platform === 'openai')
+  const teamSearch = (platform === '全部' || TEAM_MEMBERSHIP_IDENTITIES.some(identity => identity.family === platform))
     && isTeamMembershipSearch(parseCatalogSearch(search).text, searchIdentity);
   const aiSearch = selectedProduct ? productQuery.data?.isAiMembership === true
     : teamSearch || matchedProducts.length > 0 && matchedProducts.every(item => item.isAiMembership);

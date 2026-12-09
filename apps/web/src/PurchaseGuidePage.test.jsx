@@ -137,3 +137,15 @@ test('guide shows purchase types and protections upfront with optional examples 
   expect(document.getElementById('guide-checklist')).not.toBeVisible();
   expect(document.getElementById('duration')).not.toBeVisible();
 });
+
+
+test('guide includes Claude Team Premium in four Team scenarios and keeps ordinary Claude Team generic', () => {
+  window.history.replaceState({}, '', '/guide');
+  render(<App />);
+  for (const id of ['owner', 'seat', 'rotating', 'non-rotating']) {
+    expect(document.getElementById('guide-team-' + id)).toHaveTextContent('Claude Team Premium');
+  }
+  for (const id of ['account', 'top-up', 'rental', 'short-term']) {
+    expect(document.getElementById('guide-' + id)).toHaveTextContent('Claude Team Premium 以外');
+  }
+});

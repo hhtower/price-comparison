@@ -4,7 +4,7 @@ import { CatalogRepository, type CatalogFacets, type CatalogPage, type CatalogQu
 import { DomainValidationError } from '../common/errors.js';
 import { normalizeCatalogFilter, parseCatalogSearch, tagValueKey } from '@price-comparison/catalog/purchase-attributes';
 import { normalizeCatalogPlatform } from '@price-comparison/catalog/platform-groups';
-import { MEMBERSHIP_GROUPS, TEAM_MEMBERSHIP_KINDS, isTeamMembershipSearch, membershipSearchKinds, membershipSearchPattern, membershipGroupingVersion, type MembershipGroup } from '@price-comparison/catalog/membership-policy';
+import { MEMBERSHIP_GROUPS, TEAM_MEMBERSHIP_IDENTITIES, TEAM_MEMBERSHIP_KINDS, isTeamMembershipSearch, membershipSearchKinds, membershipSearchPattern, membershipGroupingVersion, type MembershipGroup } from '@price-comparison/catalog/membership-policy';
 
 const membershipWords = new RegExp(membershipSearchPattern(), 'giu');
 const membershipNegation = new RegExp(`(?:不(?:要|需要|想要?|接受|支持|提供|适合|能|是)?|没有|未明确|未说明|无需|禁止|非(?!轮转)|是否|可能|或许|不确定)\\s*(?:是|为)?\\s*(?:${membershipWords.source})|(?:${membershipWords.source})\\s*(?:状态)?\\s*(?:不(?:要|支持|提供|可用|确定|保证)|未说明|未知)`, 'iu');
@@ -125,7 +125,7 @@ export function normalizeCatalogQuery(input: CatalogQueryInput, identity?: Publi
   });
   const explicitNames = new Set(explicit.map(tag => tag.name));
   const teamSearch = isTeamMembershipSearch(parsed.text, identity)
-    && (!input.platform || normalizeCatalogPlatform(input.platform) === 'openai');
+    && (!input.platform || TEAM_MEMBERSHIP_IDENTITIES.some(item => item.family === normalizeCatalogPlatform(input.platform!)));
   const membershipTerms = input.searchMode === 'literal' || negatedMembership
     ? [] : [...new Set(search.toLowerCase().match(membershipWords) ?? [])].filter(term =>
       membershipSearchKinds(term).some(kind => (TEAM_MEMBERSHIP_KINDS as readonly string[]).includes(kind)) === teamSearch);

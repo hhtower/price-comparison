@@ -7,7 +7,7 @@ import { Pool } from 'pg';
 import { migrationProvider } from '../scripts/migrate.js';
 import { createPostgresPool } from '../src/database/database.providers.js';
 import { jsonb, type DatabaseSchema, type JsonValue } from '../src/database/types.js';
-import { buildMembershipFeatures, membershipGroupKind } from '../src/standardization/membership-classification.js';
+import { buildMembershipFeatures, membershipGroupKind, readCurrentMembershipFeatures } from '../src/standardization/membership-classification.js';
 import { MEMBERSHIP_KINDS, TEAM_MEMBERSHIP_KINDS } from '@price-comparison/catalog/membership-policy';
 import { CatalogRepository } from '../src/catalog/catalog.repository.js';
 import { publishNextCatalogChange } from '../src/catalog/catalog-projection.js';
@@ -42,12 +42,16 @@ after(async () => {
 });
 
 test('SQL display grouping puts missing or rejected Team features in rotating without changing other identities', { skip: !enabled }, async () => {
-  for (const tier of ['team', 'team_5x', 'plus']) for (const kind of [...MEMBERSHIP_KINDS, null]) {
-    const expected = tier === 'plus' ? (kind?.startsWith('team_') ? null : kind)
-      : kind?.startsWith('team_') ? kind : 'team_rotating';
+  for (const [family, product, tier, team] of [
+    ['openai', 'chatgpt', 'team', true], ['openai', 'chatgpt', 'team_5x', true],
+    ['openai', 'chatgpt', 'plus', false], ['anthropic', 'claude', 'team_5x', true],
+    ['anthropic', 'claude', 'team', false], ['anthropic', 'claude', 'max_5x', false],
+  ] as const) for (const kind of [...MEMBERSHIP_KINDS, null]) {
+    const expected = team ? kind?.startsWith('team_') ? kind : 'team_rotating'
+      : kind?.startsWith('team_') ? null : kind === 'top_up_half_price' && family !== 'openai' ? 'top_up' : kind;
     const result = await sql<{ kind: string | null }>`select ${membershipGroupKind(sql.lit(kind))} as kind
-      from (values ('openai', 'chatgpt', ${tier})) sp(canonical_family, canonical_product, canonical_tier)`.execute(db);
-    assert.equal(result.rows[0]!.kind, expected, `${tier}/${kind}`);
+      from (values (${family}, ${product}, ${tier})) sp(canonical_family, canonical_product, canonical_tier)`.execute(db);
+    assert.equal(result.rows[0]!.kind, expected, `${family}/${tier}/${kind}`);
   }
 });
 
@@ -55,37 +59,63 @@ test('Team migration withdraws only old Team features and keeps tags, identities
   const shop = await db.insertInto('shops').values({ name: 'team features', platform: 'test', url: 'https://team.invalid' })
     .returningAll().executeTakeFirstOrThrow();
   const rows = [];
-  for (const [tier, kind] of [
-    ['team', 'account'], ['team_5x', 'short_term'], ['plus', 'account'], ['team', 'team_owner'],
+  for (const [family, productName, tier, kind] of [
+    ['openai', 'chatgpt', 'team', 'account'], ['openai', 'chatgpt', 'team_5x', 'short_term'],
+    ['openai', 'chatgpt', 'plus', 'account'], ['openai', 'chatgpt', 'team', 'team_owner'],
+    ['anthropic', 'claude', 'team_5x', 'account'], ['anthropic', 'claude', 'team_5x', 'top_up'],
+    ['anthropic', 'claude', 'team_5x', 'rental'], ['anthropic', 'claude', 'team_5x', 'short_term'],
+    ['anthropic', 'claude', 'team_5x', 'team_seat'], ['anthropic', 'claude', 'team_5x', 'team_non_rotating'],
+    ['anthropic', 'claude', 'team_5x', 'team_owner'],
+    ['anthropic', 'claude', 'team', 'account'], ['anthropic', 'claude', 'max_5x', 'top_up'],
   ] as const) {
-    const standard = await db.insertInto('standard_products').values({ name: `ChatGPT ${tier}`, platform: 'openai',
-      canonical_family: 'openai', canonical_product: 'chatgpt', canonical_tier: tier, verification_state: 'verified' })
+    const standard = await db.insertInto('standard_products').values({ name: `${productName} ${tier}`, platform: family,
+      canonical_family: family, canonical_product: productName, canonical_tier: tier, verification_state: 'verified' })
       .returning('id').executeTakeFirstOrThrow();
     const product = await db.insertInto('products').values({ shop_id: shop.id, external_id: randomUUID(), name: `ChatGPT ${tier}`,
       spec: '', normalized_key: randomUUID(), url: shop.url, standardization_locked: true })
       .returningAll().executeTakeFirstOrThrow();
     const feature = buildMembershipFeatures([], { ...product, shop_url: shop.url, shop_protocol: shop.protocol,
       shop_platform: shop.platform }, [], kind);
+    if (family === 'anthropic' && kind === 'team_owner') delete feature.teamSubscriptionPolicyVersion;
     await db.updateTable('products').set({ membership_features: jsonb(feature as unknown as JsonValue) }).where('id', '=', product.id).execute();
     await db.insertInto('standard_product_members').values({ standard_product_id: standard.id, product_id: product.id,
       publication_state: 'published', assignment_source: 'manual' }).execute();
     await db.insertInto('product_tags').values({ product_id: product.id, name: 'usage_warranty', value: jsonb('首登') }).execute();
-    rows.push({ product, feature, standard, tier, kind });
+    await sql`insert into offer_price_history (product_id, standard_product_id, content_version, name, spec,
+      price, currency, quantity, payment_method, verified_at)
+      values (${product.id}, ${standard.id}, ${product.content_version}, ${product.name}, '', 10, 'CNY', 1, 'test', now())`.execute(db);
+    rows.push({ product, feature, standard, family, tier, kind });
   }
   const beforeTags = await db.selectFrom('product_tags').selectAll().orderBy('id').execute();
   const beforeMembers = await db.selectFrom('standard_product_members').selectAll().orderBy('product_id').execute();
   const beforeProducts = await db.selectFrom('products').selectAll().orderBy('id').execute();
-  const { error } = await new Migrator({ db, provider: migrationProvider, migrationTableSchema: schema }).migrateToLatest();
+  const beforeHistory = await db.selectFrom('offer_price_history').selectAll().orderBy('id').execute();
+  const migrator = new Migrator({ db, provider: migrationProvider, migrationTableSchema: schema });
+  assert.ifError((await migrator.migrateTo('078_analytics_channels_20261207')).error);
+  for (const row of rows.filter(row => row.family === 'anthropic')) {
+    assert.deepEqual((await db.selectFrom('products').select('membership_features')
+      .where('id', '=', row.product.id).executeTakeFirstOrThrow()).membership_features, row.feature);
+  }
+  const cacheVersion = await db.selectFrom('catalog_cache_versions').select('version').where('id', '=', 1).executeTakeFirstOrThrow();
+  const { error } = await migrator.migrateToLatest();
   if (error) throw error;
   assert.deepEqual(await db.selectFrom('product_tags').selectAll().orderBy('id').execute(), beforeTags);
   assert.deepEqual(await db.selectFrom('standard_product_members').selectAll().orderBy('product_id').execute(), beforeMembers);
+  assert.deepEqual(await db.selectFrom('offer_price_history').selectAll().orderBy('id').execute(), beforeHistory);
+  assert((await db.selectFrom('catalog_cache_versions').select('version').where('id', '=', 1).executeTakeFirstOrThrow()).version > cacheVersion.version);
+  const pending = await sql<{ standard_product_id: bigint }>`select standard_product_id from catalog_projection_changes`.execute(db);
   for (const row of rows) {
     const current = await db.selectFrom('products').selectAll().where('id', '=', row.product.id).executeTakeFirstOrThrow();
-    const expected = row.tier !== 'plus' && !row.kind.startsWith('team_') ? null : row.feature;
+    const team = row.family === 'openai' ? row.tier !== 'plus' : row.tier === 'team_5x';
+    const expected = team && (!row.kind.startsWith('team_') || (row.kind === 'team_owner' && !row.feature.teamSubscriptionPolicyVersion))
+      ? null : row.feature;
     assert.deepEqual(current.membership_features, expected);
+    assert.equal((await db.selectFrom('catalog_membership_kinds').select('kind')
+      .where('product_id', '=', current.id).executeTakeFirst())?.kind ?? null, expected?.decision.kind ?? null);
     const beforeProduct = beforeProducts.find(product => product.id === current.id)!;
     assert.deepEqual({ ...current, membership_features: null, updated_at: null },
       { ...beforeProduct, membership_features: null, updated_at: null });
+    if (row.family === 'anthropic' && team) assert(pending.rows.some(change => change.standard_product_id === row.standard.id));
   }
   const target = rows[0]!.product;
   for (const kind of TEAM_MEMBERSHIP_KINDS) {
@@ -98,19 +128,22 @@ test('Team migration withdraws only old Team features and keeps tags, identities
   }
 });
 
-test('Team scenarios isolate catalog prices, facets, history and manual editing for both tiers', { skip: !enabled }, async () => {
+test('shared Team scenarios isolate catalog prices, facets, history and manual editing across brands', { skip: !enabled }, async () => {
   const repository = new CatalogRepository(db);
   const service = new CatalogService(repository, cache);
-  for (const tier of ['team', 'team_5x']) {
-    const standard = await db.insertInto('standard_products').values({ name: `ChatGPT ${tier}`, platform: 'openai',
-      canonical_family: 'openai', canonical_product: 'chatgpt', canonical_tier: tier, verification_state: 'verified',
-      standard_key: buildCanonicalStandardKey({ family: 'openai', product: 'chatgpt', tier }) })
+  for (const [family, productName, tier, displayName] of [
+    ['openai', 'chatgpt', 'team', 'ChatGPT Team'], ['openai', 'chatgpt', 'team_5x', 'ChatGPT Premium'],
+    ['anthropic', 'claude', 'team_5x', 'Claude Team Premium'],
+  ] as const) {
+    const standard = await db.insertInto('standard_products').values({ name: displayName, platform: family,
+      canonical_family: family, canonical_product: productName, canonical_tier: tier, verification_state: 'verified',
+      standard_key: buildCanonicalStandardKey({ family, product: productName, tier }) })
       .returning('id').executeTakeFirstOrThrow();
-    const shop = await db.insertInto('shops').values({ name: tier, platform: 'test', url: `https://${tier}-scenarios.invalid` })
+    const shop = await db.insertInto('shops').values({ name: displayName, platform: 'test', url: `https://${family}-${tier}-scenarios.invalid` })
       .returningAll().executeTakeFirstOrThrow();
     const samples = [];
     for (const [index, kind] of [...TEAM_MEMBERSHIP_KINDS, 'short_term' as const].entries()) {
-      const name = `${tier === 'team' ? 'ChatGPT Team' : 'ChatGPT Premium'} ${kind === 'short_term' ? '长效 非轮转' : kind}`;
+      const name = `${displayName} ${kind === 'short_term' ? '长效 非轮转' : kind}`;
       const product = await db.insertInto('products').values({ shop_id: shop.id, external_id: kind, name, source_name: name,
         content_fingerprint: productContentFingerprint({ name, spec: '' }),
         normalized_key: randomUUID(), url: `${shop.url}/${kind}` }).returningAll().executeTakeFirstOrThrow();
@@ -150,7 +183,7 @@ test('Team scenarios isolate catalog prices, facets, history and manual editing 
       }
     }
     const admin = new ProductsRepository(db);
-    const search = { standardProductId: String(standard.id), q: '非轮转' };
+    const search = { standardProductId: String(standard.id), platform: family, q: '非轮转' };
     const searched = await service.getCatalog(search);
     assert.deepEqual(searched.items[0]?.membershipGroups?.map(group => group.kind), ['team_non_rotating']);
     assert.equal((await service.getFacets(search)).tagFacets.find(tag => tag.name === 'duration')?.value, 4);
@@ -173,5 +206,53 @@ test('Team scenarios isolate catalog prices, facets, history and manual editing 
     assert.equal((await admin.membershipEditContext(old.id)).membershipKind, 'team_non_rotating');
     assert.deepEqual(await db.selectFrom('product_tags').selectAll().where('product_id', '=', old.id).execute(), beforeTags);
     assert.deepEqual(await db.selectFrom('offer_price_history').selectAll().where('product_id', '=', old.id).execute(), beforeHistory);
+  }
+});
+
+test('manual Team corrections refresh protection versions when moving between rotation and protected roles', { skip: !enabled }, async () => {
+  const repository = new ProductsRepository(db);
+  const shop = await db.insertInto('shops').values({ name: 'Team role correction', platform: 'test', url: 'https://team-role-correction.invalid' })
+    .returningAll().executeTakeFirstOrThrow();
+  for (const identity of [
+    { family: 'openai', product: 'chatgpt', tier: 'team' },
+    { family: 'openai', product: 'chatgpt', tier: 'team_5x' },
+    { family: 'anthropic', product: 'claude', tier: 'team_5x' },
+  ]) {
+    const standard = await db.selectFrom('standard_products').select('id')
+      .where('standard_key', '=', buildCanonicalStandardKey(identity)).executeTakeFirstOrThrow();
+    for (const oldKind of ['team_rotating', 'team_non_rotating'] as const) {
+      for (const protectedKind of ['team_owner', 'team_seat'] as const) {
+        const title = identity.family === 'anthropic' ? 'Claude Team Premium' : identity.tier === 'team' ? 'ChatGPT Team' : 'ChatGPT Premium';
+        const name = `${title} ${protectedKind === 'team_owner' ? '母号' : '成员席位'} 订阅质保30天`;
+        const product = await db.insertInto('products').values({ shop_id: shop.id, external_id: randomUUID(), name, source_name: name,
+          normalized_key: randomUUID(), content_fingerprint: productContentFingerprint({ name, spec: '' }), url: shop.url })
+          .returningAll().executeTakeFirstOrThrow();
+        await db.insertInto('standard_product_members').values({ product_id: product.id, standard_product_id: standard.id,
+          publication_state: 'published', assignment_source: 'ai' }).execute();
+        const source = { ...product, shop_url: shop.url, shop_protocol: shop.protocol, shop_platform: shop.platform };
+        const snapshot = buildMembershipFeatures([{ name: 'duration', value: '30', evidence: [{ path: 'name', quote: '30天' }] }],
+          source, ['access'], oldKind);
+        await db.updateTable('products').set({ membership_features: jsonb(snapshot as unknown as JsonValue) }).where('id', '=', product.id).execute();
+        for (const membershipKind of [protectedKind, oldKind]) {
+          const correction = { mode: 'preview' as const, reason: '按原文纠正购买特性', membershipKind,
+            membershipEvidence: [{ path: 'name', quote: name }] };
+          const preview = await repository.assignStandardProduct(product.id, standard.id, undefined, false, correction);
+          assert.equal(preview?.mode, 'preview');
+          if (preview?.mode !== 'preview') throw new Error('Missing correction preview');
+          await repository.assignStandardProduct(product.id, standard.id, undefined, false,
+            { ...correction, mode: 'apply', fingerprint: preview.fingerprint });
+          const saved = await db.selectFrom('products').selectAll().where('id', '=', product.id).executeTakeFirstOrThrow();
+          const current = readCurrentMembershipFeatures(saved.membership_features, { ...source, ...saved }, identity);
+          assert.equal(current?.decision.kind, membershipKind, `${identity.family}/${identity.tier}/${oldKind}->${membershipKind}`);
+          assert.equal(Boolean(current?.teamSubscriptionPolicyVersion), membershipKind === protectedKind);
+          assert.deepEqual(current?.tags, snapshot.tags);
+          assert.deepEqual(current?.rejectedNames, snapshot.rejectedNames);
+          assert.deepEqual(current?.evidence.filter(item => item.name !== 'membership_kind'), snapshot.evidence);
+          assert.equal((await repository.membershipEditContext(product.id)).membershipKind, membershipKind);
+          assert.equal((await db.selectFrom('catalog_membership_kinds').select('kind').where('product_id', '=', product.id)
+            .executeTakeFirstOrThrow()).kind, membershipKind);
+        }
+      }
+    }
   }
 });

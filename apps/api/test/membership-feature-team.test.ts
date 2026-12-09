@@ -37,10 +37,25 @@ test('generation, review and repair require explicit 25-day subscription protect
     assert.match(teamPolicy, /otherwise[\s\S]*explicitly supported rotation arrangement[\s\S]*unclassified/iu);
     assert.doesNotMatch(teamPolicy, /unqualified "质保订阅" qualifies/iu);
   }
-  assert.equal(MEMBERSHIP_FEATURE_PROMPT_VERSION, 'membership-features-20261207-v18');
-  assert.equal(MEMBERSHIP_FEATURE_REVIEW_PROMPT_VERSION, 'membership-feature-review-20261207-v18');
+  assert.equal(MEMBERSHIP_FEATURE_PROMPT_VERSION, 'membership-features-20261210-v19');
+  assert.equal(MEMBERSHIP_FEATURE_REVIEW_PROMPT_VERSION, 'membership-feature-review-20261210-v19');
 });
 const wire = (membershipKind: string) => JSON.stringify({ items: [{ id: '1', membershipKind, refs: [0, 1] }] });
+
+test('Claude Premium shares Team classification while standard Team keeps generic features', () => {
+  const premium = { ...source('team_5x'), standardIdentity: { family: 'anthropic', product: 'claude', tier: 'team_5x' } };
+  assert.deepEqual(Reflect.get(encodeMembershipFeatureInput(premium), 'allowedKinds'), teamKinds);
+  for (const kind of teamKinds) {
+    assert.equal(parseMembershipFeatureResponse(wire(kind), [premium]).items[0]!.membershipKind, kind);
+    const request = buildMembershipFeatureReviewRequest([premium], { items: [{ id: '71', membershipKind: kind, refs: [0, 1] }] }, 'mock');
+    assert.deepEqual(JSON.parse(request.messages[1]!.content).inputs[0].allowedKinds, teamKinds);
+  }
+  for (const kind of ['account', 'top_up', 'rental', 'short_term']) {
+    assert.throws(() => parseMembershipFeatureResponse(wire(kind), [premium]), /identity|allowed/iu);
+    const standard = { ...premium, standardIdentity: { ...premium.standardIdentity, tier: 'team' } };
+    assert.equal(parseMembershipFeatureResponse(wire(kind), [standard]).items[0]!.membershipKind, kind);
+  }
+});
 
 test('Team and Premium freeze identity and allowed feature family outside source citations', () => {
   for (const tier of ['team', 'team_5x']) {

@@ -12,8 +12,10 @@ const identity = { family: 'openai', product: 'chatgpt', tier: 'plus' };
 const teamKinds = ['team_owner', 'team_seat', 'team_rotating', 'team_non_rotating'] as unknown as MembershipKind[];
 
 test('Team and Premium expose only their purchasing scenarios without legacy fallback', () => {
-  for (const tier of ['team', 'team_5x']) {
-    const team = { ...identity, tier };
+  for (const team of [
+    { ...identity, tier: 'team' }, { ...identity, tier: 'team_5x' },
+    { family: 'anthropic', product: 'claude', tier: 'team_5x' },
+  ]) {
     assert.deepEqual(membershipGroupKinds(team), [...teamKinds, 'unclassified']);
     assert.deepEqual(normalizeMembershipSelection(['account', 'top_up', 'rental', 'short_term'], team), []);
     assert.deepEqual(normalizeMembershipSelection([teamKinds[3]!], team), ['team_non_rotating']);

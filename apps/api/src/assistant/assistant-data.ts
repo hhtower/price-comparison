@@ -92,7 +92,7 @@ export async function readAssistantData(
   const currency = query.currency!;
   const currencyLabel = `${currency}${!request.currency && !selected.budget ? '（默认币种）' : ''}`;
   const membership = query.membershipKinds?.map(kind => membershipKindLabel(kind)).join('、')
-    ?? (query.newcomer ? '新手范围（Team/Premium：质保订阅母号、席位；其他AI会员：成品号、代充；保留非会员）' : '全部类别');
+    ?? (query.newcomer ? '新手范围（ChatGPT Team/Premium、Claude Team Premium：质保订阅母号、席位；其他AI会员：成品号、代充；保留非会员）' : '全部类别');
   const scopeConditions = [
     `币种 ${currencyLabel}；平台 ${selected.platform ?? '全部'}；商品 ${selected.product ?? '全部'}；类别 ${membership}。`,
     ...(query.priceMax ? [`预算上限 ${query.priceMax} ${currency}，${selected.budget?.basis === 'month' ? '月预算仅精确 30 天' : '单次购买预算'}。`] : []),

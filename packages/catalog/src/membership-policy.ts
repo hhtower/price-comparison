@@ -6,7 +6,10 @@ const TEAM_MEMBERSHIP_LABELS = {
   team_owner: '母号', team_seat: '席位',
   team_rotating: '轮转（短效）', team_non_rotating: '非轮转（长效）',
 } as const;
-export const TEAM_MEMBERSHIP_IDENTITIES = ['team', 'team_5x'].map(tier => ({ family: 'openai', product: 'chatgpt', tier }));
+export const TEAM_MEMBERSHIP_IDENTITIES = [
+  ...['team', 'team_5x'].map(tier => ({ family: 'openai', product: 'chatgpt', tier })),
+  { family: 'anthropic', product: 'claude', tier: 'team_5x' },
+];
 export const MEMBERSHIP_BRANCH_PARENTS = { top_up_half_price: 'top_up' } as const satisfies Record<string, BaseMembershipKind>;
 export const MEMBERSHIP_KINDS = [...BASE_MEMBERSHIP_KINDS.flatMap(kind => [kind,
   ...(Object.keys(MEMBERSHIP_BRANCH_PARENTS) as Array<keyof typeof MEMBERSHIP_BRANCH_PARENTS>)
@@ -154,6 +157,8 @@ export function isTeamMembershipSearch(text: string, identity?: Identity): boole
   const query = text.normalize('NFKC');
   if (/\b(?:chat\s*gpt|gpt|openai|codex)\s+(?:team|business|premium)\b/iu.test(query)
     && !/\b(?:claude|anthropic|gemini|grok|cursor)\b/iu.test(query)) return true;
+  if (/\b(?:claude|anthropic)\s+team\s+(?:premium|5x)\b/iu.test(query)
+    && !/\b(?:chat\s*gpt|gpt|openai|codex|gemini|grok|cursor)\b/iu.test(query)) return true;
   const pattern = new RegExp(membershipSearchPattern(), 'giu');
   const terms = query.match(pattern) ?? [];
   return terms.length > 0 && !query.replace(pattern, '').trim()

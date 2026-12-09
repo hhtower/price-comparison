@@ -75,7 +75,7 @@ test('特性识别范围预览与费用确认使用专用接口，任务详情�
   const create = within(dialog).getByRole('button', { name: '确认创建特性任务' });
   expect(create).toBeDisabled();
   expect(dialog).toHaveTextContent('仅处理已完成标准化、通过身份验证并已发布的 AI 会员报价');
-  expect(dialog).toHaveTextContent('ChatGPT Team / Premium 使用母号、席位、轮转（短效）、非轮转（长效）');
+  expect(dialog).toHaveTextContent('ChatGPT Team / Premium 和 Claude Team Premium 使用母号、席位、轮转（短效）、非轮转（长效）');
   expect(dialog).not.toHaveTextContent('标签');
   expect(dialog).toHaveTextContent('每件商品只提出一个分类');
   expect(dialog).not.toHaveTextContent('多个候选特性');

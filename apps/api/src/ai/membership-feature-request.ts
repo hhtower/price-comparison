@@ -4,8 +4,8 @@ import { MEMBERSHIP_GROUPS, isAiMembership, isTeamMembership, membershipGroupKin
 import { OFFER_EVIDENCE_POLICY } from './offer-evidence-policy.js';
 import type { TagExtractionDecision } from './tag-extraction-result.js';
 
-export const MEMBERSHIP_FEATURE_PROMPT_VERSION = 'membership-features-20261207-v18';
-export const MEMBERSHIP_FEATURE_REVIEW_PROMPT_VERSION = 'membership-feature-review-20261207-v18';
+export const MEMBERSHIP_FEATURE_PROMPT_VERSION = 'membership-features-20261210-v19';
+export const MEMBERSHIP_FEATURE_REVIEW_PROMPT_VERSION = 'membership-feature-review-20261210-v19';
 export const MEMBERSHIP_FEATURE_MAX_ITEMS = 3;
 const REQUEST_OPTIONS = { temperature: 0.2, maxOutputTokens: 8192 } as const;
 const policy = `# Classification policy
@@ -14,7 +14,7 @@ ${OFFER_EVIDENCE_POLICY}
 
 ## Feature family
 standardIdentity is the already published standard identity; never infer or change it from the title. allowedKinds is the only permitted feature vocabulary for that item. Identity and allowedKinds are context, not original evidence and cannot be cited.
-For openai/chatgpt team or team_5x, apply only the Team policy below. The generic protection/account/recharge steps do not apply to these identities.
+For inputs whose allowedKinds include team_owner, apply only the Team policy below. The generic protection/account/recharge steps do not apply to these inputs.
 
 ## Team policy
 - Classify only the selected sold item. Role mentions about another offer, a workspace administrator, a prerequisite or an advertisement do not establish the sold role.

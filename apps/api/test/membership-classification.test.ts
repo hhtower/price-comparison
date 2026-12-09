@@ -85,6 +85,24 @@ test('legacy top-up snapshots require eligibility review while other feature sna
   assert.equal(readCurrentMembershipFeatures(buildMembershipFeatures([], product, [], 'account'), product)?.decision.kind, 'account');
 });
 
+test('Claude Premium accepts shared Team snapshots and rejects generic snapshots without changing standard Team', () => {
+  const premium = { family: 'anthropic', product: 'claude', tier: 'team_5x' };
+  const standard = { ...premium, tier: 'team' };
+  for (const kind of ['team_owner', 'team_seat', 'team_rotating', 'team_non_rotating'] as const) {
+    const snapshot = buildMembershipFeatures([], product, [], kind);
+    assert.equal(readCurrentMembershipFeatures(snapshot, product, premium)?.decision.kind, kind);
+    assert.equal(readCurrentMembershipFeatures(snapshot, product, standard), null);
+    if (kind === 'team_owner' || kind === 'team_seat') {
+      assert.equal(readCurrentMembershipFeatures({ ...snapshot, teamSubscriptionPolicyVersion: undefined }, product, premium), null);
+    }
+  }
+  for (const kind of ['account', 'top_up', 'rental', 'short_term'] as const) {
+    const snapshot = buildMembershipFeatures([], product, [], kind);
+    assert.equal(readCurrentMembershipFeatures(snapshot, product, premium), null);
+    assert.equal(readCurrentMembershipFeatures(snapshot, product, standard)?.decision.kind, kind);
+  }
+});
+
 test('only owner and seat snapshots require the current subscription protection policy', () => {
   for (const kind of ['team_owner', 'team_seat'] as const) {
     const snapshot = buildMembershipFeatures([], product, [], kind);

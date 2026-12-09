@@ -2,6 +2,7 @@ import React from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { membershipGroupKinds } from '@price-comparison/catalog/membership-policy';
 import MembershipFeatureEditor from './MembershipFeatureEditor.jsx';
 
 const context = {
@@ -20,10 +21,10 @@ const preview = {
 };
 afterEach(() => vi.unstubAllGlobals());
 
-function setup({ response = preview, failApply = false } = {}) {
+function setup({ response = preview, failApply = false, editorContext = context } = {}) {
   const writes = [];
   vi.stubGlobal('fetch', vi.fn(async (url, init) => {
-    if (!init?.body) return Response.json(context);
+    if (!init?.body) return Response.json(editorContext);
     const body = JSON.parse(init.body);
     writes.push({ url, body });
     if (body.correction.mode === 'preview') return Response.json(response);
@@ -145,4 +146,36 @@ test('请求进行中不能重复提交或关闭弹窗', async () => {
   expect(onClose).not.toHaveBeenCalled();
   finish();
   await screen.findByRole('button', { name: '确认保存' });
+});
+
+
+test('Claude Premium 编辑复用四类、预览和保存且保留标准身份', async () => {
+  const identity = { family: 'anthropic', product: 'claude', tier: 'team_5x' };
+  const editorContext = { ...context, standardProduct: { id: '19', name: 'Claude Team Premium', identity },
+    allowedKinds: membershipGroupKinds(identity).filter(kind => kind !== 'unclassified') };
+  const response = { ...preview, before: { ...preview.before, member: { standard_product_id: '19' } } };
+  const { writes, onSaved } = setup({ editorContext, response });
+  await edit();
+  const options = screen.getByRole('combobox', { name: '会员特性' }).querySelectorAll('option:not([disabled])');
+  expect(Array.from(options, option => option.value)).toEqual(['team_owner', 'team_seat', 'team_rotating', 'team_non_rotating']);
+  await userEvent.click(screen.getByRole('button', { name: '预览修改' }));
+  await userEvent.click(await screen.findByRole('button', { name: '确认保存' }));
+  await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(writes.map(write => write.body)).toEqual(['preview', 'apply'].map(mode => ({
+    standardProductId: '19', correction: {
+      mode, reason: '原文明确非轮转，保障期限单独展示', membershipKind: 'team_non_rotating',
+      membershipEvidence: [{ path: 'name', quote: context.evidence[0].text }],
+      ...(mode === 'apply' ? { fingerprint: preview.fingerprint } : {}),
+    },
+  })));
+});
+
+test.each(['team', 'pro'])('Claude %s 编辑继续使用通用分类', async tier => {
+  const identity = { family: 'anthropic', product: 'claude', tier };
+  setup({ editorContext: { ...context, membershipKind: 'account',
+    standardProduct: { id: '20', name: 'Claude ' + tier, identity },
+    allowedKinds: membershipGroupKinds(identity).filter(kind => kind !== 'unclassified') } });
+  const select = await screen.findByRole('combobox', { name: '会员特性' });
+  expect(Array.from(select.querySelectorAll('option:not([disabled])'), option => option.value))
+    .toEqual(['account', 'top_up', 'rental', 'short_term']);
 });

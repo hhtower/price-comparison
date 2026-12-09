@@ -97,10 +97,13 @@ test('feature history and pending selection ignore tasks frozen under a previous
   assert.ok(queue.items.some(item => item.id === String(old)));
 });
 
-test('Team display fallback does not mark missing, old generic or stale protected features as reviewed', async () => {
+for (const [family, productName, tier] of [
+  ['openai', 'chatgpt', 'team'], ['anthropic', 'claude', 'team_5x'],
+] as const) test(`${family} Team display fallback does not mark missing, old generic or stale protected features as reviewed`, async () => {
   const f = await fixture();
   const standard = await assign(f, 0, 'published');
-  await db.updateTable('standard_products').set({ canonical_tier: 'team' }).where('id', '=', standard).execute();
+  await db.updateTable('standard_products').set({ canonical_family: family, canonical_product: productName, canonical_tier: tier })
+    .where('id', '=', standard).execute();
   const product = f.products[0]!;
   const source = { ...product, shop_url: f.shop.url, shop_protocol: f.shop.protocol, shop_platform: f.shop.platform };
   const staleOwner = { ...buildMembershipFeatures([], source, [], 'team_owner'), teamSubscriptionPolicyVersion: undefined };

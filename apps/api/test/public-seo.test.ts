@@ -147,16 +147,21 @@ test('feature SSR rejects invalid kinds, non-AI products and invalid pages, and 
 });
 
 test('Team feature pages reject removed categories and cannot leak into other subscriptions', async t => {
-  for (const tier of ['team', 'team_5x', 'plus']) {
+  for (const [family, product, tier, team] of [
+    ['openai', 'chatgpt', 'team', true], ['openai', 'chatgpt', 'team_5x', true], ['openai', 'chatgpt', 'plus', false],
+    ['anthropic', 'claude', 'team_5x', true], ['anthropic', 'claude', 'team', false], ['anthropic', 'claude', 'pro', false],
+  ] as const) {
     const server = setup(t, {
-      getProduct: async () => ({ id: '42', name: 'ChatGPT', platform: 'openai', kind: '账号与订阅',
-        isAiMembership: true, identity: { family: 'openai', product: 'chatgpt', tier } }),
+      getProduct: async () => ({ id: '42', name: `${product} ${tier}`, platform: family, kind: '账号与订阅',
+        isAiMembership: true, identity: { family, product, tier } }),
     });
-    assert.equal((await server.inject('/products/42/features/account')).statusCode, tier === 'plus' ? 200 : 404);
-    for (const kind of ['team_owner', 'team_seat', 'team_rotating', 'team_non_rotating']) {
+    assert.equal((await server.inject('/products/42/features/account')).statusCode, team ? 404 : 200);
+    for (const [kind, label] of [
+      ['team_owner', '母号'], ['team_seat', '席位'], ['team_rotating', '轮转（短效）'], ['team_non_rotating', '非轮转（长效）'],
+    ] as const) {
       const response = await server.inject(`/products/42/features/${kind}`);
-      assert.equal(response.statusCode, tier === 'plus' ? 404 : 200);
-      if (tier !== 'plus') assert.match(response.body, /质保订阅|短效|长效/u);
+      assert.equal(response.statusCode, team ? 200 : 404);
+      if (team) assert(response.body.includes(label));
     }
   }
 });
