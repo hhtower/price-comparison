@@ -4,7 +4,7 @@ import { Kysely, PostgresDialect, sql } from 'kysely';
 import { Pool } from 'pg';
 import { migrateToLatest } from '../scripts/migrate.js';
 import { jsonb, type DatabaseSchema } from '../src/database/types.js';
-import { enqueueDueSettlements } from '../src/crawler/settlement-scheduler.js';
+import { enqueueDueSettlements, refreshQueuedSettlements } from '../src/crawler/settlement-scheduler.js';
 import { JobsRepository } from '../src/jobs/jobs.repository.js';
 import { createCrawlerHandler, createCrawlerWorker } from '../src/workers/crawler.worker.js';
 import { ProductsRepository } from '../src/products/products.repository.js';
@@ -285,6 +285,101 @@ describe('independent settlement expiry scheduling', () => {
     assert.equal(await enqueueDueSettlements(db, 32, now, ttlMs), 1);
     const run = await db.selectFrom('fetch_runs').selectAll().executeTakeFirstOrThrow();
     assert.deepEqual((run.settlement_payload as any).products.map((row: any) => row.productId), [String(offers[0]!.product_id)]);
+  });
+
+  test('same-domain backlog expands refresh lead time and aliases share the bounded window', async () => {
+    const target = await fixture(2);
+    const offers = await db.selectFrom('offers').selectAll().orderBy('id').execute();
+    for (const [index, expiresIn] of [12 * 60_000, 31 * 60_000].entries()) {
+      await db.updateTable('offers').set({
+        settlement_verified_at: new Date(now.getTime() - ttlMs + expiresIn),
+        settlement_refresh_at: new Date(now.getTime() + expiresIn),
+      }).where('id', '=', offers[index]!.id).execute();
+    }
+    const busy = await db.insertInto('shops').values({
+      url: 'https://www.16688.com.cn/shop/busy', platform: '16688', name: 'Busy', enabled: true,
+    }).returning('id').executeTakeFirstOrThrow();
+    await db.insertInto('fetch_runs').values({ shop_id: busy.id, task_type: 'settlement', status: 'queued',
+      started_at: new Date(now.getTime() - 60 * 60_000), available_at: new Date(now.getTime() - 60 * 60_000) }).execute();
+    assert.equal(await enqueueDueSettlements(db, 32, now, ttlMs), 1);
+    const run = await db.selectFrom('fetch_runs').selectAll().where('shop_id', '=', target.id).executeTakeFirstOrThrow();
+    assert.deepEqual((run.settlement_payload as any).products.map((row: any) => row.productId), [String(offers[0]!.product_id)]);
+    assert.equal((run.settlement_payload as any).refreshLeadMs, 30 * 60_000);
+    assert.equal((run.settlement_payload as any).products[0].dueAt, new Date(now.getTime() + 12 * 60_000).toISOString());
+    // 新列表重绑定不能因积压消退而取消已提前排队的商品。
+    await db.deleteFrom('fetch_runs').where('shop_id', '=', busy.id).execute();
+    await db.updateTable('offers').set({ captured_at: new Date(now.getTime() + 1000),
+      settlement_refresh_at: new Date(now.getTime() + 12 * 60_000) }).where('id', '=', offers[0]!.id).execute();
+    await db.transaction().execute(async tx => {
+      await tx.selectFrom('shops').select('id').where('id', '=', target.id).forNoKeyUpdate().execute();
+      await refreshQueuedSettlements(tx, target, now, ttlMs);
+    });
+    const retained = await db.selectFrom('fetch_runs').selectAll().where('id', '=', run.id).executeTakeFirstOrThrow();
+    assert.equal(retained.status, 'queued');
+    assert.deepEqual(retained.started_at, run.started_at);
+    assert.deepEqual((retained.settlement_payload as any).products.map((row: any) => row.productId), [String(offers[0]!.product_id)]);
+    assert.equal((retained.settlement_payload as any).products[0].capturedAt, new Date(now.getTime() + 1000).toISOString());
+  });
+
+  test('other-domain, deferred and disabled-shop queues do not refresh healthy quotes early', async () => {
+    await fixture();
+    await db.updateTable('offers').set({ settlement_verified_at: new Date(now.getTime() - ttlMs + 10 * 60_000),
+      settlement_refresh_at: new Date(now.getTime() + 10 * 60_000) }).execute();
+    for (const [url, enabled, availableAt] of [
+      ['https://wzyp.cn/other', true, new Date(now.getTime() - 60 * 60_000)],
+      ['https://www.16688.store/deferred', true, new Date(now.getTime() + 60_000)],
+      ['https://www.16688.store/disabled', false, new Date(now.getTime() - 60 * 60_000)],
+    ] as const) {
+      const busy = await db.insertInto('shops').values({ url, platform: 'test', name: 'Busy', enabled }).returning('id').executeTakeFirstOrThrow();
+      await db.insertInto('fetch_runs').values({ shop_id: busy.id, task_type: 'settlement', status: 'queued',
+        started_at: new Date(now.getTime() - 60 * 60_000), available_at: availableAt }).execute();
+    }
+    assert.equal(await enqueueDueSettlements(db, 32, now, ttlMs), 0);
+  });
+
+  test('refresh lead follows observed ready wait and returns to baseline after the backlog drains', async () => {
+    const target = await fixture(2);
+    const offers = await db.selectFrom('offers').selectAll().orderBy('id').execute();
+    for (const [index, expiresIn] of [12 * 60_000, 14 * 60_000].entries()) {
+      await db.updateTable('offers').set({ settlement_verified_at: new Date(now.getTime() - ttlMs + expiresIn),
+        settlement_refresh_at: new Date(now.getTime() + expiresIn) }).where('id', '=', offers[index]!.id).execute();
+    }
+    const busy = await db.insertInto('shops').values({
+      url: 'https://www.16688.store/shop/waiting', platform: '16688', name: 'Waiting', enabled: true,
+    }).returning('id').executeTakeFirstOrThrow();
+    await db.insertInto('fetch_runs').values({ shop_id: busy.id, task_type: 'settlement', status: 'queued',
+      started_at: new Date(now.getTime() - 3600_000), available_at: new Date(now.getTime() - 8 * 60_000) }).execute();
+    assert.equal(await enqueueDueSettlements(db, 32, now, ttlMs), 1);
+    const run = await db.selectFrom('fetch_runs').selectAll().where('shop_id', '=', target.id).executeTakeFirstOrThrow();
+    assert.equal((run.settlement_payload as any).refreshLeadMs, 13 * 60_000);
+    assert.deepEqual((run.settlement_payload as any).products.map((row: any) => row.productId), [String(offers[0]!.product_id)]);
+    await db.updateTable('fetch_runs').set({ status: 'succeeded', finished_at: now }).execute();
+    await db.updateTable('offers').set({ settlement_verified_at: now, settlement_refresh_at: new Date(now.getTime() + ttlMs) })
+      .where('id', '=', offers[0]!.id).execute();
+    assert.equal(await enqueueDueSettlements(db, 32, now, ttlMs), 0);
+  });
+
+  test('backlog lead time is capped to a quarter of short TTLs and newly verified quotes are not rescheduled', async () => {
+    const target = await fixture(2);
+    const shortTtl = 20 * 60_000;
+    const offers = await db.selectFrom('offers').selectAll().orderBy('id').execute();
+    for (const [index, expiresIn] of [4 * 60_000, 6 * 60_000].entries()) {
+      await db.updateTable('offers').set({ settlement_verified_at: new Date(now.getTime() - shortTtl + expiresIn),
+        settlement_refresh_at: new Date(now.getTime() + expiresIn) }).where('id', '=', offers[index]!.id).execute();
+    }
+    const busy = await db.insertInto('shops').values({
+      url: 'https://www.16688.store/shop/backlog', platform: '16688', name: 'Busy', enabled: true,
+    }).returning('id').executeTakeFirstOrThrow();
+    await db.insertInto('fetch_runs').values({ shop_id: busy.id, task_type: 'settlement', status: 'queued',
+      started_at: new Date(now.getTime() - 3600_000), available_at: new Date(now.getTime() - 3600_000) }).execute();
+    assert.equal(await enqueueDueSettlements(db, 32, now, shortTtl), 1);
+    const run = await db.selectFrom('fetch_runs').selectAll().where('shop_id', '=', target.id).executeTakeFirstOrThrow();
+    assert.equal((run.settlement_payload as any).refreshLeadMs, 5 * 60_000);
+    assert.deepEqual((run.settlement_payload as any).products.map((row: any) => row.productId), [String(offers[0]!.product_id)]);
+    await db.updateTable('fetch_runs').set({ status: 'succeeded', finished_at: now }).where('id', '=', run.id).execute();
+    await db.updateTable('offers').set({ settlement_verified_at: now, settlement_refresh_at: new Date(now.getTime() + shortTtl) })
+      .where('id', '=', offers[0]!.id).execute();
+    assert.equal(await enqueueDueSettlements(db, 32, now, shortTtl), 0);
   });
 
   test('settlement HTTP budgets persist completed quotes and leave untouched work for another fair turn', async () => {

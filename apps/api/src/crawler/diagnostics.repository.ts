@@ -4,6 +4,7 @@ import { defaultQuotePolicy } from '../catalog/quote-policy.js';
 import { readCrawlerConfig } from '../config/env.js';
 import { DATABASE } from '../database/database.providers.js';
 import type { DatabaseSchema } from '../database/types.js';
+import { platformForUrl } from '../platforms/index.js';
 import { canonicalPlatformHost } from '../platforms/platform-host.js';
 import type { CrawlHostMetrics, CrawlMetricsData } from './run-metrics.js';
 
@@ -25,12 +26,27 @@ export interface CrawlerDiagnostics {
   windowRuns: number;
   listSucceeded: number;
   listFailed: number;
-  coverage: { eligible: number; verified: number };
+  coverage: {
+    eligible: number; verified: number; priced: number; estimated: number; expired: number; missing: number;
+    supported: number; supportedVerified: number; unsupported: number;
+  };
+  verification: { windowMs: number; ttlMs: number; hosts: HostVerification[] };
   budgets: HostBudget[];
   targetIntervalMs: number;
   staleAfterMs: number;
   health: PlatformHealth[];
   settlementQueue: { queued: number; running: number; deferred: number; failedRecent: number };
+}
+
+export interface HostVerification {
+  host: string;
+  supported: number;
+  fresh: number;
+  recentlyVerified: number;
+  requiredPerMinute: number;
+  observedPerMinute: number;
+  estimatedCycleMs: number | null;
+  status: 'no_demand' | 'no_sample' | 'below_required' | 'meeting_required';
 }
 
 export interface PlatformHealth {
@@ -72,6 +88,9 @@ export class DiagnosticsRepository {
     const staleAfterMs = 2 * config.targetIntervalMs;
     const staleBefore = new Date(now.getTime() - staleAfterMs);
     const quoteTtlMs = defaultQuotePolicy().ttlMs;
+    const verificationWindowMs = Math.min(3_600_000, quoteTtlMs);
+    const verificationWindowStart = new Date(now.getTime() - verificationWindowMs);
+    const quoteFreshAfter = new Date(now.getTime() - quoteTtlMs);
     const [queue, recent, coverage, shops, samples] = await Promise.all([
       sql<{ oldest: Date | null; queued: string; running: string; deferred: string; settlement_queued: string; settlement_running: string; settlement_deferred: string }>`
         select min(greatest(started_at, available_at)) filter (where available_at <= ${now} and (status = 'queued' or (status = 'running' and (lease_until is null or lease_until <= ${now})))) as oldest,
@@ -99,18 +118,36 @@ export class DiagnosticsRepository {
           count(*) filter (where task_type = 'settlement' and status = 'failed')::text as settlement_failed
         from fetch_runs where status in ('succeeded', 'failed') and finished_at >= ${windowStart}
         group by shop_id, failure_cause`.execute(this.database),
-      sql<{ shop_id: bigint; eligible: string; verified: string; stale: string }>`
+      sql<{ shop_id: bigint; eligible: string; verified: string; stale: string; priced: string;
+        estimated: string; expired: string; missing: string; recently_verified: string }>`
         select latest.shop_id, count(*)::text as eligible,
           count(*) filter (where latest.captured_at < ${staleBefore})::text as stale,
-          count(*) filter (where latest.settlement_price is not null and latest.settlement_price >= 0
-            and latest.settlement_verified_at is not null and nullif(btrim(latest.settlement_payment_method), '') is not null
-            and latest.settlement_kind = 'verified'
-            and least(latest.captured_at, latest.settlement_verified_at) + ${quoteTtlMs} * interval '1 millisecond' > ${now})::text as verified
-        from catalog_read_offer_prices latest
-        join shops sh on sh.id = latest.shop_id and sh.enabled and sh.deleted_at is null
-        join standard_products sp on sp.id = latest.standard_product_id and sp.verification_state = 'verified' and not sp.hidden and sp.merged_into_id is null
-        where latest.available group by latest.shop_id`.execute(this.database),
-      this.database.selectFrom('shops').select(['id', 'platform', 'url', 'last_success_at']).where('enabled', '=', true).where('deleted_at', 'is', null).execute(),
+          count(*) filter (where latest.price >= 0 and latest.price < 'Infinity'::numeric)::text as priced,
+          count(*) filter (where latest.quote_state = 'verified')::text as verified,
+          count(*) filter (where latest.quote_state = 'estimated')::text as estimated,
+          count(*) filter (where latest.quote_state = 'expired')::text as expired,
+          count(*) filter (where latest.quote_state = 'missing')::text as missing,
+          count(*) filter (where latest.quote_state in ('verified', 'expired')
+            and latest.settlement_verified_at >= ${verificationWindowStart}
+            and latest.settlement_verified_at <= ${now})::text as recently_verified
+        from (
+          select latest.*, case
+            when latest.settlement_price >= 0 and latest.settlement_price < 'Infinity'::numeric
+              and latest.settlement_verified_at <= ${now} and latest.captured_at <= ${now}
+              and nullif(btrim(latest.settlement_payment_method), '') is not null
+            then case
+              when latest.settlement_kind = 'estimated' then 'estimated'
+              when latest.settlement_kind = 'verified' then case
+                when least(latest.captured_at, latest.settlement_verified_at) > ${quoteFreshAfter}
+                  then 'verified' else 'expired' end
+              else 'missing' end
+            else 'missing' end as quote_state
+          from catalog_read_offer_prices latest
+          join shops sh on sh.id = latest.shop_id and sh.enabled and sh.deleted_at is null
+          join standard_products sp on sp.id = latest.standard_product_id and sp.verification_state = 'verified' and not sp.hidden and sp.merged_into_id is null
+          where latest.available
+        ) latest group by latest.shop_id`.execute(this.database),
+      this.database.selectFrom('shops').select(['id', 'platform', 'protocol', 'url', 'last_success_at']).where('enabled', '=', true).where('deleted_at', 'is', null).execute(),
       sql<{ shop_id: bigint; list_metrics: CrawlMetricsData }>`
         select sh.id as shop_id, latest.crawl_metrics as list_metrics
         from shops sh
@@ -121,11 +158,23 @@ export class DiagnosticsRepository {
     ]);
 
     const health = new Map<string, PlatformHealth>();
+    const verification = new Map<string, HostVerification>();
+    const supportedShops = new Set<bigint>();
     const hostByShop = new Map<bigint, string>();
     for (const shop of shops) {
       const host = shopHost(shop.url);
       if (!host) continue;
       hostByShop.set(shop.id, host);
+      try {
+        const adapter = platformForUrl(shop.url, shop.protocol);
+        if (adapter.settle && adapter.canVerifySettlement !== false) supportedShops.add(shop.id);
+      } catch {
+        // 未知或无效来源仍计入公开报价，但不推断其支持核验。
+      }
+      if (!verification.has(host)) verification.set(host, {
+        host, supported: 0, fresh: 0, recentlyVerified: 0, requiredPerMinute: 0,
+        observedPerMinute: 0, estimatedCycleMs: null, status: 'no_demand',
+      });
       let entry = health.get(host);
       if (!entry) {
         entry = { host, activeShops: 0, lastSuccessAt: null, oldestSuccessAt: null, staleShops: 0,
@@ -162,14 +211,34 @@ export class DiagnosticsRepository {
         error.settlement += Number(row.settlement_failed);
       }
     }
-    let eligible = 0, verified = 0;
+    const totals: CrawlerDiagnostics['coverage'] = {
+      eligible: 0, verified: 0, priced: 0, estimated: 0, expired: 0, missing: 0,
+      supported: 0, supportedVerified: 0, unsupported: 0,
+    };
     for (const row of coverage.rows) {
-      eligible += Number(row.eligible);
-      verified += Number(row.verified);
+      for (const key of ['eligible', 'verified', 'priced', 'estimated', 'expired', 'missing'] as const) {
+        totals[key] += Number(row[key]);
+      }
+      if (supportedShops.has(row.shop_id)) {
+        totals.supported += Number(row.eligible);
+        totals.supportedVerified += Number(row.verified);
+        const host = verification.get(hostByShop.get(row.shop_id)!)!;
+        host.supported += Number(row.eligible);
+        host.fresh += Number(row.verified);
+        host.recentlyVerified += Number(row.recently_verified);
+      } else totals.unsupported += Number(row.eligible);
       const entry = health.get(hostByShop.get(row.shop_id) ?? '');
       if (!entry) continue;
       entry.publicOffers += Number(row.eligible);
       entry.staleOffers += Number(row.stale);
+    }
+    for (const host of verification.values()) {
+      host.requiredPerMinute = host.supported * 60_000 / quoteTtlMs;
+      host.observedPerMinute = host.recentlyVerified * 60_000 / verificationWindowMs;
+      host.estimatedCycleMs = host.recentlyVerified > 0
+        ? host.supported * verificationWindowMs / host.recentlyVerified : null;
+      host.status = !host.supported ? 'no_demand' : !host.recentlyVerified ? 'no_sample'
+        : host.observedPerMinute < host.requiredPerMinute ? 'below_required' : 'meeting_required';
     }
     for (const entry of health.values()) {
       entry.status = !entry.lastSuccessAt ? 'no_history'
@@ -185,7 +254,9 @@ export class DiagnosticsRepository {
       instances: { queued: Number(queue.rows[0]?.queued ?? 0), running: Number(queue.rows[0]?.running ?? 0),
         failedRecent },
       deferred: Number(queue.rows[0]?.deferred ?? 0), windowRuns: listSucceeded + listFailed, listSucceeded, listFailed,
-      coverage: { eligible, verified },
+      coverage: totals,
+      verification: { windowMs: verificationWindowMs, ttlMs: quoteTtlMs,
+        hosts: [...verification.values()].sort((a, b) => a.host.localeCompare(b.host)) },
       budgets: this.budgets(shops, samples.rows, config.hostMinIntervalMs, Math.min(config.concurrency, config.hostConcurrency)),
       targetIntervalMs: config.targetIntervalMs, staleAfterMs,
       health: [...health.values()].sort((a, b) => a.host.localeCompare(b.host)),

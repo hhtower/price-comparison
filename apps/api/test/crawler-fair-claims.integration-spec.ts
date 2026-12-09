@@ -164,6 +164,28 @@ describe('host-fair fetch claims', () => {
     assert.equal(claims.filter(claim => settlements.some(row => row.id === claim.id)).length, 1);
   });
 
+  test('settlement claims spend the first slot on the earliest deadline rather than the oldest enqueue', async () => {
+    process.env.CRAWLER_HOST_CONCURRENCY = '1';
+    const earlyQueue = await task(await shop('https://deadline.invalid'), 'settlement', 600_000);
+    const overdue = await task(await shop('https://deadline.invalid'), 'settlement', 60_000);
+    const at = Date.now();
+    for (const [row, dueAt] of [[earlyQueue, at + 240_000], [overdue, at - 600_000]] as const) {
+      await database.updateTable('fetch_runs').set({ settlement_payload: jsonb({
+        products: [{ productId: '1', dueAt: new Date(dueAt).toISOString() }],
+      }) }).where('id', '=', row.id).execute();
+    }
+    assert.equal((await repository.claimNext('fetch_run', 'deadline-first', 30_000))?.id, overdue.id);
+  });
+
+  test('legacy or invalid settlement deadlines retain FIFO fallback and never block claims', async () => {
+    process.env.CRAWLER_HOST_CONCURRENCY = '1';
+    const old = await task(await shop('https://legacy-deadline.invalid'), 'settlement', 600_000);
+    const next = await task(await shop('https://legacy-deadline.invalid'), 'settlement', 60_000);
+    await database.updateTable('fetch_runs').set({ settlement_payload: jsonb({ products: [{ dueAt: 'invalid' }] }) })
+      .where('id', '=', next.id).execute();
+    assert.equal((await repository.claimNext('fetch_run', 'legacy-first', 30_000))?.id, old.id);
+  });
+
   test('type admission accounts for running work across successive claims', async () => {
     await burst('https://types.invalid', 8);
     const settlements = await burst('https://types.invalid', 4, 'settlement', 30_000);

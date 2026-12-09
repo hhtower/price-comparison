@@ -59,7 +59,7 @@ async function fairFetchClaimIds(transaction: Transaction<DatabaseSchema>, limit
   `.execute(transaction)).rows;
   const candidates = (await sql<{
     id: bigint; shop_id: bigint; task_type: string; url: string; protocol: string | null;
-    last_success_at: Date | null; available_at: Date;
+    last_success_at: Date | null; available_at: Date; settlement_due_at: string | null;
   }>`
     with heads as (
       select distinct on (q.shop_id, q.task_type) q.id
@@ -72,11 +72,15 @@ async function fairFetchClaimIds(transaction: Transaction<DatabaseSchema>, limit
         )
       order by q.shop_id, q.task_type, q.available_at, q.id
     )
-    select q.id, q.shop_id, q.task_type, s.url, s.protocol, s.last_success_at, q.available_at
+    select q.id, q.shop_id, q.task_type, s.url, s.protocol, s.last_success_at, q.available_at,
+      q.settlement_payload->'products'->0->>'dueAt' as settlement_due_at
     from heads h join fetch_runs q on q.id = h.id join shops s on s.id = q.shop_id
     order by q.available_at, q.id
     for update of q skip locked
-  `.execute(transaction)).rows.filter(admit).map(row => ({ ...row, host: fetchHost(row.url) }));
+  `.execute(transaction)).rows.filter(admit).map(row => {
+    const deadline = typeof row.settlement_due_at === 'string' ? Date.parse(row.settlement_due_at) : NaN;
+    return { ...row, host: fetchHost(row.url), deadline: Number.isFinite(deadline) ? deadline : row.available_at.getTime() };
+  });
   const paused = candidates.filter(row => pausedHosts.has(row.host));
   if (paused.length) {
     await sql`update fetch_runs q set available_at = greatest(q.available_at, pause.until_at)
@@ -100,6 +104,9 @@ async function fairFetchClaimIds(transaction: Transaction<DatabaseSchema>, limit
     (typeLoad.get(typeKey(candidate.host, candidate.task_type)) ?? 0)
       / (candidate.task_type === 'list' ? listSlots : Math.max(1, hostConcurrency - listSlots));
   const earlier = (candidate: typeof candidates[number], best: typeof candidates[number]): boolean => {
+    if (candidate.task_type === 'settlement' && best.task_type === 'settlement' && candidate.deadline !== best.deadline) {
+      return candidate.deadline < best.deadline;
+    }
     if (candidate.task_type === 'list' && best.task_type === 'list') {
       const fresh = candidate.last_success_at?.getTime() ?? -Infinity;
       const previous = best.last_success_at?.getTime() ?? -Infinity;

@@ -107,3 +107,66 @@ test('labels deferred list and verification work without assuming a retry', () =
   expect(supplement).toHaveTextContent('近1小时失败3');
   expect(screen.queryByText('等待重试')).not.toBeInTheDocument();
 });
+
+test('separates strict verification, available prices and supported freshness with overlapping estimates', () => {
+  const status = snapshot([]);
+  status.diagnostics.coverage = {
+    eligible: 10, verified: 2, priced: 10, supported: 8, supportedVerified: 2,
+    estimated: 3, expired: 4, missing: 1, unsupported: 2,
+  };
+  render(<CrawlerOverview status={status} />);
+  expect(screen.getByText('报价覆盖率（当前）').parentElement).toHaveTextContent('20%');
+  expect(screen.getByText('可用价格').parentElement).toHaveTextContent('100%');
+  expect(screen.getByText('支持核验范围内新鲜率').parentElement).toHaveTextContent('25%');
+  const details = screen.getByRole('region', { name: '报价状态' });
+  expect(details).toHaveTextContent('预估3');
+  expect(details).toHaveTextContent('核验过期4');
+  expect(details).toHaveTextContent('缺少有效核验1');
+  expect(details).toHaveTextContent('不支持核验2');
+  expect(details).toHaveTextContent('不支持核验按来源统计，可能包含在预估数中');
+  expect(details).not.toHaveTextContent('互斥');
+  expect(within(details).getByText('不支持核验').parentElement).toHaveAttribute('title', '来源不支持核验，或暂时无法识别其核验能力');
+});
+
+test('compares per-host minimum demand with conservative surviving unique-product observations', () => {
+  const status = snapshot([]);
+  status.diagnostics.verification = { windowMs: 1_800_000, ttlMs: 7_200_000, hosts: [
+    { host: 'below.example', supported: 120, fresh: 60, recentlyVerified: 15, requiredPerMinute: 1, observedPerMinute: 0.5, estimatedCycleMs: 14_400_000, status: 'below_required' },
+    { host: 'empty.example', supported: 0, fresh: 0, recentlyVerified: 0, requiredPerMinute: 0, observedPerMinute: 0, estimatedCycleMs: null, status: 'no_demand' },
+    { host: 'unsampled.example', supported: 3, fresh: 0, recentlyVerified: 0, requiredPerMinute: 0.025, observedPerMinute: 0, estimatedCycleMs: null, status: 'no_sample' },
+    { host: 'meeting.example', supported: 1, fresh: 1, recentlyVerified: 1, requiredPerMinute: 1 / 120, observedPerMinute: 1 / 30, estimatedCycleMs: 1_800_000, status: 'meeting_required' },
+  ] };
+  render(<CrawlerOverview status={status} />);
+  const section = screen.getByRole('region', { name: '核验速率对照' });
+  expect(section).toHaveTextContent('30 分');
+  expect(section).toHaveTextContent('核验过的当前在售商品，每件只计一次');
+  expect(section).toHaveTextContent('商品下架或资料变化可能使观测偏低');
+  expect(section).toHaveTextContent('保守观测');
+  expect(section).toHaveTextContent('不是平台极限');
+  expect(within(section).getByRole('row', { name: /below\.example/ })).toHaveTextContent('观测低于所需');
+  expect(within(section).getByRole('row', { name: /below\.example/ })).toHaveTextContent('4 小时');
+  expect(within(section).getByRole('row', { name: /empty\.example/ })).toHaveTextContent('无核验需求');
+  expect(within(section).getByRole('row', { name: /empty\.example/ })).not.toHaveTextContent('100%');
+  expect(within(section).getByRole('row', { name: /unsampled\.example/ })).toHaveTextContent('无近期核验证据');
+  expect(within(section).getByRole('row', { name: /unsampled\.example/ })).toHaveTextContent('无法估算');
+  expect(within(section).getByRole('row', { name: /meeting\.example/ })).toHaveTextContent('观测达到所需');
+  expect(section).not.toHaveTextContent('NaN');
+  expect(section).not.toHaveTextContent('Infinity');
+});
+
+test('empty and incomplete coverage never claims full verification including rounded percentages', () => {
+  const status = snapshot([]);
+  status.diagnostics.coverage = {
+    eligible: 0, verified: 0, priced: 0, supported: 0, supportedVerified: 0,
+    estimated: 0, expired: 0, missing: 0, unsupported: 0,
+  };
+  status.diagnostics.verification = { windowMs: 3_600_000, ttlMs: 8_100_000, hosts: [] };
+  const view = render(<CrawlerOverview status={status} />);
+  expect(screen.queryByText('100%')).not.toBeInTheDocument();
+  expect(screen.getByText('暂无核验域名')).toBeInTheDocument();
+  status.diagnostics.coverage = { ...status.diagnostics.coverage, eligible: 1000, verified: 999, supported: 1000, supportedVerified: 999 };
+  view.rerender(<CrawlerOverview status={{ ...status }} />);
+  expect(screen.getByText('报价覆盖率（当前）').parentElement).toHaveTextContent('99.9%');
+  expect(screen.getByText('支持核验范围内新鲜率').parentElement).toHaveTextContent('99.9%');
+  expect(screen.queryByText('100%')).not.toBeInTheDocument();
+});

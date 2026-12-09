@@ -14,7 +14,7 @@ test('monitor queries aggregate recent outcomes in SQL, filter active tasks and 
         queries.push(query);
         if (query.sql.includes('as list_succeeded')) return { rows: [{ list_succeeded: '8', list_failed: '2', failed_recent: '3', settlement_failed: '1' }] };
         if (query.sql.includes('as oldest')) return { rows: [{ oldest: null, queued: '12', running: '2', deferred: '4', settlement_queued: '1', settlement_running: '0', settlement_deferred: '1' }] };
-        if (query.sql.includes('as eligible')) return { rows: [{ eligible: '20', verified: '15' }] };
+        if (query.sql.includes('as eligible')) return { rows: [{ eligible: '20', verified: '15', priced: '20', estimated: '3', expired: '2', missing: '0', recently_verified: '4' }] };
         return { rows: [] };
       } };
     }
@@ -28,7 +28,7 @@ test('monitor queries aggregate recent outcomes in SQL, filter active tasks and 
     assert.deepEqual(result.instances, { queued: 12, running: 2, failedRecent: 3 });
     assert.equal(result.windowRuns, 10);
     assert.equal(result.listSucceeded, 8);
-    assert.deepEqual(result.coverage, { eligible: 20, verified: 15 });
+    assert.deepEqual(result.coverage, { eligible: 20, verified: 15, priced: 20, estimated: 3, expired: 2, missing: 0, supported: 0, supportedVerified: 0, unsupported: 20 });
     assert.deepEqual(result.settlementQueue, { queued: 1, running: 0, deferred: 1, failedRecent: 1 });
     assert.equal('durations' in result, false);
     assert.equal('requests' in result, false);
@@ -45,6 +45,7 @@ test('monitor queries aggregate recent outcomes in SQL, filter active tasks and 
     assert.match(coverage, /group by latest.shop_id/u);
     const shops = queries.find(query => query.sql.startsWith('select "id"'))!.sql;
     assert.match(shops, /"last_success_at"/u);
+    assert.match(shops, /"protocol"/u);
     const samples = queries.find(query => query.sql.includes('latest.crawl_metrics'))!.sql;
     assert.match(samples, /join lateral/u);
     assert.match(samples, /where shop_id = sh.id/u);
@@ -98,10 +99,10 @@ test('canonical health distinguishes outages, never-success and majority stale w
           { shop_id: 99n, failure_cause: '其他错误', list_succeeded: '0', list_failed: '20', failed_recent: '20', settlement_failed: '0' },
         ] };
         if (query.sql.includes('as eligible')) return { rows: [
-          { shop_id: 1n, eligible: '10', verified: '2', stale: '9' },
-          { shop_id: 2n, eligible: '4', verified: '3', stale: '1' },
-          { shop_id: 8n, eligible: '10', verified: '2', stale: '6' },
-          { shop_id: 9n, eligible: '10', verified: '2', stale: '5' },
+          { shop_id: 1n, eligible: '10', verified: '2', stale: '9', priced: '10', estimated: '0', expired: '8', missing: '0', recently_verified: '2' },
+          { shop_id: 2n, eligible: '4', verified: '3', stale: '1', priced: '4', estimated: '1', expired: '0', missing: '0', recently_verified: '3' },
+          { shop_id: 8n, eligible: '10', verified: '2', stale: '6', priced: '10', estimated: '8', expired: '0', missing: '0', recently_verified: '2' },
+          { shop_id: 9n, eligible: '10', verified: '2', stale: '5', priced: '10', estimated: '0', expired: '8', missing: '0', recently_verified: '2' },
         ] };
         if (query.sql.startsWith('select "id"')) return { rows: shops };
         if (query.sql.includes('latest.crawl_metrics')) return { rows: [{
@@ -137,7 +138,8 @@ test('canonical health distinguishes outages, never-success and majority stale w
     assert.equal(result.health.find(item => item.host === 'half.example')?.status, 'fresh');
     assert.equal(result.listFailed, 28, 'global recent counts retain existing all-run semantics');
     assert.equal(result.listSucceeded, 2);
-    assert.deepEqual(result.coverage, { eligible: 34, verified: 9 });
+    assert.equal(result.coverage.eligible, 34);
+    assert.equal(result.coverage.verified, 9);
     assert.deepEqual(result.budgets.find(item => item.host === 'www.16688.store'), {
       host: 'www.16688.store', shops: 3, sampledShops: 1, requests: 5, retries: 1,
       list: 3, channel: 1, settlement: 1, estimatedMs: 18750, recommendedIntervalMs: 18750,

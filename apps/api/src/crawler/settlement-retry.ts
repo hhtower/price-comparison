@@ -22,18 +22,20 @@ export function settlementBatchSize(protocol: string): number {
 
 export function settlementPayload(shop: Shop, rows: readonly {
   id: bigint; content_version: bigint; content_fingerprint: string;
-  price: string; captured_at: Date; settlement_verified_at: Date | null;
+  price: string; captured_at: Date; settlement_verified_at: Date | null; due_at?: Date;
 }[]): RetryPayload {
   return {
     source: { url: shop.url, platform: shop.platform, protocol: shop.protocol },
     products: rows.map(row => ({ productId: String(row.id), contentVersion: String(row.content_version), fingerprint: row.content_fingerprint,
-      price: row.price, capturedAt: row.captured_at.toISOString(), verifiedAt: row.settlement_verified_at?.toISOString() ?? null })),
+      price: row.price, capturedAt: row.captured_at.toISOString(), verifiedAt: row.settlement_verified_at?.toISOString() ?? null,
+      ...(row.due_at ? { dueAt: row.due_at.toISOString() } : {}) })),
   };
 }
 
 type RetryProduct = {
   productId: string; contentVersion: string; fingerprint: string;
   price: string; capturedAt: string; verifiedAt: string | null;
+  dueAt?: string;
 }
 type RetryPayload = {
   source: { url: string; platform: string; protocol: string | null };

@@ -1,4 +1,5 @@
-.crawler-health {
+.crawler-health,
+.crawler-verification {
   padding: 12px 0;
   border-top: 1px solid #e2e9e5;
 }
@@ -8,12 +9,14 @@
   overflow-wrap: anywhere;
 }
 
-.crawler-panel .crawler-health-table {
+.crawler-panel .crawler-health-table,
+.crawler-panel .crawler-verification-table {
   width: 100%;
   min-width: 720px;
 }
 
-.crawler-panel .crawler-health-table :is(th, td) {
+.crawler-panel .crawler-health-table :is(th, td),
+.crawler-panel .crawler-verification-table :is(th, td) {
   padding: 10px 12px;
   font-size: 12px;
   text-align: left;
@@ -22,7 +25,8 @@
   overflow-wrap: anywhere;
 }
 
-.crawler-health-table small {
+.crawler-health-table small,
+.crawler-verification-table small {
   display: block;
   margin-top: 5px;
   color: #62716b;
@@ -30,6 +34,7 @@
 }
 
 .crawler-health-table .ai-status-badge,
+.crawler-verification-table .ai-status-badge,
 .crawler-budget-table .ai-status-badge {
   display: table;
   margin-top: 5px;
@@ -39,4 +44,24 @@
 .crawler-health-stale {
   color: #9a430c;
   font-weight: 600;
+}
+
+.crawler-panel .crawler-quote-status {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+.crawler-quote-status > .ai-field-help {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+@media (min-width: 1280px) {
+  .crawler-panel .crawler-metrics {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .crawler-panel .crawler-metrics > div:nth-child(n+7) {
+    grid-column: span 2;
+  }
 }

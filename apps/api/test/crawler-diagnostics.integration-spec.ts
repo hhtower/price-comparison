@@ -38,7 +38,11 @@ describe('crawler diagnostics over PostgreSQL', () => {
     const diagnostics = await new DiagnosticsRepository(database).snapshot();
     assert.equal(diagnostics.windowRuns, 0);
     assert.deepEqual(diagnostics.instances, { queued: 0, running: 0, failedRecent: 0 });
-    assert.deepEqual(diagnostics.coverage, { eligible: 0, verified: 0 });
+    assert.deepEqual(diagnostics.coverage, { eligible: 0, verified: 0, priced: 0, estimated: 0, expired: 0, missing: 0, supported: 0, supportedVerified: 0, unsupported: 0 });
+    assert.deepEqual(diagnostics.verification.hosts, [{
+      host: 'unknown.example', supported: 0, fresh: 0, recentlyVerified: 0,
+      requiredPerMinute: 0, observedPerMinute: 0, estimatedCycleMs: null, status: 'no_demand',
+    }]);
     assert.deepEqual(diagnostics.budgets, [{
       host: 'unknown.example', shops: 1, sampledShops: 0, requests: 0, retries: 0,
       list: 0, channel: 0, settlement: 0, estimatedMs: null, recommendedIntervalMs: null,
@@ -86,7 +90,98 @@ describe('crawler diagnostics over PostgreSQL', () => {
       await database.insertInto('offers').values({ product_id: product.id, idempotency_key: `coverage-${index}`, price: '10', stock_available: stock, settlement_price: '9', settlement_quantity: 1, settlement_total_amount: '9', settlement_kind: index === 5 ? 'estimated' : 'verified', settlement_verified_at: new Date(now - ageMs), settlement_payment_method: index === 5 ? '支付价（预估：售价）' : 'Alipay', captured_at: new Date(now - ageMs) }).execute();
     }
     const diagnostics = await new DiagnosticsRepository(database).snapshot();
-    assert.deepEqual(diagnostics.coverage, { eligible: 3, verified: 1 });
+    assert.deepEqual(diagnostics.coverage, { eligible: 3, verified: 1, priced: 3, estimated: 1, expired: 1, missing: 0, supported: 0, supportedVerified: 0, unsupported: 3 });
+  });
+
+  test('current unique-product evidence separates public prices, verification validity and adapter support', async t => {
+    const previousTtl = process.env.CATALOG_QUOTE_TTL_MS;
+    process.env.CATALOG_QUOTE_TTL_MS = '1800000';
+    t.after(() => {
+      if (previousTtl === undefined) delete process.env.CATALOG_QUOTE_TTL_MS;
+      else process.env.CATALOG_QUOTE_TTL_MS = previousTtl;
+    });
+    const now = Date.now();
+    t.mock.timers.enable({ apis: ['Date'], now });
+    const before = await new DiagnosticsRepository(database).snapshot();
+    const recent = new Date(now - 60_000);
+    const old = new Date(now - 3_600_000);
+    const future = new Date(now + 3_600_000);
+    const shops = await database.insertInto('shops').values([
+      { platform: 'misleading label', protocol: '16688', url: 'https://www.16688.store/capacity', name: 'Alias A', last_error: null },
+      { platform: 'misleading label', protocol: '16688', url: 'https://WWW.16688.COM.CN./capacity', name: 'Alias B', last_error: null },
+      { platform: '16688', url: 'https://unsupported-capacity.example', name: 'Unknown', last_error: null },
+      { platform: '16688', protocol: 'prism', url: 'https://estimate-capacity.example', name: 'Estimate', last_error: null },
+      { platform: 'unknown', protocol: '16688', url: 'https://no-sample-capacity.example', name: 'No sample', last_error: null },
+      { platform: 'unknown', protocol: '16688', url: 'https://meeting-capacity.example', name: 'Meeting', last_error: null },
+    ]).returning('id').execute();
+    t.after(async () => {
+      await database.updateTable('shops').set({ enabled: false }).where('id', 'in', shops.map(shop => shop.id)).execute();
+    });
+    const standard = await database.insertInto('standard_products').values({
+      name: 'Capacity', platform: 'test', standard_key: null, canonical_platform: null, canonical_vendor: null,
+      canonical_family: null, canonical_product: null, canonical_tier: null, verification_run_id: null,
+      verification_state: 'verified',
+    }).returning('id').executeTakeFirstOrThrow();
+    const cases = [
+      { shop: 0, captured: recent, verified: recent, kind: 'verified', price: '9', payment: 'Alipay' },
+      { shop: 1, captured: recent, verified: old, kind: 'verified', price: '9', payment: 'Alipay' },
+      { shop: 0, captured: old, verified: recent, kind: 'verified', price: '9', payment: 'Alipay' },
+      { shop: 0, captured: recent, verified: recent, kind: 'estimated', price: '9', payment: 'Estimate' },
+      { shop: 0, captured: recent, verified: future, kind: 'verified', price: '9', payment: 'Alipay' },
+      { shop: 0, captured: future, verified: recent, kind: 'verified', price: '9', payment: 'Alipay' },
+      { shop: 0, captured: recent, verified: recent, kind: 'verified', price: 'NaN', payment: 'Alipay' },
+      { shop: 0, captured: recent, verified: recent, kind: 'verified', price: 'Infinity', payment: 'Alipay' },
+      { shop: 0, captured: recent, verified: recent, kind: 'verified', price: '-1', payment: 'Alipay' },
+      { shop: 0, captured: recent, verified: recent, kind: 'verified', price: '9', payment: ' ' },
+      { shop: 2, captured: recent, verified: recent, kind: 'estimated', price: '9', payment: 'Estimate' },
+      { shop: 3, captured: recent, verified: recent, kind: 'estimated', price: '9', payment: 'Estimate' },
+      { shop: 4, captured: recent, verified: old, kind: 'verified', price: '9', payment: 'Alipay' },
+      { shop: 5, captured: recent, verified: recent, kind: 'verified', price: '0', payment: 'Alipay' },
+      { shop: 0, captured: recent, verified: new Date(now - 1_800_000), kind: 'verified', price: '9', payment: 'Alipay' },
+    ] as const;
+    for (const [index, item] of cases.entries()) {
+      const product = await database.insertInto('products').values({
+        shop_id: shops[item.shop]!.id, external_id: `capacity-${index}`, name: `Capacity ${index}`,
+        normalized_key: `capacity-${index}`, url: 'https://example.org/item', image_url: null,
+      }).returning('id').executeTakeFirstOrThrow();
+      await database.insertInto('standard_product_members').values({
+        standard_product_id: standard.id, product_id: product.id, publication_state: 'published',
+      }).execute();
+      const values = {
+        product_id: product.id, price: '10',
+        stock_available: true, settlement_price: '9', settlement_kind: item.kind,
+        settlement_verified_at: item.verified, settlement_payment_method: 'Alipay',
+        settlement_quantity: 1, settlement_total_amount: '9', captured_at: item.captured,
+      };
+      if (index === 0) await database.insertInto('offers').values({
+        ...values, idempotency_key: 'capacity-older', captured_at: new Date(recent.getTime() - 10_000),
+      }).execute();
+      await database.insertInto('offers').values({ ...values, idempotency_key: `capacity-${index}` }).execute();
+      await database.updateTable('catalog_read_offer_prices').set({
+        settlement_price: item.price, settlement_payment_method: item.payment,
+      }).where('product_id', '=', product.id).execute();
+    }
+    const diagnostics = await new DiagnosticsRepository(database).snapshot();
+    const delta = Object.fromEntries(Object.entries(diagnostics.coverage).map(([key, value]) =>
+      [key, value - before.coverage[key as keyof typeof before.coverage]]));
+    assert.deepEqual(delta, { eligible: 15, priced: 15, verified: 2, estimated: 3, expired: 4, missing: 6, supported: 13, supportedVerified: 2, unsupported: 2 });
+    assert.equal(diagnostics.verification.windowMs, 1_800_000);
+    assert.equal(diagnostics.verification.ttlMs, 1_800_000);
+    assert.deepEqual(diagnostics.verification.hosts.find(row => row.host === 'www.16688.store'), {
+      host: 'www.16688.store', supported: 11, fresh: 1, recentlyVerified: 3,
+      requiredPerMinute: 11 / 30, observedPerMinute: 3 / 30, estimatedCycleMs: 6_600_000, status: 'below_required',
+    });
+    const noSample = diagnostics.verification.hosts.find(row => row.host === 'no-sample-capacity.example');
+    assert.equal(noSample?.status, 'no_sample');
+    assert.equal(noSample?.observedPerMinute, 0);
+    assert.equal(noSample?.estimatedCycleMs, null);
+    assert.equal(diagnostics.verification.hosts.find(row => row.host === 'meeting-capacity.example')?.status, 'meeting_required');
+    assert.equal(diagnostics.verification.hosts.find(row => row.host === 'unsupported-capacity.example')?.status, 'no_demand');
+    assert.equal(diagnostics.verification.hosts.some(row => row.host === 'www.16688.com.cn'), false);
+    process.env.CATALOG_QUOTE_TTL_MS = '7200000';
+    const longer = await new DiagnosticsRepository(database).snapshot();
+    assert.equal(longer.verification.windowMs, 3_600_000);
+    assert.equal(longer.verification.hosts.find(row => row.host === 'www.16688.store')?.fresh, 4);
   });
 
   test('host budget estimates only the latest successful list round, excluding linked and standalone verification', async () => {

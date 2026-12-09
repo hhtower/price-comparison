@@ -1,14 +1,34 @@
-import { sql, type Kysely, type Transaction } from 'kysely';
+import { sql, type Kysely, type Transaction, type RawBuilder } from 'kysely';
 import { jsonb, type DatabaseSchema } from '../database/types.js';
 import { defaultQuotePolicy } from '../catalog/quote-policy.js';
 import { settlementPayload, settlementBatchSize } from './settlement-retry.js';
 import type { Shop } from '../shops/shops.repository.js';
 import { platforms, platformForUrl } from '../platforms/index.js';
+import { canonicalPlatformHost, PLATFORM_16688_HOSTS } from '../platforms/platform-host.js';
 
-function dueSettlements(now: Date, ttlMs: number) {
+const baseLeadMs = (ttlMs: number) => Math.min(300_000, Math.floor(ttlMs / 10));
+const maxLeadMs = (ttlMs: number) => Math.min(1_800_000, Math.floor(ttlMs / 4));
+
+async function queuedLeadTimes(tx: Transaction<DatabaseSchema>, now: Date, ttlMs: number) {
+  const waiting = await tx.selectFrom('fetch_runs as q').innerJoin('shops as s', 's.id', 'q.shop_id')
+    .select('s.url').select(sql<Date>`min(q.available_at)`.as('oldest'))
+    .where('q.task_type', '=', 'settlement').where('q.status', '=', 'queued').where('q.available_at', '<=', now)
+    .where('s.enabled', '=', true).where('s.deleted_at', 'is', null).where('s.last_error', 'is', null)
+    .groupBy('s.url').execute();
+  const leads = new Map<string, number>();
+  for (const row of waiting) {
+    let host: string;
+    try { host = canonicalPlatformHost(new URL(row.url).hostname); } catch { continue; }
+    const lead = Math.min(maxLeadMs(ttlMs), baseLeadMs(ttlMs) + Math.max(0, now.getTime() - row.oldest.getTime()));
+    leads.set(host, Math.max(leads.get(host) ?? 0, lead));
+  }
+  return leads;
+}
+
+function dueSettlements(now: Date, ttlMs: number, leadMs: number | RawBuilder<number> = baseLeadMs(ttlMs)) {
   const freshAfter = new Date(now.getTime() - ttlMs);
-  const refreshBefore = new Date(now.getTime() + Math.min(300_000, Math.floor(ttlMs / 10)));
-  const verificationBefore = new Date(refreshBefore.getTime() - ttlMs);
+  const refreshBefore = sql<Date>`${now}::timestamptz + ${leadMs} * interval '1 millisecond'`;
+  const verificationBefore = sql<Date>`${refreshBefore} - ${ttlMs} * interval '1 millisecond'`;
   return sql`o.settlement_refresh_at <= ${refreshBefore} and not o.is_stale and o.stock_available
     and o.captured_at > ${freshAfter} and p.deleted_at is null
     and (o.settlement_price is null or o.settlement_kind = 'estimated' or o.settlement_verified_at <= ${verificationBefore})
@@ -26,18 +46,19 @@ function settlementPriority(ttlMs: number) {
 }
 
 async function queueShopSettlement(
-  tx: Transaction<DatabaseSchema>, shop: Shop, now: Date, ttlMs: number, pendingId?: bigint,
+  tx: Transaction<DatabaseSchema>, shop: Shop, now: Date, ttlMs: number, leadMs: number, pendingId?: bigint,
 ): Promise<boolean> {
   const rows = (await sql<{
     id: bigint; content_version: bigint; content_fingerprint: string;
-    offer_id: bigint; price: string; captured_at: Date; settlement_verified_at: Date | null;
-  }>`select p.id, p.content_version, p.content_fingerprint, o.id as offer_id, o.price, o.captured_at, o.settlement_verified_at
+    offer_id: bigint; price: string; captured_at: Date; settlement_verified_at: Date | null; due_at: Date;
+  }>`select p.id, p.content_version, p.content_fingerprint, o.id as offer_id, o.price, o.captured_at, o.settlement_verified_at,
+      ${settlementPriority(ttlMs)} as due_at
     from products p join offers o on o.product_id = p.id
-    where p.shop_id = ${shop.id} and ${dueSettlements(now, ttlMs)}
+    where p.shop_id = ${shop.id} and ${dueSettlements(now, ttlMs, leadMs)}
     order by ${settlementPriority(ttlMs)}, p.id
     limit ${settlementBatchSize(platformForUrl(shop.url, shop.protocol).id)}`.execute(tx)).rows;
   if (!rows.length) return false;
-  const payload = jsonb(settlementPayload(shop, rows));
+  const payload = jsonb({ ...settlementPayload(shop, rows), refreshLeadMs: leadMs });
   if (pendingId !== undefined) {
     await tx.updateTable('fetch_runs').set({ settlement_payload: payload }).where('id', '=', pendingId).execute();
   } else {
@@ -56,14 +77,18 @@ export async function refreshQueuedSettlements(
   tx: Transaction<DatabaseSchema>, shop: Shop, now = new Date(), ttlMs = defaultQuotePolicy().ttlMs,
 ): Promise<void> {
   const pending = await tx.selectFrom('fetch_runs')
-    .select(['id', 'status', 'attempts', 'source_fetch_run_id'])
+    .select(['id', 'status', 'attempts', 'source_fetch_run_id', 'settlement_payload'])
     .where('shop_id', '=', shop.id).where('task_type', '=', 'settlement')
     .where('status', 'in', ['queued', 'running']).orderBy('available_at').orderBy('id').forUpdate().execute();
   if (!pending.length) return;
   const adapter = platformForUrl(shop.url, shop.protocol);
   const unattempted = adapter.settle && adapter.canVerifySettlement !== false
     ? pending.find(row => row.status === 'queued' && row.attempts === 0n && row.source_fetch_run_id === null) : undefined;
-  const retained = unattempted && await queueShopSettlement(tx, shop, now, ttlMs, unattempted.id)
+  const previousLead = (unattempted?.settlement_payload as { refreshLeadMs?: unknown } | null)?.refreshLeadMs;
+  // 保留已提前排队的范围，防止新列表或积压消退反复取消同一批次。
+  const leadMs = typeof previousLead === 'number' && Number.isFinite(previousLead)
+    ? Math.max(baseLeadMs(ttlMs), Math.min(maxLeadMs(ttlMs), previousLead)) : baseLeadMs(ttlMs);
+  const retained = unattempted && await queueShopSettlement(tx, shop, now, ttlMs, leadMs, unattempted.id)
     ? unattempted.id : undefined;
   const obsolete = pending.filter(row => row.id !== retained);
   if (obsolete.length) await tx.updateTable('fetch_runs').set({
@@ -79,11 +104,15 @@ export async function enqueueDueSettlements(
   const protocols = adapters.map(adapter => adapter.id);
   const hosts = adapters.flatMap(adapter => adapter.hosts);
   return db.transaction().setIsolationLevel('read committed').execute(async tx => {
-    const shops = (await sql<Shop>`
-      select sh.* from shops sh
+    const leads = await queuedLeadTimes(tx, now, ttlMs);
+    const rawHost = sql<string>`lower(rtrim(split_part(sh.url, '/', 3), '.'))`;
+    const host = sql<string>`case when ${rawHost} = any(${PLATFORM_16688_HOSTS}::text[]) then ${PLATFORM_16688_HOSTS[0]} else ${rawHost} end`;
+    const leadMs = sql<number>`coalesce((${jsonb(Object.fromEntries(leads))}::jsonb ->> ${host})::integer, ${baseLeadMs(ttlMs)})`;
+    const shops = (await sql<Shop & { refresh_lead_ms: number }>`
+      select sh.*, ${leadMs} as refresh_lead_ms from shops sh
       join lateral (select min(${settlementPriority(ttlMs)}) as due_at
         from products p join offers o on o.product_id = p.id
-        where p.shop_id = sh.id and ${dueSettlements(now, ttlMs)}) due on due.due_at is not null
+        where p.shop_id = sh.id and ${dueSettlements(now, ttlMs, leadMs)}) due on due.due_at is not null
       where sh.enabled and sh.deleted_at is null and sh.last_error is null
         and (sh.protocol = any(${protocols}::text[]) or (sh.protocol is null
           and lower(split_part(sh.url, '/', 3)) = any(${hosts}::text[])))
@@ -99,7 +128,7 @@ export async function enqueueDueSettlements(
         .where('shop_id', '=', shop.id).where('task_type', '=', 'settlement')
         .where('status', 'in', ['queued', 'running']).executeTakeFirst();
       if (active) continue;
-      if (await queueShopSettlement(tx, shop, now, ttlMs)) enqueued++;
+      if (await queueShopSettlement(tx, shop, now, ttlMs, shop.refresh_lead_ms)) enqueued++;
     }
     return enqueued;
   });

@@ -11,7 +11,20 @@ function duration(ms) {
 }
 
 function count(value) { return value == null ? '未知' : value.toLocaleString('zh-CN'); }
-function percent(part, total) { return part != null && total > 0 ? `${Math.round(part / total * 100)}%` : '暂无数据'; }
+function percent(part, total) {
+  if (part == null || !(total > 0)) return '暂无数据';
+  return `${part < total ? Math.min(99.9, Math.round(part / total * 1000) / 10) : 100}%`;
+}
+function rate(value) {
+  if (!Number.isFinite(value)) return '未知';
+  return value > 0 && value < 0.001 ? '<0.001' : value.toLocaleString('zh-CN', { maximumFractionDigits: 3 });
+}
+const verificationLabels = {
+  no_demand: '无核验需求',
+  no_sample: '无近期核验证据',
+  below_required: '观测低于所需',
+  meeting_required: '观测达到所需',
+};
 const healthLabels = {
   fresh: '正常',
   no_history: '暂无成功记录',
@@ -27,6 +40,7 @@ export default function CrawlerOverview({ status, error, loading, onRefresh }) {
   const diagnostics = status?.diagnostics;
   const queue = status?.instances;
   const coverage = diagnostics?.coverage;
+  const verification = diagnostics?.verification;
   const supplement = diagnostics?.settlementQueue;
   const health = diagnostics?.health;
   const alerts = health?.filter(item => item.status !== 'fresh') || [];
@@ -67,8 +81,56 @@ export default function CrawlerOverview({ status, error, loading, onRefresh }) {
         <Metric label="报价覆盖率（当前）" value={percent(coverage?.verified, coverage?.eligible)}
           detail={coverage?.eligible > 0 ? `${count(coverage.verified)} / ${count(coverage.eligible)}`
             : coverage?.eligible === 0 ? '暂无在售商品' : undefined}
-          title="当前已发布且有库存的商品中，支付价仍在核验有效期内的比例" />
+          title="整体严格核验率：当前已发布且有库存的商品中，支付价仍在核验有效期内的比例；不把预估计入核验" />
+        <Metric label="可用价格" value={percent(coverage?.priced, coverage?.eligible)}
+          detail={coverage?.eligible > 0 && coverage?.priced != null ? `${count(coverage.priced)} / ${count(coverage.eligible)}` : undefined}
+          title="有可展示的有效价格，包含预估与已过期核验价；不代表支付价已新鲜核验" />
+        <Metric label="支持核验范围内新鲜率" value={percent(coverage?.supportedVerified, coverage?.supported)}
+          detail={coverage?.supported > 0 ? `${count(coverage.supportedVerified)} / ${count(coverage.supported)}`
+            : coverage?.supported === 0 ? '无支持核验的在售商品' : undefined}
+          title="在来源支持核验的在售商品中，支付价仍在有效期内的比例" />
       </dl>}
+      {coverage?.estimated != null ? <section className="crawler-supplement crawler-quote-status" aria-label="报价状态">
+        <h4>报价状态</h4>
+        <dl>
+          <Metric label="预估" value={coverage.estimated} />
+          <Metric label="核验过期" value={coverage.expired} />
+          <Metric label="缺少有效核验" value={coverage.missing} title="核验记录缺失或无效" />
+          <Metric label="不支持核验" value={coverage.unsupported} title="来源不支持核验，或暂时无法识别其核验能力" />
+        </dl>
+        <p className="ai-field-help">报价覆盖率只统计有效期内的核验价。预估价可继续展示；不支持核验按来源统计，可能包含在预估数中，请勿相加。列表更新不代表重新核验。</p>
+      </section> : null}
+      {verification ? <section className="crawler-verification" aria-label="核验速率对照">
+        <h4>核验速率对照</h4>
+        <p className="ai-field-help">
+          近 {duration(verification.windowMs)} 核验过的当前在售商品，每件只计一次。
+          商品下架或资料变化可能使观测偏低；这是保守观测，不是平台极限。
+        </p>
+        <p className="ai-field-help">
+          最低所需 = 支持核验商品数 / 有效期（{duration(verification.ttlMs)}），仍需预留列表抓取、重试和新增商品的余量。
+          达到所需不保证全部报价持续新鲜。
+        </p>
+        {verification.hosts.length ? <div className="data-table-wrap">
+          <table className="crawler-verification-table" aria-label="域名核验速率">
+            <thead><tr>
+              <th scope="col">域名 / 观测</th><th scope="col">新鲜 / 支持核验</th>
+              <th scope="col">近期唯一商品</th><th scope="col">观测 / 最低所需（件/分）</th>
+              <th scope="col">按观测估算一轮</th>
+            </tr></thead>
+            <tbody>{verification.hosts.map(item => <tr key={item.host}>
+              <th scope="row">{item.host}
+                <span className={`ai-status-badge is-${item.status === 'meeting_required' ? 'success'
+                  : item.status === 'no_demand' ? 'neutral' : 'attention'}`}>{verificationLabels[item.status]}</span>
+              </th>
+              <td>{count(item.fresh)} / {count(item.supported)}<small>{percent(item.fresh, item.supported)}</small></td>
+              <td>{count(item.recentlyVerified)}</td>
+              <td>{rate(item.observedPerMinute)} / {rate(item.requiredPerMinute)}</td>
+              <td>{item.status === 'no_demand' ? '无核验需求'
+                : item.estimatedCycleMs == null ? '无法估算' : duration(item.estimatedCycleMs)}</td>
+            </tr>)}</tbody>
+          </table>
+        </div> : <p className="ai-field-help">暂无核验域名</p>}
+      </section> : null}
       {supplement ? <section className="crawler-supplement" aria-label="报价补采">
         <h4>报价补采</h4>
         {hasSupplement ? <dl>

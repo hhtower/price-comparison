@@ -1319,7 +1319,9 @@ describe('complete shop snapshot synchronization', () => {
       { ...listing('sold-out'), stock_available_quantity: 0 }, listing('unpublished'),
     ];
     for (let iteration = 0; iteration < 3; iteration++) {
+      const refreshStartedAt = Date.now();
       await refresh(s.id, latest, iteration === 0 ? listJob : await legacyConcurrentClaim(s.id));
+      const refreshFinishedAt = Date.now();
       const retained = await database.selectFrom('fetch_runs').selectAll().where('id', '=', pending.id).executeTakeFirstOrThrow();
       assert.equal(retained.status, 'queued');
       assert.equal(retained.attempts, 0n);
@@ -1331,8 +1333,11 @@ describe('complete shop snapshot synchronization', () => {
         .select(['p.id', 'p.content_version', 'p.content_fingerprint', 'o.price', 'o.captured_at', 'o.settlement_verified_at'])
         .where('p.shop_id', '=', s.id).where('p.external_id', 'in', ['unchanged', 'changed']).orderBy('p.id').execute();
       const currentShop = await database.selectFrom('shops').selectAll().where('id', '=', s.id).executeTakeFirstOrThrow();
-      assert.deepEqual([...payload.products].sort((a, b) => Number(a.productId) - Number(b.productId)),
-        settlementPayload(currentShop, baselines).products);
+      for (const product of payload.products) {
+        assert.ok(Date.parse(product.dueAt) >= refreshStartedAt && Date.parse(product.dueAt) <= refreshFinishedAt);
+      }
+      assert.deepEqual([...payload.products].map(({ dueAt: _dueAt, ...baseline }: Record<string, unknown>) => baseline)
+        .sort((a, b) => Number(a.productId) - Number(b.productId)), settlementPayload(currentShop, baselines).products);
       assert.equal(await database.selectFrom('fetch_runs').select('id').where('shop_id', '=', s.id)
         .where('task_type', '=', 'settlement').execute().then(rows => rows.length), 1);
     }
