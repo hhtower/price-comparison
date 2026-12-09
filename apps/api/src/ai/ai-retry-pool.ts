@@ -4,7 +4,6 @@ import { unknownRequestReason } from './request-outcome.js';
 import { hasActiveStandardizationWork, RETRYABLE_RESULT_REASONS } from './product-standardization-state.js';
 import { PIPELINE_VERSIONS, STANDARDIZATION_POLICY_VERSION, taskResultVersions } from './pipeline-versions.js';
 import { API_RELAY_EXCLUSION_CODE } from '../standardization/catalog-exclusion.js';
-import { hasUsableOffer } from './offer-eligibility.js';
 import { lostStandardizationResults, standardizationResultSource } from './standardization-result-source.js';
 
 export const currentManualDecision = sql<boolean>`exists (
@@ -32,6 +31,7 @@ export function currentUnclassifiedQuery(db: Kysely<DatabaseSchema>, jobId?: Raw
       join ai_job_input_members member on member.job_id = result.job_id and member.product_id = result.product_id
       join ai_jobs result_job on result_job.id = result.job_id
       where member.product_id = p.id
+        and result.reason_code is distinct from 'offer_unavailable'
         and result.content_version = p.content_version and result.fingerprint = p.content_fingerprint
         and member.content_version = p.content_version and member.fingerprint = p.content_fingerprint
         and member.standardization_revision = p.standardization_revision
@@ -58,7 +58,6 @@ export function currentUnclassifiedQuery(db: Kysely<DatabaseSchema>, jobId?: Raw
 /** Current unmatched results and technical failures share the existing explicit retry controls. */
 export function retryPoolQuery(db: Kysely<DatabaseSchema>) {
   return currentUnclassifiedQuery(db)
-    .where(hasUsableOffer())
     .where('r.reason_code', 'in', RETRYABLE_RESULT_REASONS)
     .where(sql<boolean>`not ${hasActiveStandardizationWork}`);
 }
@@ -83,7 +82,7 @@ export async function readRetryPool(db: Kysely<DatabaseSchema>, input: { limit: 
       with unresolved as materialized (${unresolved}),
       candidates as materialized (
         select u.* from unresolved u join products p on p.id=u."productId"
-        where ${hasUsableOffer()} and not ${hasActiveStandardizationWork}
+        where not ${hasActiveStandardizationWork}
       ),
       totals as (select count(*)::int as total from candidates),
       page as (

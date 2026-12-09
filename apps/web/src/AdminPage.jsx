@@ -26,7 +26,7 @@ const PROCESSING_REASONS = {
   candidate_unavailable: '候选目录未覆盖', insufficient_source: '商品资料不足',
   identity_conflict: '标准商品身份冲突', publication_blocked: '商品交付或目录需审核',
   review_rejected: '标准匹配提议未通过复核', manual_decision_preserved: '保留人工决定',
-  input_too_large: '商品资料过长', offer_unavailable: '等待报价恢复',
+  input_too_large: '商品资料过长', offer_unavailable: '历史报价门槛跳过',
   not_processed: '尚未处理', source_changed: '商品资料已变化', unassigned: '当前未归类',
   in_progress: '已有处理任务', policy_stale: '处理规则已更新', assignment_unavailable: '原归属不可用',
   manual_quarantine: '人工隔离待核验', manual_exclude: '人工排除', other_unclassified: '其他待处理原因',
@@ -1137,7 +1137,7 @@ function ProductManagement({ setMessage }) {
           <label>处理原因筛选<select value={processingReason} onChange={event => { setProcessingReason(event.target.value); resetProcessingFilters(); }}>
             <option value="">全部原因</option>
             {processingReason && !processingStats?.reasons.some(item => item.reasonCode === processingReason) ? <option value={processingReason}>{PROCESSING_REASONS[processingReason] || processingReason}</option> : null}
-            {(processingStats?.reasons ?? []).map(item => <option key={item.reasonCode} value={item.reasonCode}>{PROCESSING_REASONS[item.reasonCode] || item.reasonCode}（{item.count}）</option>)}
+            {(processingStats?.reasons ?? []).filter(item => item.reasonCode !== 'offer_unavailable').map(item => <option key={item.reasonCode} value={item.reasonCode}>{PROCESSING_REASONS[item.reasonCode] || item.reasonCode}（{item.count}）</option>)}
           </select></label>
           <label>资料等待时间<select value={minAgeHours} onChange={event => { setMinAgeHours(event.target.value); resetProcessingFilters(); }}>
             <option value="">不限</option><option value="24">至少 24 小时</option><option value="168">至少 7 天</option>

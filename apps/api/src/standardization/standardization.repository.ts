@@ -5,7 +5,6 @@ import type { DatabaseSchema, StandardizationOutboxTable } from '../database/typ
 import { AiRepository } from '../ai/ai.repository.js';
 import { recoverAbandonedStandardizationBatches, recoverStandardizationFinalization, scheduleAttributeJobs } from '../ai/standardization-finalizer.js';
 import { recoverStaleAiJobs } from '../ai/ai-stale-jobs.js';
-import { hasUsableOffer } from '../ai/offer-eligibility.js';
 import { hasPublishedAssignment } from '../ai/product-standardization-state.js';
 import { cancelDeletedProductOutbox } from '../products/product-name-deletion.js';
 import { readSourceChangeReusedProducts } from './decision-history.js';
@@ -46,7 +45,6 @@ export class StandardizationRepository {
           join products p on p.id = o.product_id
           join product_change_events e on e.id = o.event_id
           where p.deleted_at is null and o.available_at <= now()
-            and ${hasUsableOffer()}
             and (o.status = 'queued' or (o.status = 'running' and (o.lease_until is null or o.lease_until <= now())))
             and ${groupAvailable}
           group by p.shop_id
@@ -60,7 +58,6 @@ export class StandardizationRepository {
         select o.id, e.source_fetch_run_id from standardization_outbox o
         join product_change_events e on e.id = o.event_id join products p on p.id = o.product_id
         where p.shop_id = ${shopId} and p.deleted_at is null and o.available_at <= now()
-          and ${hasUsableOffer()}
           and (o.status = 'queued' or (o.status = 'running' and (o.lease_until is null or o.lease_until <= now())))
           and ${groupAvailable}
         order by o.id limit 1
@@ -74,7 +71,6 @@ export class StandardizationRepository {
           join product_change_events first_event on first_event.id = first_outbox.event_id
           join products p on p.id = o.product_id
           where p.shop_id = ${shopId} and p.deleted_at is null and o.available_at <= now()
-            and ${hasUsableOffer()}
             and (o.status = 'queued' or (o.status = 'running' and (o.lease_until is null or o.lease_until <= now())))
             and (e.source_fetch_run_id = first_event.source_fetch_run_id or (e.source_fetch_run_id is null and first_event.source_fetch_run_id is null and e.created_at = first_event.created_at))
           order by o.id for update of o
@@ -112,7 +108,7 @@ export class StandardizationRepository {
         .where('deleted_at', 'is', null).where('enabled', '=', true).orderBy('id').forShare().execute();
       const eligible = shops.length ? await tx.selectFrom('products').select(['id', 'content_fingerprint'])
         .where('id', 'in', candidates.map(row => row.product_id)).where('shop_id', 'in', shops.map(shop => shop.id))
-        .where('deleted_at', 'is', null).where(hasUsableOffer('products.id')).orderBy('id').forShare().execute() : [];
+        .where('deleted_at', 'is', null).orderBy('id').forShare().execute() : [];
       const rows = await claimQuery.where('id', 'in', candidates.map(row => row.id)).forUpdate().execute();
       input.signal?.throwIfAborted();
       const owned = rows.filter(row => row.attempts === claims.get(row.id)!.attempts && row.claim_token === claims.get(row.id)!.claim_token);

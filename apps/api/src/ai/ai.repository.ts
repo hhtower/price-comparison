@@ -58,7 +58,6 @@ import { readAiConcurrency } from './ai-concurrency.js';
 import { currentManualDecision, readRetryPool, retryPoolQuery } from './ai-retry-pool.js';
 import { hasActiveStandardizationWork, hasCurrentStandardizationResult, hasCurrentRelayExclusion, hasManualIsolation, hasPublishedAssignment, productProcessingDisposition } from './product-standardization-state.js';
 import { readAiTaskQueue, type TaskQueueFilter } from './ai-task-queue.js';
-import { hasUsableOffer } from './offer-eligibility.js';
 import { projectSemanticEvidence } from './evidence-projection.js';
 import type { AiBatchResultMetadata } from './response-audit.js';
 export interface CreateJobInput { model: string; batchSize?: number; scopeShopId?: bigint | null; sourceFetchRunId?: bigint | null; productIds?: readonly bigint[]; jobType?: 'incremental' | 'manual_full'; triggerEventId?: bigint | null; sourceEvents?: readonly { productId: bigint; eventId: bigint }[]; priority?: number; }
@@ -177,7 +176,6 @@ export class AiRepository {
       const rows = await tx.selectFrom('products as p').innerJoin('shops as s', 's.id', 'p.shop_id')
         .select(['p.id', 'p.name', 'p.spec', 'p.source_category', 'p.source_data'])
         .where('p.deleted_at', 'is', null).where('s.deleted_at', 'is', null).where('s.enabled', '=', true)
-        .where(hasUsableOffer())
         .where('p.standardization_locked', '=', false)
         .where(sql<boolean>`not ${currentManualDecision}`)
         .where(sql<boolean>`not ${hasPublishedAssignment()}`)
@@ -205,7 +203,6 @@ export class AiRepository {
         'shops.url as shop_url', 'shops.protocol as shop_protocol', 'shops.platform as shop_platform',
       ]).where('products.deleted_at', 'is', null)
         .where('shops.deleted_at', 'is', null).where('shops.enabled', '=', true)
-        .where(hasUsableOffer('products.id'))
         .$if(input.productIds !== undefined, q => input.productIds!.length ? q.where('products.id', 'in', input.productIds!) : q.where(sql<boolean>`false`))
         .$if(input.scopeShopId != null, (q) => q.where('products.shop_id', '=', input.scopeShopId!)).orderBy('products.id').forKeyShare('products').execute();
       let products = selectedProducts;
@@ -626,7 +623,7 @@ export class AiRepository {
       if (claim?.attempt !== undefined && batch.attempts !== claim.attempt) return 'stale_lease' as const;
       if (claim?.token !== undefined && batch.claim_token !== claim.token) return 'stale_lease' as const;
 
-      // Inventory changes must not erase an uncertain provider call and permit a resend.
+      // 资格变化不能抹除结果未知的请求，否则会导致重复计费。
       const unresolved = batch.request_budget_used - batch.confirmed_requests - batch.unknown_requests;
       if (batch.unknown_requests > 0) return 'request_outcome_unknown' as const;
       if (unresolved > 0) {
@@ -682,7 +679,6 @@ export class AiRepository {
         .where(sql<boolean>`m.reason_code is distinct from 'offer_unavailable'`)
         .where(q => isAttributeJobType(job.job_type) ? q('m.output', 'is', null) : q.val(true))
         .where('p.deleted_at', 'is', null).where('s.deleted_at', 'is', null).where('s.enabled', '=', true)
-        .where(hasUsableOffer())
         .$if(!isAttributeJobType(job.job_type) && !!currentReference.repairReviewBatchId, query => query
           .whereRef('p.content_version', '=', 'm.content_version')
           .whereRef('p.content_fingerprint', '=', 'm.fingerprint')
@@ -701,7 +697,6 @@ export class AiRepository {
         const inactiveInputIds = inputIds.filter(id => !activeInputSet.has(id.toString()));
         const inactiveMembers = inputIds.length ? await tx.selectFrom('ai_job_input_members')
           .select(['input_id', 'product_id', 'content_version', 'fingerprint', 'standardization_revision'])
-          .select(sql<boolean>`not ${hasUsableOffer('ai_job_input_members.product_id')}`.as('offer_unavailable'))
           .where('job_id', '=', located.job_id)
           .where('input_id', 'in', inputIds)
           .$if(activeMembers.length > 0, query => query.where('product_id', 'not in', activeMembers.map(member => member.product_id)))
@@ -709,7 +704,7 @@ export class AiRepository {
           .execute() : [];
         if (inactiveMembers.length && isAttributeJobType(job.job_type)) {
           for (const member of inactiveMembers) {
-            const reasonCode = member.offer_unavailable ? 'offer_unavailable' : 'source_unavailable';
+            const reasonCode = 'source_unavailable';
             await tx.updateTable('ai_job_input_members').set({ status: 'classified', reason_code: reasonCode,
               output: jsonb({ ...buildTagExtractionOutcome({ productId: member.input_id, tags: [], rejectedTags: [] }, [], { outcome: 'skipped', reasonCode }),
                 versions: tagExtractionVersions(member, job.pipeline_versions) } as unknown as JsonValue) })
@@ -719,10 +714,8 @@ export class AiRepository {
         }
         if (inactiveMembers.length && !isAttributeJobType(job.job_type)) {
           for (const member of inactiveMembers) {
-            const reason = member.offer_unavailable
-              ? '最新报价缺货、过期或不可用，等待报价恢复后再处理，未调用模型'
-              : '商品资料、人工决定或商铺状态已变化，跳过模型判断';
-            const reasonCode = member.offer_unavailable ? 'offer_unavailable' : 'source_changed';
+            const reason = '商品资料、人工决定或商铺状态已变化，跳过模型判断';
+            const reasonCode = 'source_changed';
             await tx.insertInto('ai_standardization_results').values({
               job_id: located.job_id, product_id: member.product_id, batch_id: batchId, input_id: member.input_id,
               content_version: member.content_version, fingerprint: member.fingerprint, status: 'unclassified',
@@ -1984,7 +1977,8 @@ export class AiRepository {
       ) d on true
       left join lateral (
         select r.* from ${standardizationResultSource(sql.ref('p.id'))} r join ai_jobs result_job on result_job.id=r.job_id
-        where r.product_id=p.id and (r.reason_code='request_outcome_unknown'
+        where r.product_id=p.id and r.reason_code is distinct from 'offer_unavailable'
+          and (r.reason_code='request_outcome_unknown'
           or (result_job.prompt_version=${STANDARDIZATION_PROMPT_VERSION}
             and result_job.rule_version=${STANDARDIZATION_POLICY_VERSION}
             and result_job.pipeline_versions @> ${jsonb(taskResultVersions('standardization'))}))

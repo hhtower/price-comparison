@@ -238,6 +238,8 @@ describe('crawler product batch persistence', () => {
     await db.transaction().execute(tx => softDeleteProductNames(tx, [manualId], 'manual'));
     const result = await upsert([crawler, manual]);
     assert.deepEqual(result.unchangedProducts, [manualId, restoreId]);
+    assert.deepEqual(result.restoredProducts, [restoreId]);
+    assert.deepEqual(result.quoteOnlyProducts, []);
     const state = await db.selectFrom('products').select(['id', 'deleted_at', 'deletion_source'])
       .where('id', 'in', [restoreId, manualId]).execute();
     assert.deepEqual(state.find(product => product.id === restoreId)?.deleted_at, null);

@@ -1625,7 +1625,37 @@ describe('complete shop snapshot synchronization', () => {
     assert.deepEqual(restocked.items[0]?.offers[0]?.tags, initial.items[0]?.offers[0]?.tags);
     assert.deepEqual(restocked.items[0]?.offers[0]?.tags.filter(tag => tag.name === 'duration'), [{ name: 'duration', value: 30 }]);
     assert.equal((await database.selectFrom('standardization_outbox').select('id').where('product_id', '=', original.id).execute()).length, 1);
+    assert.deepEqual((await database.selectFrom('product_change_events').select('event_type')
+      .where('product_id', '=', original.id).orderBy('id').execute()).map(event => event.event_type), ['created']);
   });
+
+  for (const previousQuote of ['missing', 'stale'] as const) {
+    test(`${previousQuote} quote recovery preserves completed standardization without emitting restoration events`, async () => {
+      const s = await shop();
+      const input = listing('quote-recovery');
+      await refresh(s.id, [input]);
+      const original = await publish(s.id, input.goods_no);
+      const tags = await new ProductsRepository(database).listTags(original.id);
+      const members = await database.selectFrom('standard_product_members').selectAll().where('product_id', '=', original.id).execute();
+      await database.updateTable('standardization_outbox').set({ status: 'succeeded' }).where('product_id', '=', original.id).execute();
+      const outbox = await database.selectFrom('standardization_outbox').selectAll().where('product_id', '=', original.id).execute();
+      if (previousQuote === 'missing') await database.deleteFrom('offers').where('product_id', '=', original.id).execute();
+      else await database.updateTable('offers').set({ is_stale: true }).where('product_id', '=', original.id).execute();
+
+      await refresh(s.id, [input]);
+
+      assert.deepEqual((await database.selectFrom('product_change_events').select('event_type')
+        .where('product_id', '=', original.id).orderBy('id').execute()).map(event => event.event_type), ['created']);
+      assert.deepEqual(await database.selectFrom('standardization_outbox').selectAll().where('product_id', '=', original.id).execute(), outbox);
+      const current = (await new ProductsRepository(database).findById(original.id))!;
+      assert.equal(current.content_version, original.content_version);
+      assert.equal(current.standardization_revision, original.standardization_revision);
+      assert.deepEqual(await new ProductsRepository(database).listTags(original.id), tags);
+      assert.deepEqual(await database.selectFrom('standard_product_members').selectAll().where('product_id', '=', original.id).execute(), members);
+      assert.deepEqual(await database.selectFrom('offers').select(['stock_available', 'is_stale'])
+        .where('product_id', '=', original.id).executeTakeFirstOrThrow(), { stock_available: true, is_stale: false });
+    });
+  }
   beforeEach(async () => {
     // Names such as ChatGPT Plus repeat across fixtures. Deletion is now global
     // by name, so each independent scenario needs its own product history.
@@ -1720,7 +1750,7 @@ describe('complete shop snapshot synchronization', () => {
   });
 
   for (const changed of [false, true]) {
-    test(`crawler restoration ${changed ? 'queues changed fingerprints' : 'reuses unchanged identity and tags'}`, async () => {
+    test(`sold-out crawler restoration ${changed ? 'queues changed fingerprints' : 'reuses unchanged identity and tags'}`, async () => {
       const s = await shop();
       const input = listing('restore-fingerprint', `ChatGPT Plus restore fingerprint ${changed}`);
       await refresh(s.id, [input]);
@@ -1729,7 +1759,7 @@ describe('complete shop snapshot synchronization', () => {
       const members = await database.selectFrom('standard_product_members').selectAll().where('product_id', '=', before.id).execute();
       await refresh(s.id, []);
       assert.equal(await new ProductsRepository(database).findById(before.id), undefined);
-      await refresh(s.id, [{ ...input, spec: changed ? 'annual' : input.spec }]);
+      await refresh(s.id, [{ ...input, spec: changed ? 'annual' : input.spec, stock_available_quantity: 0 }]);
       const restored = (await new ProductsRepository(database).findById(before.id))!;
       assert.equal(restored.content_version, before.content_version + (changed ? 1n : 0n));
       assert.equal(restored.standardization_revision, before.standardization_revision + (changed ? 1n : 0n));
@@ -1742,6 +1772,8 @@ describe('complete shop snapshot synchronization', () => {
       const pending = await database.selectFrom('standardization_outbox').select('fingerprint')
         .where('product_id', '=', before.id).where('status', '=', 'queued').execute();
       assert.deepEqual(pending, [{ fingerprint: restored.content_fingerprint }]);
+      assert.equal((await database.selectFrom('offers').select('stock_available')
+        .where('product_id', '=', before.id).executeTakeFirstOrThrow()).stock_available, false);
     });
   }
 
@@ -2116,9 +2148,7 @@ describe('complete shop snapshot synchronization', () => {
     const events = await database.selectFrom('product_change_events').select(['event_type', 'fingerprint'])
       .where('product_id', '=', products[0]!.id).orderBy('id').execute();
     assert.equal(events.filter(event => event.event_type === 'created').length, 1);
-    // If API import wins, the crawler subsequently introduces the first available offer.
-    assert.ok(events.length <= 2);
-    assert.ok(events.slice(1).every(event => event.event_type === 'restored'));
+    assert.equal(events.length, 1);
     assert.ok(events.every(event => event.fingerprint === products[0]!.content_fingerprint));
     assert.equal((await database.selectFrom('standardization_outbox').select('id').where('product_id', '=', products[0]!.id).execute()).length, 1);
     assert.equal((await database.selectFrom('offers').select('is_stale').where('product_id', '=', products[0]!.id).executeTakeFirstOrThrow()).is_stale, false);
@@ -2223,11 +2253,12 @@ describe('complete shop snapshot synchronization', () => {
       const nonSaleShop = await shop();
       await refresh(nonSaleShop.id, [{ ...listing('not-for-sale'), stock_available_quantity: 0 }]);
       const nonSale = await database.selectFrom('products').select('id').where('shop_id', '=', nonSaleShop.id).executeTakeFirstOrThrow();
-      assert.deepEqual(await standardization.claimOutbox('trace-non-sale'), []);
+      const nonSaleJob = await consume('trace-non-sale');
+      assert.ok(nonSaleJob);
       assert.equal((await database.selectFrom('standardization_outbox').select('status')
-        .where('product_id', '=', nonSale.id).executeTakeFirstOrThrow()).status, 'queued');
-      assert.deepEqual(await database.selectFrom('ai_standardization_executions').select('id')
-        .where('product_id', '=', nonSale.id).execute(), []);
+        .where('product_id', '=', nonSale.id).executeTakeFirstOrThrow()).status, 'succeeded');
+      assert.deepEqual(await database.selectFrom('ai_standardization_executions').select(['job_id', 'status'])
+        .where('product_id', '=', nonSale.id).execute(), [{ job_id: nonSaleJob.id, status: 'registered' }]);
     } finally {
       if (previousModel === undefined) delete process.env.AI_MODEL;
       else process.env.AI_MODEL = previousModel;

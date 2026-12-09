@@ -3,14 +3,13 @@ import { hasUncertainMemberRequest, unknownRequestReason } from './request-outco
 import { PIPELINE_VERSIONS, STANDARDIZATION_POLICY_VERSION, taskResultVersions, currentExecutionPipeline } from './pipeline-versions.js';
 import type { EvidenceCitation } from './ai.schemas.js';
 import { API_RELAY_EXCLUSION_CODE } from '../standardization/catalog-exclusion.js';
-import { hasUsableOffer } from './offer-eligibility.js';
 import { lostStandardizationResults, standardizationResultSource } from './standardization-result-source.js';
 
 export const RETRYABLE_RESULT_REASONS = ['unmatched', 'request_outcome_unknown', 'invalid_response', 'provider_error', 'evidence_invalid', 'attribute_conflict', 'missing_id', 'result_not_saved'] as const;
 export const PROCESSING_REASON_CODES = [
   ...RETRYABLE_RESULT_REASONS, 'candidate_unavailable', 'insufficient_source', 'identity_conflict',
   'publication_blocked', 'review_rejected', 'manual_decision_preserved', 'input_too_large',
-  'offer_unavailable', 'not_processed', 'source_changed', 'unassigned', 'in_progress', 'policy_stale',
+  'not_processed', 'source_changed', 'unassigned', 'in_progress', 'policy_stale',
   'assignment_unavailable', 'manual_quarantine', 'manual_exclude', 'other_unclassified',
   'publication_error', 'provider_policy_rejection', 'api_relay_excluded',
 ] as const;
@@ -45,7 +44,6 @@ export function productProcessingSummary(state: ProductProcessingState): Product
   const manualReason = state.manualReason?.replace(
     /^\[codex-offline-manual:[a-zA-Z0-9-]+\] manifest=[a-f0-9]{64}; Codex [^;]+; action=[a-z_]+; unlock=(?:true|false); allowEvidenceConflict=(?:true|false); /u, '');
   const reason = manual ? manualReason || '保留当前证据版本的人工决定或持续锁定。'
-    : state.reasonCode === 'offer_unavailable' ? '最新报价缺货、过期或不可用，等待报价恢复后再处理。'
     : state.reasonCode === 'not_processed' ? '尚无模型处理结果。'
     : state.reasonCode === 'in_progress' ? '当前资料已有处理任务，请在任务台查看排队、暂停或执行状态。'
     : state.reasonCode === 'source_changed' ? '商品资料或人工归类已变化，历史处理结果已过期。'
@@ -58,7 +56,7 @@ export function productProcessingSummary(state: ProductProcessingState): Product
     reasonCode: state.reasonCode,
     processingDisposition: productProcessingDisposition(state.reasonCode),
     reason: reason.replace(/\s+/gu, ' ').trim().slice(0, manual ? 500 : 240),
-    ...(!manual && !['source_changed', 'not_processed', 'offer_unavailable', 'policy_stale', 'in_progress', 'assignment_unavailable'].includes(state.reasonCode)
+    ...(!manual && !['source_changed', 'not_processed', 'policy_stale', 'in_progress', 'assignment_unavailable'].includes(state.reasonCode)
       && Array.isArray(state.evidence) && state.evidence.length > 0 ? { evidence: state.evidence } : {}),
   };
 }
@@ -100,6 +98,7 @@ function processingResults(product: string, details: boolean, scope?: RawBuilder
     from ${scope ? sql`scoped_results` : standardizationResultSource(field('id'))} result
     ${scope ? sql`join ${scope} ${sql.id(product)} on ${field('id')}=result.product_id` : sql``}
     ${history}
+    where result.reason_code is distinct from 'offer_unavailable'
     order by ${scope ? sql`result.product_id,` : sql``}
       (result.content_version=${field('content_version')} and result.fingerprint=${field('content_fingerprint')}
         and input.standardization_revision=${field('standardization_revision')}
@@ -122,7 +121,6 @@ function processingStateQuery<T>(product: string, details: boolean, joinedResult
           and r.content_version=${field('content_version')} and r.input_version=${field('content_version')}
           and r.fingerprint=${field('content_fingerprint')} and r.input_fingerprint=${field('content_fingerprint')}
           and r.input_revision=${field('standardization_revision')} then 'api_relay_excluded'
-        when not ${hasUsableOffer(`${product}.id`)} then 'offer_unavailable'
         when r.job_id is null then case when ${activeStandardizationWork(product)} then 'in_progress' else 'not_processed' end
         when r.content_version is distinct from ${field('content_version')} or r.input_version is distinct from ${field('content_version')}
           or r.fingerprint is distinct from ${field('content_fingerprint')} or r.input_fingerprint is distinct from ${field('content_fingerprint')}

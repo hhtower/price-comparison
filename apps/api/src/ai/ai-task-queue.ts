@@ -7,7 +7,6 @@ import { buildCursorPage, normalizePageRequest, type PageRequest } from '../comm
 import type { AiJobStatus, AiJobType, DatabaseSchema, JsonValue } from '../database/types.js';
 import { currentManualDecision, currentUnclassifiedQuery } from './ai-retry-pool.js';
 import { currentAttributeMemberHistory, currentTagMemberSource, currentMembershipFeatureIdentity } from './tag-extraction-jobs.js';
-import { hasUsableOffer } from './offer-eligibility.js';
 import { currentMembershipKind, membershipFeatureKind } from '../standardization/membership-classification.js';
 import { hasLostMemberRequest, hasUncertainMemberRequest, lostBatchRequest } from './request-outcome.js';
 import { currentSourceChangeReuse } from '../standardization/decision-history.js';
@@ -43,7 +42,6 @@ const currentPending = (scopeShopId?: bigint) => sql<bigint>`(select count(disti
     and m.content_version = p.content_version
     and m.standardization_revision = p.standardization_revision and m.status in ('queued', 'processing')
     and p.deleted_at is null and s.deleted_at is null and s.enabled and not p.standardization_locked
-    and ${hasUsableOffer()}
     and not ${currentManualDecision}
     and not exists (select 1 from standard_product_members assignment
       join standard_products standard on standard.id = assignment.standard_product_id
@@ -52,6 +50,7 @@ const currentPending = (scopeShopId?: bigint) => sql<bigint>`(select count(disti
     and not exists (select 1 from ai_job_input_members newer join ai_jobs newer_job on newer_job.id = newer.job_id
       where newer.product_id = p.id and newer.job_id > m.job_id and newer.content_version = p.content_version
         and newer.standardization_revision = p.standardization_revision
+        and newer.reason_code is distinct from 'offer_unavailable'
         and ${currentExecutionPipeline('newer_job')}
         and newer_job.job_type not in ('tag_extraction', 'membership_features', 'text_review')))`;
 
@@ -120,7 +119,7 @@ async function readTaskQueue(db: Kysely<DatabaseSchema>, input: TaskQueueFilter)
   const pendingQuery = sql<{ count: bigint }>`select count(distinct o.product_id) as count from standardization_outbox o
       join product_change_events e on e.id = o.event_id join products p on p.id = o.product_id join shops s on s.id = p.shop_id
       where ${input.scopeShopId===undefined?sql`true`:sql`p.shop_id=${input.scopeShopId}`} and ${filter==='attention'?sql`false`:sql`true`} and o.status in ('queued', 'running') and e.content_version = p.content_version
-        and p.deleted_at is null and s.deleted_at is null and s.enabled = true and ${hasUsableOffer()}`;
+        and p.deleted_at is null and s.deleted_at is null and s.enabled = true`;
   const report = async () => {
     if (filter !== 'attention') {
       let totals = profileTotal ? await totalQuery.execute(db) : undefined;
@@ -213,7 +212,7 @@ async function readAttributeTaskQueue(db:Kysely<DatabaseSchema>,input:TaskQueueF
    ${currentExecutionPipeline()}
    and j.status in ('queued','running') and not j.pause_requested and not j.cancel_requested`;
  const lostRequest = input.jobType === 'text_review' ? sql<boolean>`false` : hasLostMemberRequest('m', executing);
- const eligible=sql<boolean>`p.deleted_at is null and s.deleted_at is null and s.enabled and not p.standardization_locked and ${hasUsableOffer()}
+ const eligible=sql<boolean>`p.deleted_at is null and s.deleted_at is null and s.enabled and not p.standardization_locked
    ${input.scopeShopId===undefined?sql``:sql`and p.shop_id=${input.scopeShopId}`}
    ${input.jobType==='text_review'?sql`and case when jsonb_typeof(${capture})='object' then
      ${capture}-array['unitId','name','description','hash']='{}'::jsonb

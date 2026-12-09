@@ -8,7 +8,6 @@ import { unknownRequestReason } from './request-outcome.js';
 import { readAiStandardizationFeatures } from './ai-standardization-features.js';
 import { assertCurrentPipeline, currentExecutionPipeline } from './pipeline-versions.js';
 import { readCurrentMembershipFeatures } from '../standardization/membership-classification.js';
-import { hasUsableOffer } from './offer-eligibility.js';
 import { incrementJobProgress } from './ai-progress.repository.js';
 
 function chunks<T>(items: readonly T[], size: number): T[][] {
@@ -199,7 +198,6 @@ export async function scheduleAttributeJobs(tx: Transaction<DatabaseSchema>, sou
     .where('p.deleted_at', 'is', null)
     .where('s.deleted_at', 'is', null)
     .where('s.enabled', '=', true)
-    .where(hasUsableOffer())
     .orderBy('p.id')
     .execute();
   if (!classifiedProducts.length) return;
@@ -209,6 +207,7 @@ export async function scheduleAttributeJobs(tx: Transaction<DatabaseSchema>, sou
     const covered = await tx.selectFrom('ai_job_input_members as m')
       .innerJoin('ai_jobs as j', 'j.id', 'm.job_id').innerJoin('products as p', 'p.id', 'm.product_id')
       .select('m.product_id').where('j.parent_identity_job_id', '=', sourceJobId).where('j.job_type', '=', kind)
+      .where(sql<boolean>`coalesce(m.output->>'reasonCode', m.reason_code, '') <> 'offer_unavailable'`)
       .whereRef('m.content_version', '=', 'p.content_version').whereRef('m.fingerprint', '=', 'p.content_fingerprint')
       .whereRef('m.standardization_revision', '=', 'p.standardization_revision')
       .$if(kind === 'membership_features', query => query.where(sql<boolean>`exists(

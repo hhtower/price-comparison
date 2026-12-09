@@ -15,7 +15,6 @@ import { incrementJobProgress } from './ai-progress.repository.js';
 import { buildTagExtractionOutcome, tagExtractionVersions } from './tag-extraction-result.js';
 import { prepareTextReview, readTextEvidence } from '../shops/shop-text-review.js';
 import { readCurrentMembershipFeatures } from '../standardization/membership-classification.js';
-import { hasUsableOffer } from './offer-eligibility.js';
 import { hasUncertainMemberRequest } from './request-outcome.js';
 import { currentSourceChangeReuse, readSourceChangeReusedProducts } from '../standardization/decision-history.js';
 
@@ -35,7 +34,8 @@ export function currentTagMemberSource(member: 'm' | 'newer', warrantyEligible?:
 /** Share history eligibility with queue counts; unfinished work needs its execution protocol. */
 export function currentAttributeMemberHistory(kind: AttributeJobKind, member: 'm' | 'newer' = 'm', job: 'j' | 'nj' = 'j', storedResultCurrent: RawBuilder<boolean> = sql<boolean>`false`) {
   const execution = currentExecutionPipeline(job);
-  if (kind === 'text_review') return execution;
+  const notQuoteSkipped = sql<boolean>`coalesce(${sql.ref(`${member}.output`)}->>'reasonCode',${sql.ref(`${member}.reason_code`)},'') <> 'offer_unavailable'`;
+  if (kind === 'text_review') return sql<boolean>`${execution} and ${notQuoteSkipped}`;
   // Cancelling an unsent retry provides no new evidence about an older request.
   const cancelledBeforeRequest = sql<boolean>`(
     ${sql.ref(`${member}.status`)}='cancelled'
@@ -45,7 +45,9 @@ export function currentAttributeMemberHistory(kind: AttributeJobKind, member: 'm
       where history_batch.job_id=${sql.ref(`${member}.job_id`)}
         and history_batch.product_ids @> jsonb_build_array(${sql.ref(`${member}.input_id`)}::text)
         and (history_batch.request_budget_used>0 or history_batch.confirmed_requests>0 or history_batch.unknown_requests>0))`;
-  return sql<boolean>`(not (${cancelledBeforeRequest}) and ((${execution}) or (
+  return sql<boolean>`(not (${cancelledBeforeRequest})
+    and ${notQuoteSkipped}
+    and ((${execution}) or (
     ${sql.ref(`${member}.status`)} not in ('queued','processing')
     and (${sql.ref(`${job}.pipeline_versions`)} @> ${jsonb(taskResultVersions(kind))} or ${storedResultCurrent}))))
     or coalesce(${sql.ref(`${member}.output`)}->>'reasonCode',${sql.ref(`${member}.reason_code`)})='request_outcome_unknown'
@@ -71,7 +73,6 @@ async function selection(db: Db, input: TagJobScope, lock = false, kind: Attribu
     .select(['assignment.standard_product_id', 's.url as shop_url', 's.protocol as shop_protocol', 's.platform as shop_platform'])
     .select(['standard.canonical_family', 'standard.canonical_product', 'standard.canonical_tier'])
     .select(currentManualDecision.as('manual'))
-    .select(hasUsableOffer().as('offer_available'))
     .select(reused.as('source_reused'))
     .select(sql<boolean>`coalesce(${allowedAssignment}
       and assignment.publication_state='published'
@@ -146,7 +147,7 @@ async function selection(db: Db, input: TagJobScope, lock = false, kind: Attribu
       : kind === 'membership_features' && product.ai_membership ? encodeMembershipFeatureInput(taskInput) : projectTagInput(taskInput);
     const humanProtected = product.human && !(lockedReuse ? lockedReuse.has(product.id) : product.source_reused);
     return {product,payload,fingerprint,inputKey,...estimateInputSize(transport as unknown as JsonValue), protected: !!(product.deleted_at || product.shop_deleted_at || !product.enabled || product.standardization_locked || product.manual || humanProtected
-      || product.offer_available === false || !product.published || (kind === 'membership_features' && !product.ai_membership)
+      || !product.published || (kind === 'membership_features' && !product.ai_membership)
       || (kind === 'text_review' && (!text || textCurrent)))};
   });
   return {scope,sized:input.allPending?sized.filter(item=>!item.protected):sized};

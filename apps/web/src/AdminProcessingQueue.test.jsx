@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import AdminPage from './AdminPage.jsx';
+import AiWorkbench from './AiWorkbench.jsx';
 import { formatTime } from './api.js';
 
 const product = {
@@ -106,7 +107,7 @@ describe('待处理治理', () => {
       ['candidate_unavailable', '候选目录未覆盖'], ['insufficient_source', '商品资料不足'],
       ['identity_conflict', '标准商品身份冲突'], ['publication_blocked', '商品交付或目录需审核'],
       ['review_rejected', '标准匹配提议未通过复核'], ['manual_decision_preserved', '保留人工决定'],
-      ['input_too_large', '商品资料过长'], ['offer_unavailable', '等待报价恢复'],
+      ['input_too_large', '商品资料过长'],
       ['not_processed', '尚未处理'], ['source_changed', '商品资料已变化'],
       ['unassigned', '当前未归类'], ['in_progress', '已有处理任务'], ['policy_stale', '处理规则已更新'],
       ['assignment_unavailable', '原归属不可用'], ['manual_quarantine', '人工隔离待核验'],
@@ -125,6 +126,33 @@ describe('待处理治理', () => {
     }
     await user.selectOptions(select, 'invalid_response');
     expect(reads.at(-1).searchParams.get('processingReason')).toBe('invalid_response');
+  });
+
+  test('当前原因筛选不再提供历史报价门槛，即使统计仍包含旧代码', async () => {
+    install({ list: () => page([product], {
+      processingStats: { ...stats, reasons: [...stats.reasons, { reasonCode: 'offer_unavailable', count: 1 }] },
+    }) });
+    await openQueue(userEvent.setup());
+    const select = screen.getByLabelText('处理原因筛选');
+    expect(Array.from(select.options, option => option.value)).not.toContain('offer_unavailable');
+    expect(within(select).getByRole('option', { name: /原归属不可用/ })).toBeInTheDocument();
+  });
+
+  test('旧任务保留报价跳过数量并标明历史门槛，不再暗示等待恢复', async () => {
+    vi.stubGlobal('EventSource', undefined);
+    vi.stubGlobal('fetch', vi.fn(async input => {
+      const url = new URL(input, 'http://localhost');
+      return Response.json(url.pathname.endsWith('/task-queue') ? { items: [] } : {
+        configured: true, model: 'test-model',
+        job: { id: '8', status: 'succeeded', model: 'test-model' },
+        progress: { results: { unclassified: 3, unclassifiedReasons: { offer_unavailable: 3 } } },
+        currentBatches: [], errors: [],
+      });
+    }));
+    render(<AiWorkbench shops={{ items: [] }} />);
+    await userEvent.setup().click(screen.getByRole('tab', { name: '标准化' }));
+    expect(await screen.findByText('历史报价门槛跳过 · 3 件')).toBeInTheDocument();
+    expect(screen.queryByText(/等待报价恢复/)).not.toBeInTheDocument();
   });
 
   test('空队列保留零值统计，加载失败可刷新且不留下可操作旧行', async () => {

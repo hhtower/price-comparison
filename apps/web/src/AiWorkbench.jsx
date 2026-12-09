@@ -26,7 +26,7 @@ const REASONS = {
   unmatched: '未匹配已有标准',
   candidate_unavailable: '候选目录未覆盖',
   insufficient_source: '商品资料不足',
-  offer_unavailable: '等待报价恢复',
+  offer_unavailable: '历史报价门槛跳过',
   api_relay_excluded: '模型中转商品不收录',
   input_too_large: '商品资料过长',
   publication_too_large: '结果内容过大',
