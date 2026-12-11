@@ -23,8 +23,8 @@ export interface CrawlProduct {
 export interface PlatformAdapter {
   id: string; name: string; hosts: string[];
   responseFormat?: 'html' | 'mixed';
-  crawl(page: unknown, shop: { url: string }, fetchImpl?: typeof fetch, options?: CrawlOptions): Promise<CrawlProduct[]>;
-  probe(shop: { url: string }, fetchImpl?: typeof fetch): Promise<CrawlProduct[]>;
+  crawl(page: unknown, shop: { url: string; apiKey?: string }, fetchImpl?: typeof fetch, options?: CrawlOptions): Promise<CrawlProduct[]>;
+  probe(shop: { url: string; apiKey?: string }, fetchImpl?: typeof fetch): Promise<CrawlProduct[]>;
   canVerifySettlement?: boolean;
   settle?(shop: { url: string }, products: CrawlProduct[], fetchImpl?: typeof fetch, options?: CrawlOptions): Promise<CrawlProduct[]>;
   purchaseQuantity?(product: CrawlProduct): number | undefined;

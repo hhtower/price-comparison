@@ -5,6 +5,7 @@ import {
   IsOptional,
   IsString,
   IsUrl,
+  MaxLength,
 } from 'class-validator';
 import { Body, Controller, Delete, Get, Param, Patch, Post, Inject, ValidationPipe, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '../auth/auth.guard.js';
@@ -13,6 +14,7 @@ import type { Shop } from './shops.repository.js';
 import { parsePositiveBigint } from '../common/pagination.js';
 
 class ShopDto {
+  @IsOptional() @IsString() @MaxLength(514) crawlKey?: string;
   @IsOptional() @IsString() protocol?: string;
   @IsString()
   platform!: string;
@@ -28,6 +30,7 @@ class ShopDto {
 }
 
 class ShopPatchDto {
+  @IsOptional() @IsString() @MaxLength(514) crawlKey?: string;
   @IsOptional() @IsString() protocol?: string;
   @IsOptional()
   @IsString()

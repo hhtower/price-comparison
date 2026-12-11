@@ -6,6 +6,7 @@ import { DomainConflictError, DomainError, DomainNotFoundError, DomainValidation
 import { normalizeShopUrl } from '../shops/shop-url.js';
 import { platforms } from '../platforms/index.js';
 import type { ShopsRepository } from '../shops/shops.repository.js';
+import { encryptCrawlKey } from '../shops/crawl-key.js';
 
 export type ShopSubmission = Selectable<ShopSubmissionTable>;
 
@@ -19,15 +20,16 @@ export class ShopSubmissionsRepository {
       if (!submission) throw new DomainNotFoundError('SHOP_SUBMISSION_NOT_FOUND', '商铺提交不存在');
       if (submission.status !== 'pending') throw new DomainConflictError('SHOP_SUBMISSION_ALREADY_REVIEWED', '该商铺提交已审核');
       const shop = await createShop(submission, transaction);
-      return transaction.updateTable('shop_submissions').set({ status: 'approved', reviewed_at: new Date(), reviewer, shop_id: shop.id })
+      return transaction.updateTable('shop_submissions').set({ status: 'approved', reviewed_at: new Date(), reviewer, shop_id: shop.id, crawl_key_ciphertext: null })
         .where('id', '=', id).returningAll().executeTakeFirstOrThrow();
     });
   }
 
-  async create(input: { platform: string; url: string; name: string }, shopsRepository: ShopsRepository): Promise<ShopSubmission> {
+  async create(input: { platform: string; url: string; name: string; crawlKey?: string }, shopsRepository: ShopsRepository): Promise<ShopSubmission> {
     const url = normalizeShopUrl(input.url);
     if (!url) throw new DomainValidationError('INVALID_URL', '商铺 URL 无效');
-    const protocol = platforms.find(adapter => adapter.hosts.includes(new URL(url).hostname))?.id;
+    const protocol = input.crawlKey ? undefined : platforms.find(adapter => adapter.hosts.includes(new URL(url).hostname))?.id;
+    const ciphertext = input.crawlKey ? encryptCrawlKey(input.crawlKey, url) : null;
     try {
       return await this.database.transaction().execute(async transaction => {
         await sql`set local lock_timeout = '5s'`.execute(transaction);
@@ -39,7 +41,8 @@ export class ShopSubmissionsRepository {
           throw new DomainConflictError('SHOP_EXISTS', '该商铺已存在');
         }
         const submission = await transaction.insertInto('shop_submissions')
-          .values({ ...input, url, status: 'pending', reviewed_at: null, reviewer: null, shop_id: null })
+          .values({ name: input.name, platform: input.platform, url, crawl_key_ciphertext: ciphertext,
+            status: 'pending', reviewed_at: null, reviewer: null, shop_id: null })
           .returningAll().executeTakeFirstOrThrow();
         if (!protocol) return submission;
         const shop = await shopsRepository.upsert({
@@ -69,7 +72,7 @@ export class ShopSubmissionsRepository {
   }
 
   async review(id: bigint, action: Exclude<ShopSubmissionStatus, 'pending'>, reviewer: string | null, shopId: bigint | null): Promise<ShopSubmission> {
-    const updated = await this.database.updateTable('shop_submissions').set({ status: action, reviewed_at: new Date(), reviewer, shop_id: shopId }).where('id', '=', id).where('status', '=', 'pending').returningAll().executeTakeFirst();
+    const updated = await this.database.updateTable('shop_submissions').set({ status: action, reviewed_at: new Date(), reviewer, shop_id: shopId, crawl_key_ciphertext: null }).where('id', '=', id).where('status', '=', 'pending').returningAll().executeTakeFirst();
     if (updated) return updated;
     const existing = await this.findById(id);
     if (!existing) throw new DomainNotFoundError('SHOP_SUBMISSION_NOT_FOUND', '商铺提交不存在');

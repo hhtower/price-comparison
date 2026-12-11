@@ -13,6 +13,8 @@ async function setup(t: { after: (fn: () => Promise<void>) => void }) {
   await mkdir(join(root, 'assets-sibling'));
   await writeFile(join(root, 'assets', 'index-1234abcd.js'), 'export const ready = true;');
   await writeFile(join(root, 'assets', 'plain.css'), 'body { color: black; }');
+  await writeFile(join(root, 'assets', 'guide.html'), '<!doctype html><title>Guide</title>');
+  await writeFile(join(root, 'assets', 'protocol.txt'), 'Protocol');
   await mkdir(join(root, 'assets', 'skills'));
   await writeFile(join(root, 'assets', 'skills', 'SKILL.md'), '# Price comparison');
   await writeFile(join(root, 'assets-sibling', 'private.js'), 'private');
@@ -43,6 +45,12 @@ test('hashed assets stream with immutable caching while plain assets require rev
   assert.match(skill.headers['content-type']!, /text\/plain/);
   assert.equal(skill.body, '# Price comparison');
   assert.equal(skill.headers['cache-control'], 'public, max-age=0, must-revalidate');
+  for (const [path, contentType] of [['guide.html', 'text/html'], ['protocol.txt', 'text/plain']]) {
+    const response = await server.inject('/assets/' + path);
+    assert.equal(response.statusCode, 200);
+    assert.ok(response.headers['content-type']?.startsWith(contentType!));
+    assert.equal(response.headers['cache-control'], 'public, max-age=0, must-revalidate');
+  }
 });
 
 test('default favicon redirects to the square PNG declared in the initial HTML', async t => {

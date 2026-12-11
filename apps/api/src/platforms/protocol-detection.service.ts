@@ -3,10 +3,12 @@ import { DomainValidationError } from '../common/errors.js';
 import { createQualityFetch, type QualityLookup } from '../quality/quality-network.js';
 import type { HostRateLimiter } from '../crawler/rate-limiter.js';
 import { boundedResponse } from '../crawler/response-body.js';
-import { mergeDefaultHeaders } from '../crawler/fetch-client.js';
-import { platforms, type CrawlProduct } from './index.js';
+import { mergeDefaultHeaders, retryAfterMs } from '../crawler/fetch-client.js';
+import { platforms, FX_URL, type CrawlProduct } from './index.js';
 import { createRedirectFetch, type RedirectOriginStore } from '../crawler/redirect-fetch.js';
 import { canonicalPlatformHost } from './platform-host.js';
+import { validateCrawlKey } from '../shops/crawl-key.js';
+import { catalogPath } from './catalog-json-v1.js';
 
 export const PROTOCOL_DETECTION_OPTIONS = Symbol('PROTOCOL_DETECTION_OPTIONS');
 /** Deployment-owned proxy exits; destinations are validated and pinned to public addresses. */
@@ -30,35 +32,42 @@ export class ProtocolDetectionService {
   }
 
   /** Egresses are tried in order; the first one that yields a non-network verdict wins, matching crawler egress rotation. */
-  async detect(value: string, protocol?: string, externalSignal?: AbortSignal): Promise<ProtocolDetection> {
+  async detect(value: string, protocol?: string, externalSignal?: AbortSignal, apiKey?: string): Promise<ProtocolDetection> {
     let url: URL;
     try {
       url = new URL(value);
       if (url.protocol !== 'https:' || url.hostname.endsWith('.') || url.username || url.password || url.port || url.hash) throw new Error();
     } catch { throw new DomainValidationError('INVALID_SHOP_URL', '商铺地址必须是域名不带末尾点、无账号密码、端口和片段的 HTTPS 地址'); }
     if (protocol !== undefined && !platforms.some(item => item.id === protocol)) throw new DomainValidationError('INVALID_SHOP_PROTOCOL', '不支持此采集协议');
+    if (apiKey) {
+      validateCrawlKey(apiKey);
+      if (protocol && protocol !== 'catalog-json-v1') throw new DomainValidationError('INVALID_CRAWL_KEY_PROTOCOL', '采集密钥仅适用于拾价标准 JSON 协议');
+      protocol = 'catalog-json-v1';
+    }
     const egresses = this.options.egresses?.length ? this.options.egresses : [{}];
     let last: ProtocolDetection | undefined;
     for (const egress of egresses) {
       externalSignal?.throwIfAborted();
-      last = await this.probeViaEgress(url, protocol, egress, externalSignal);
-      if (last.status !== 'failed') return last;
+      const outcome = await this.probeViaEgress(url, protocol, egress, externalSignal, apiKey);
+      last = outcome.result;
+      if (last.status !== 'failed' || !outcome.retryEgress) return last;
     }
     return last!;
   }
 
-  private async probeViaEgress(url: URL, protocol: string | undefined, egress: DetectionEgress, externalSignal?: AbortSignal): Promise<ProtocolDetection> {
+  private async probeViaEgress(url: URL, protocol: string | undefined, egress: DetectionEgress, externalSignal?: AbortSignal, apiKey?: string): Promise<{ result: ProtocolDetection; retryEgress: boolean }> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(new Error('协议探测超时')), this.options.timeoutMs ?? 30_000);
     const signal = externalSignal ? AbortSignal.any([controller.signal, externalSignal]) : controller.signal;
     const result: ProtocolDetection = { status: 'unknown', protocol: null, products: [], candidates: [], attempts: [] };
+    let merchantDenied = false;
     const client = await createQualityFetch(undefined, { serverProxyUrl: egress.proxyUrl, proxyDns: egress.proxyDns, signal, reuseConnections: false,
       redirect: 'manual',
       fetchImpl: this.options.fetchImpl, lookup: this.options.lookup });
     const redirectClient = await createQualityFetch(undefined, { serverProxyUrl: egress.proxyUrl, signal, reuseConnections: false,
       redirect: 'manual', fetchImpl: this.options.fetchImpl, lookup: this.options.lookup });
     const requestBudget = (protocol === undefined ? platforms.length : 1) * 12;
-    let requests = 0, expectsHtml = false, mixedFormat = false;
+    let requests = 0, expectsHtml = false, mixedFormat = false, activeProtocol = '';
     const follow = createRedirectFetch(async (input, init, context) => {
       signal.throwIfAborted();
       const target = new URL(input);
@@ -87,8 +96,15 @@ export class ProtocolDetectionService {
     }, undefined, this.options.redirectOrigins);
     const fetchImpl: typeof fetch = async (input, init) => {
       const target = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
-      if (target.origin !== url.origin) throw new Error('协议探测请求超出范围');
+      if (target.origin !== url.origin && !(activeProtocol === 'catalog-json-v1' && target.href === FX_URL
+        && !new Headers(init?.headers).has('authorization'))) throw new Error('协议探测请求超出范围');
       const response = await follow(target, { ...init, headers: mergeDefaultHeaders(init?.headers, target), signal });
+      if (target.pathname === catalogPath && [401, 403, 429].includes(response.status)) {
+        merchantDenied = true;
+        await response.body?.cancel();
+        if (response.status === 429) await this.options.limiter?.pause(target.host, retryAfterMs(response.headers.get('retry-after')));
+        throw new Error(response.status === 429 ? '商家限制采集频率，请稍后重试' : '商家拒绝采集，请确认密钥或授权');
+      }
       const contentType = response.headers.get('content-type') ?? '';
       const html = expectsHtml || mixedFormat && new Headers(init?.headers).get('accept') === 'text/html';
       if ([404, 405].includes(response.status) || (response.ok && !contentType.includes(html ? 'html' : 'json'))) {
@@ -105,8 +121,9 @@ export class ProtocolDetectionService {
         try {
           expectsHtml = adapter.responseFormat === 'html';
           mixedFormat = adapter.responseFormat === 'mixed';
+          activeProtocol = adapter.id;
           signal.throwIfAborted();
-          const products = await adapter.probe({ url: url.href }, fetchImpl);
+          const products = await adapter.probe({ url: url.href, ...(apiKey ? { apiKey } : {}) }, fetchImpl);
           result.candidates.push({ protocol: adapter.id, name: adapter.name, products });
           result.attempts.push({ protocol: adapter.id, status: 'matched' });
         } catch (error) {
@@ -114,9 +131,11 @@ export class ProtocolDetectionService {
           const message = error instanceof Error ? error.message : '';
           const reason = signal.aborted ? '接口请求超时，请稍后重试'
             : /redirect|重定向/i.test(message) ? '接口跳转校验失败'
-            : ['接口响应超过大小限制', '接口请求失败', '接口连接失败，请检查代理出口或稍后重试'].includes(message)
+            : ['接口响应超过大小限制', '接口请求失败', '接口连接失败，请检查代理出口或稍后重试',
+              '商家限制采集频率，请稍后重试', '商家拒绝采集，请确认密钥或授权'].includes(message)
               ? message : '接口返回内容不符合协议';
           result.attempts.push({ protocol: adapter.id, status: error instanceof NotThisProtocol ? 'unknown' : 'failed', reason });
+          if (merchantDenied) break;
         }
       }
       if (result.candidates.length > 1) result.status = 'ambiguous';
@@ -125,12 +144,12 @@ export class ProtocolDetectionService {
         result.protocol = result.candidates[0]!.protocol;
         result.products = result.candidates[0]!.products;
       } else if (result.attempts.some(item => item.status === 'failed')) result.status = 'failed';
-      return result;
+      return { result, retryEgress: !merchantDenied };
     } finally { clearTimeout(timeout); await Promise.allSettled([client.close(), redirectClient.close()]); }
   }
 
-  async requireMatch(url: string, protocol?: string): Promise<string> {
-    const result = await this.detect(url, protocol);
+  async requireMatch(url: string, protocol?: string, apiKey?: string): Promise<string> {
+    const result = await this.detect(url, protocol, undefined, apiKey);
     if (result.status !== 'matched' || !result.protocol) throw new DomainValidationError('SHOP_PROTOCOL_UNVERIFIED',
       result.status === 'ambiguous' ? '匹配多个采集协议，请手动选择并验证' : result.status === 'unknown' ? '未识别到支持的采集协议' : result.attempts.find(attempt => attempt.status === 'failed')?.reason ?? '协议验证失败，请稍后重新探测');
     return result.protocol;

@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Inject, Param, Post, Query, Req, UseGuards, ValidationPipe } from '@nestjs/common';
-import { IsInt, IsOptional, IsString, IsUrl, Max, Min } from 'class-validator';
+import { IsInt, IsOptional, IsString, IsUrl, Max, Min, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { parsePositiveBigint } from '../common/pagination.js';
@@ -7,6 +7,7 @@ import { DomainValidationError } from '../common/errors.js';
 import { ShopSubmissionsService } from './shop-submissions.service.js';
 
 class CreateSubmissionDto {
+  @IsOptional() @IsString() @MaxLength(514) crawlKey?: string;
   @IsOptional() @IsString() platform?: string;
   @IsUrl({ protocols: ['http', 'https'] }) url!: string;
   @IsString() name!: string;

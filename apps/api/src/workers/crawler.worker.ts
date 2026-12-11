@@ -31,6 +31,7 @@ import { startCrawlerMetricsPublisher } from '../crawler/metrics-store.js';
 import { CRAWLER_METRICS_REDIS, type CrawlerRedisClient } from '../crawler/crawler-redis.module.js';
 import { FetchSchedulerWorker } from './fetch-scheduler.worker.js';
 import { ShopsRepository, type Shop } from '../shops/shops.repository.js';
+import { decryptCrawlKey } from '../shops/crawl-key.js';
 import { createQualityFetch } from '../quality/quality-network.js';
 import { defaultQuotePolicy } from '../catalog/quote-policy.js';
 import { needsSettlementRefresh } from '../crawler/settlement-cache.js';
@@ -114,7 +115,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
         });
         const client = publicClient;
         fetchImpl = async (url, options = {}) => {
-          if (new URL(url).origin !== new URL(shop.url).origin && !(['prism', 'acg-faka'].includes(adapter.id) && String(url) === FX_URL)) throw new Error('crawler endpoint escaped shop origin');
+          if (new URL(url).origin !== new URL(shop.url).origin && !(['prism', 'acg-faka', 'catalog-json-v1'].includes(adapter.id) && String(url) === FX_URL)) throw new Error('crawler endpoint escaped shop origin');
           // The shared transport bounds the actual network/body operation after admission.
           return client.fetch(url, { ...options, signal: options.signal ? AbortSignal.any([signal, options.signal]) : signal });
         };
@@ -139,12 +140,14 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
       let shopObservation: ShopObservation | undefined;
       let partialList = false;
       listStarted = performance.now();
-      const completeList = await adapter.crawl(undefined, shop, fetchImpl, {
+      const crawlShop = adapter.id === 'catalog-json-v1'
+        ? { ...shop, apiKey: decryptCrawlKey(shop.crawl_key_ciphertext, shop.url) } : shop;
+      const completeList = await adapter.crawl(undefined, crawlShop, fetchImpl, {
         signal,
         ...(needsShopObservation(shop.shop_rating, shop, now(), ttlMs)
           ? { onShopObservation: (observation: ShopObservation) => { shopObservation = observation; } } : {}),
         onPartialList: () => { partialList = true; },
-        ...(['prism', 'acg-faka'].includes(adapter.id) ? { cnyPerUsd: await latestCnyPerUsd(database) } : {}),
+        ...(['prism', 'acg-faka', 'catalog-json-v1'].includes(adapter.id) ? { cnyPerUsd: await latestCnyPerUsd(database) } : {}),
         settlementProductIds: new Set(),
         onSettlementResult: result => { outcomes.set(result.externalId, result); },
         onListStats: stats => { metrics.data.list = stats; },
@@ -287,10 +290,11 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
 }
 
 async function assertCurrentCrawl(transaction: Transaction<DatabaseSchema>, job: ClaimedJob, shop: Shop): Promise<void> {
-  const currentShop = await transaction.selectFrom('shops').select(['id', 'url', 'platform', 'protocol']).where('id', '=', shop.id)
+  const currentShop = await transaction.selectFrom('shops').select(['id', 'url', 'platform', 'protocol', 'crawl_key_ciphertext']).where('id', '=', shop.id)
     .where('enabled', '=', true).where('deleted_at', 'is', null).forNoKeyUpdate().executeTakeFirst();
   if (!currentShop) throw new Error('shop is unavailable');
-  if (currentShop.url !== shop.url || currentShop.platform !== shop.platform || currentShop.protocol !== shop.protocol) throw new Error('shop source changed during crawl');
+  if (currentShop.url !== shop.url || currentShop.platform !== shop.platform || currentShop.protocol !== shop.protocol
+    || currentShop.crawl_key_ciphertext !== shop.crawl_key_ciphertext) throw new Error('shop source changed during crawl');
   const owned = await transaction.selectFrom('fetch_runs').select('id').where('id', '=', job.id)
     .where('shop_id', '=', shop.id).where('status', '=', 'running').where('claimed_by', '=', job.claimed_by).where('attempts', '=', job.attempts)
     .where('claim_token', '=', String(job.row.claim_token)).where('lease_until', '>', sql<Date>`clock_timestamp()`)

@@ -807,6 +807,76 @@ test('explains when a shop submission is a duplicate', async () => {
   expect(await screen.findByText('这个商铺已经提交过了，无需重复提交')).toBeInTheDocument();
 });
 
+test('submits an optional merchant key in the request body and clears it after success', async () => {
+  const user = userEvent.setup(), submissions = [];
+  vi.stubGlobal('fetch', vi.fn(async (input, init) => {
+    const url = new URL(input, 'http://localhost');
+    if (url.pathname === '/api/analytics/collect') return new Response(null, { status: 204 });
+    if (url.pathname === '/api/shop-submissions') {
+      expect(url.search).toBe('');
+      submissions.push(JSON.parse(init.body));
+      return jsonResponse({ id: '1', status: 'pending' });
+    }
+    return jsonResponse({ items: [{ id: 'catalog-1', name: '商品', offers: [] }], total: 1 });
+  }));
+  render(<PublicPage />);
+  await screen.findByRole('heading', { name: /商品/ });
+  await user.click(screen.getByRole('button', { name: '提交商铺' }));
+  await user.type(screen.getByLabelText('商铺名称'), '授权商铺');
+  await user.type(screen.getByLabelText('商铺地址'), 'https://shop.example/');
+  expect(screen.getByRole('radio', { name: '普通商铺' })).toBeChecked();
+  expect(screen.queryByLabelText('采集密钥（选填）')).not.toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: '查看接入协议' })).not.toBeInTheDocument();
+  expect(screen.queryByText(/仅适用于拾价标准采集接口/)).not.toBeInTheDocument();
+  await user.click(screen.getByRole('radio', { name: '标准协议' }));
+  const protocolLink = screen.getByRole('link', { name: '查看接入协议' });
+  expect(protocolLink).toHaveAttribute('href', '/assets/access/catalog-feed.html');
+  expect(protocolLink).toHaveAttribute('target', '_blank');
+  expect(protocolLink).toHaveAttribute('rel', 'noopener noreferrer');
+  const keyInput = screen.getByLabelText('采集密钥（选填）');
+  expect(keyInput).toHaveAttribute('type', 'password');
+  await user.type(keyInput, 'merchant_readonly_key_test');
+  await user.click(screen.getByRole('button', { name: '提交审核' }));
+  expect(await screen.findByText('已提交审核')).toBeInTheDocument();
+  expect(submissions).toEqual([{ name: '授权商铺', url: 'https://shop.example/', crawlKey: 'merchant_readonly_key_test' }]);
+  await user.click(screen.getByRole('button', { name: '提交商铺' }));
+  expect(screen.getByRole('radio', { name: '普通商铺' })).toBeChecked();
+  await user.click(screen.getByRole('radio', { name: '标准协议' }));
+  expect(screen.getByLabelText('采集密钥（选填）')).toHaveValue('');
+});
+
+test('switching submission modes preserves shop fields and discards the hidden merchant key', async () => {
+  const user = userEvent.setup(), submissions = [];
+  vi.stubGlobal('fetch', vi.fn(async (input, init) => {
+    const url = new URL(input, 'http://localhost');
+    if (url.pathname === '/api/analytics/collect') return new Response(null, { status: 204 });
+    if (url.pathname === '/api/shop-submissions') {
+      submissions.push(JSON.parse(init.body));
+      return jsonResponse({ id: '1', status: 'pending' });
+    }
+    return jsonResponse({ items: [{ id: 'catalog-1', name: '商品', offers: [] }], total: 1 });
+  }));
+  render(<PublicPage />);
+  await screen.findByRole('heading', { name: /商品/ });
+  await user.click(screen.getByRole('button', { name: '提交商铺' }));
+  await user.type(screen.getByLabelText('商铺名称'), '示例商铺');
+  await user.type(screen.getByLabelText('商铺地址'), 'https://shop.example/');
+  await user.click(screen.getByRole('radio', { name: '普通商铺' }));
+  await user.keyboard('{ArrowRight}');
+  expect(screen.getByRole('radio', { name: '标准协议' })).toBeChecked();
+  await user.type(screen.getByLabelText('采集密钥（选填）'), 'merchant_readonly_key_test');
+  await user.click(screen.getByRole('radio', { name: '普通商铺' }));
+  expect(screen.getByLabelText('商铺名称')).toHaveValue('示例商铺');
+  expect(screen.getByLabelText('商铺地址')).toHaveValue('https://shop.example/');
+  expect(screen.queryByLabelText('采集密钥（选填）')).not.toBeInTheDocument();
+  await user.click(screen.getByRole('radio', { name: '标准协议' }));
+  expect(screen.getByLabelText('采集密钥（选填）')).toHaveValue('');
+  await user.click(screen.getByRole('radio', { name: '普通商铺' }));
+  await user.click(screen.getByRole('button', { name: '提交审核' }));
+  expect(await screen.findByText('已提交审核')).toBeInTheDocument();
+  expect(submissions).toEqual([{ name: '示例商铺', url: 'https://shop.example/' }]);
+});
+
 test('shows one winning quote per shop on the product card', async () => {
   const quote = (productId, shopId, shop, price) => ({
     productId, shopId, shop, price, name: `${shop}报价`, productUrl: `https://example.com/${productId}`,

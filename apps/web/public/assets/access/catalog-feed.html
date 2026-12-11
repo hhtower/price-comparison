@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="拾价商品采集接口：字段、支付渠道、库存、销量与同步规则。">
+  <title>标准协议接入 - 知途 · 拾价</title>
+  <link rel="icon" href="/assets/favicon.png">
+  <link rel="stylesheet" href="/assets/catalog-feed.css">
+  <script src="/assets/catalog-feed.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#content">跳到正文</a>
+  <header class="site-header"><a class="brand" href="/">知途 <span>·</span> 拾价</a></header>
+  <div class="page-layout">
+    <nav class="page-nav" aria-label="协议目录">
+      <a href="#request">接口请求</a>
+      <a href="#response">商品 JSON</a>
+      <a href="#pricing">价格与渠道</a>
+      <a href="#sync">同步规则</a>
+    </nav>
+    <main id="content">
+      <section class="intro" id="start" aria-labelledby="page-title">
+        <h1 id="page-title">标准采集协议 <small>v1</small></h1>
+        <div class="protocol-actions">
+          <button id="copy-protocol" type="button" hidden>复制完整协议</button>
+          <a class="download-link" href="/assets/access/catalog-feed.txt" download>下载协议</a>
+        </div>
+        <p id="copy-status" role="status" aria-live="polite"></p>
+      </section>
+
+      <section id="request" class="doc-section" aria-labelledby="request-title">
+        <div class="section-heading"><span>01</span><h2 id="request-title">接口请求</h2></div>
+        <p>接口部署在商铺域名下。完成后，在“提交商铺”中选择“标准协议”。</p>
+        <div class="endpoint"><span>GET</span><code>/.well-known/shijia-catalog.json</code></div>
+        <dl class="definition-list">
+          <div><dt>分页参数</dt><dd><code>page=1&amp;pageSize=100</code>，从第 1 页开始。</dd></div>
+          <div><dt>响应格式</dt><dd>HTTP 200 · <code>application/json</code> · UTF-8</dd></div>
+          <div><dt>访问方式</dt><dd>HTTPS 只读接口，无登录、验证码或跳转。</dd></div>
+          <div><dt>密钥 <small>可选</small></dt><dd>商家要求授权时，使用 <code>Authorization: Bearer &lt;商家密钥&gt;</code>。</dd></div>
+        </dl>
+      </section>
+
+      <section id="response" class="doc-section" aria-labelledby="response-title">
+        <div class="section-heading"><span>02</span><h2 id="response-title">商品 JSON</h2></div>
+        <p>一个规格对应一条商品，保留稳定 ID。目录包含在售和缺货商品。</p>
+        <details class="example" open>
+          <summary>完整响应示例 <span>CNY · 两个支付渠道</span></summary>
+          <pre tabindex="0" aria-label="商品目录响应示例"><code>{
+  "schema": "shijia.catalog.v1",
+  "currency": "CNY",
+  "snapshot": "catalog-001",
+  "generatedAt": "2026-12-11T00:00:00Z",
+  "page": 1,
+  "pageSize": 100,
+  "total": 1,
+  "totalPages": 1,
+  "items": [{
+    "id": "product-100:monthly",
+    "name": "示例商品",
+    "description": "商品原始说明与售后条件",
+    "spec": "周期: 30 天",
+    "price": "100.00",
+    "url": "https://shop.example/products/100",
+    "stock": 12,
+    "sales": 86,
+    "paymentChannels": [
+      { "id": "alipay", "name": "支付宝", "fee": "2.00" },
+      { "id": "wechat", "name": "微信支付", "fee": "3.00" }
+    ]
+  }]
+}</code></pre>
+        </details>
+        <h3>目录字段 <small>全部必填</small></h3>
+        <dl class="field-list">
+          <div><dt><code>schema</code></dt><dd>固定为 <code>shijia.catalog.v1</code>。</dd></div>
+          <div><dt><code>currency</code></dt><dd><code>CNY</code> 人民币或 <code>USD</code> 美元。同一目录使用一个币种。</dd></div>
+          <div><dt><code>snapshot</code></dt><dd>目录版本字符串；商品数据变化时更新。</dd></div>
+          <div><dt><code>generatedAt</code></dt><dd>快照生成时间，UTC ISO 8601，末尾为 <code>Z</code>。</dd></div>
+          <div><dt><code>page / pageSize</code></dt><dd>当前页码与每页容量，均为整数。</dd></div>
+          <div><dt><code>total / totalPages</code></dt><dd>全部商品规格数与总页数，均为整数。</dd></div>
+          <div><dt><code>items</code></dt><dd>当前页的商品数组。</dd></div>
+        </dl>
+        <h3>商品字段</h3>
+        <dl class="field-list">
+          <div><dt><code>id</code><small>必填</small></dt><dd>规格的唯一字符串 ID，不随标题或价格改变。</dd></div>
+          <div><dt><code>name</code><small>必填</small></dt><dd>商品原始标题。</dd></div>
+          <div><dt><code>description</code><small>必填</small></dt><dd>完整商品说明；确实无说明时使用空字符串。</dd></div>
+          <div><dt><code>price</code><small>必填</small></dt><dd>单件标价，两位小数字符串，如 <code>"100.00"</code>。</dd></div>
+          <div><dt><code>url</code><small>必填</small></dt><dd>指向该商品规格的完整 HTTPS 购买链接。</dd></div>
+          <div><dt><code>stock</code><small>必填</small></dt><dd>该规格可售库存件数，非负整数；未知填 <code>null</code>。拾价根据库存和起订量判断可售状态。</dd></div>
+          <div><dt><code>sales</code><small>必填</small></dt><dd>该规格累计售出件数，非负整数；未知填 <code>null</code>，不要把父商品销量重复填到每个规格。</dd></div>
+          <div><dt><code>spec / category</code><small>选填</small></dt><dd>规格说明与商家分类，均为字符串。</dd></div>
+          <div><dt><code>imageUrl</code><small>选填</small></dt><dd>完整 HTTPS 图片链接。</dd></div>
+          <div><dt><code>brand</code><small>选填</small></dt><dd>商家提供的原始品牌名称。</dd></div>
+          <div><dt><code>updatedAt</code><small>选填</small></dt><dd>商品在商家端的更新时间，UTC ISO 8601；未知可填 <code>null</code>。</dd></div>
+          <div><dt><code>minPurchase</code><small>选填</small></dt><dd>最小购买数量，正整数，默认 <code>1</code>。</dd></div>
+          <div><dt><code>paymentChannels</code><small>选填</small></dt><dd>该商品当前可用的支付渠道，格式见下节。</dd></div>
+        </dl>
+      </section>
+
+      <section id="pricing" class="doc-section" aria-labelledby="pricing-title">
+        <div class="section-heading"><span>03</span><h2 id="pricing-title">价格与支付渠道</h2></div>
+        <p>金额按原币返回，美元由拾价换算。手续费按渠道分别填写。</p>
+        <dl class="definition-list">
+          <div><dt><code>id / name</code></dt><dd>渠道唯一 ID 和显示名称，如 <code>alipay</code> / 支付宝。</dd></div>
+          <div><dt><code>fee</code></dt><dd><strong>每件附加手续费金额</strong>，与 <code>price</code> 同币种、两位小数字符串，不是百分比。</dd></div>
+          <div><dt>免手续费</dt><dd>填写 <code>"fee": "0.00"</code>。</dd></div>
+          <div><dt>手续费未知</dt><dd>省略 <code>paymentChannels</code>，由拾价估算；不代表免费。</dd></div>
+        </dl>
+        <div class="price-example"><div><span>上方示例 · 含手续费</span><p>支付宝 <strong>¥102.00</strong><i>最低</i></p><p>微信支付 <strong>¥103.00</strong></p></div><p>拾价按最低可用渠道参与比价，保留渠道名称。商家报价显示为预估支付价。</p></div>
+        <p class="note">只列出该商品当前可用、无需额外资格的渠道。不同规格分别报价；不把优惠券价或需登录才能确定的费用当作公开报价。</p>
+      </section>
+
+      <section id="sync" class="doc-section" aria-labelledby="sync-title">
+        <div class="section-heading"><span>04</span><h2 id="sync-title">同步规则</h2></div>
+        <ul class="rules">
+          <li><strong>完整目录。</strong>不筛选现货、不折叠规格。完整快照中消失的商品会撤下。</li>
+          <li><strong>同一版本。</strong>所有页的币种、版本、生成时间、总数和页容量必须一致；跨页 ID 不重复。</li>
+          <li><strong>完整分页。</strong>每页最多 100 条、总计最多 100 页与 10,000 条。除末页外须满页；页数为总数除以页容量向上取整，空目录仍为 1 页。</li>
+          <li><strong>明确失败。</strong>401/403 表示拒绝，429 表示限流，可附 <code>Retry-After</code>；临时故障返回 5xx。不要用空目录表示故障。</li>
+        </ul>
+        <p class="note">单页最多 2 MiB，15 秒内响应。只有全部分页校验通过才同步；中途失败保留原有商品。</p>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

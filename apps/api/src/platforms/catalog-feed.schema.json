@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "shijia.catalog.v1"
+    },
+    "currency": {
+      "type": "string",
+      "enum": [
+        "CNY",
+        "USD"
+      ]
+    },
+    "snapshot": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "generatedAt": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+    },
+    "page": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+    },
+    "pageSize": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+    },
+    "total": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "totalPages": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+    },
+    "items": {
+      "maxItems": 100,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 100000
+          },
+          "spec": {
+            "default": "",
+            "type": "string",
+            "maxLength": 2000
+          },
+          "category": {
+            "default": "",
+            "type": "string",
+            "maxLength": 1000
+          },
+          "brand": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "updatedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "price": {
+            "type": "string",
+            "pattern": "^(?:0|[1-9]\\d{0,7})\\.\\d{2}$",
+            "description": "单件原币标价，币种由目录 currency 指定"
+          },
+          "paymentChannels": {
+            "description": "当前可用的支付渠道；省略表示手续费未知",
+            "minItems": 1,
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "fee": {
+                  "type": "string",
+                  "pattern": "^(?:0|[1-9]\\d{0,7})\\.\\d{2}$",
+                  "description": "每件附加手续费金额，与目录币种一致；0.00表示免手续费"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "fee"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "format": "uri"
+          },
+          "imageUrl": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048,
+                "format": "uri"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stock": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "该SKU可售库存件数，未知为null"
+          },
+          "sales": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "该SKU累计售出件数，未知为null，不重复填入父商品销量"
+          },
+          "minPurchase": {
+            "default": 1,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "price",
+          "url",
+          "stock",
+          "sales"
+        ]
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "currency",
+    "snapshot",
+    "generatedAt",
+    "page",
+    "pageSize",
+    "total",
+    "totalPages",
+    "items"
+  ]
+}

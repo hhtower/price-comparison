@@ -16,6 +16,38 @@ describe('AdminPage', () => {
     vi.unstubAllGlobals();
   });
 
+  test('shop editing preserves, rotates and explicitly clears the write-only crawl key', async () => {
+    const user = userEvent.setup(), writes = [];
+    const shop = { id: '1', name: '授权商铺', url: 'https://shop.example/', platform: '自建站', protocol: 'catalog-json-v1', enabled: true };
+    vi.stubGlobal('fetch', vi.fn(async (input, init) => {
+      const url = new URL(input, 'http://localhost');
+      if (url.pathname === '/api/admin/shops/1' && init?.method === 'PATCH') {
+        writes.push(JSON.parse(init.body));
+        return jsonResponse(shop);
+      }
+      if (url.pathname === '/api/admin/shops') return jsonResponse(paged([shop]));
+      if (url.pathname === '/api/admin/shop-submissions/protocols') return jsonResponse({ items: [{ id: 'catalog-json-v1', name: '拾价标准 JSON v1' }] });
+      return jsonResponse(paged([]));
+    }));
+    render(<AdminPage initialAuthenticated />);
+    await user.click(await screen.findByRole('button', { name: '商铺管理' }));
+    for (const action of ['preserve', 'rotate', 'clear']) {
+      await user.click(await screen.findByRole('button', { name: '编辑', exact: true }));
+      const dialog = within(screen.getByRole('dialog', { name: '编辑商铺' }));
+      const input = dialog.getByLabelText('只读采集密钥');
+      expect(input).toHaveAttribute('type', 'password');
+      expect(input).toHaveValue('');
+      if (action === 'rotate') await user.type(input, 'replacement_readonly_key');
+      if (action === 'clear') await user.click(dialog.getByLabelText('清除已保存的采集密钥'));
+      await user.click(dialog.getByRole('button', { name: '保存商铺' }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑商铺' })).not.toBeInTheDocument());
+    }
+    expect(writes[0]).not.toHaveProperty('crawlKey');
+    expect(writes[1].crawlKey).toBe('replacement_readonly_key');
+    expect(writes[2].crawlKey).toBe('');
+    expect(writes.every(write => !('clearCrawlKey' in write))).toBe(true);
+  });
+
   test.each([
     ['account', '成品号'], ['rental', '租号'], ['short_term', '短期'],
     ['team_owner', '母号'], ['team_seat', '席位'],

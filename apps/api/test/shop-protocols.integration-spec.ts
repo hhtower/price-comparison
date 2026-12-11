@@ -12,7 +12,11 @@ import { ShopsRepository } from '../src/shops/shops.repository.js';
 import { ShopsService } from '../src/shops/shops.service.js';
 import { ShopSubmissionsRepository } from '../src/shop-submissions/shop-submissions.repository.js';
 import { ShopSubmissionsService } from '../src/shop-submissions/shop-submissions.service.js';
-import { ShopSubmissionsController } from '../src/shop-submissions/shop-submissions.controller.js';
+import { ShopSubmissionsController, AdminShopSubmissionsController } from '../src/shop-submissions/shop-submissions.controller.js';
+import { ShopsController } from '../src/shops/shops.controller.js';
+import { encryptCrawlKey, decryptCrawlKey } from '../src/shops/crawl-key.js';
+import { feedItem, feedPage } from './fixtures/catalog-feed.js';
+import { FX_URL } from '../src/platforms/exchange-rate.js';
 import { ProtocolDetectionService } from '../src/platforms/protocol-detection.service.js';
 import { ProductsRepository } from '../src/products/products.repository.js';
 import { JobsRepository } from '../src/jobs/jobs.repository.js';
@@ -432,8 +436,8 @@ describe('shop protocol approval and complete snapshots', () => {
     assert.equal(current?.protocol, '16688');
   });
 
-  async function crawlBoundShop(fetchImpl: typeof fetch = fetchProducts, protocol = 'public-products-v1', url = 'https://new-shop.example/') {
-    const shop = await shops.upsert({ name: 'Public', platform: '任意展示名', protocol, url, enabled: true });
+  async function crawlBoundShop(fetchImpl: typeof fetch = fetchProducts, protocol = 'public-products-v1', url = 'https://new-shop.example/', crawlKey?: string) {
+    const shop = await shops.upsert({ name: 'Public', platform: '任意展示名', protocol, url, enabled: true, ...(crawlKey ? { crawlKey } : {}) });
     await shops.enqueueRefresh([shop.id]);
     const job = await new JobsRepository(database).claimNext('fetch_run', 'protocol-test', 120000);
     assert.ok(job);
@@ -448,7 +452,14 @@ describe('shop protocol approval and complete snapshots', () => {
       }),
       publicFetchFactory: async (_proxy: unknown, options: any) => ({ fetch: options.fetchImpl, close: async () => {} }),
     } as any);
-    await handler(job);
+    const jobs = new JobsRepository(database);
+    try {
+      await handler(job);
+      await jobs.complete('fetch_run', job.id, job.claimed_by, String(job.row.claim_token));
+    } catch (error) {
+      await jobs.fail('fetch_run', job.id, job.claimed_by, String(error), { claimToken: String(job.row.claim_token) });
+      throw error;
+    }
     return shop;
   }
 
@@ -508,6 +519,110 @@ describe('shop protocol approval and complete snapshots', () => {
       return fetchProducts(input);
     }), /source changed/);
     assert.equal((await database.selectFrom('products').selectAll().execute()).length, 0);
+  });
+
+  test('merchant keys remain encrypted through submission, approval and revocation', async t => {
+    const previous = process.env.CRAWLER_KEY_ENCRYPTION_KEY;
+    process.env.CRAWLER_KEY_ENCRYPTION_KEY = '7'.repeat(64);
+    t.after(() => {
+      if (previous === undefined) delete process.env.CRAWLER_KEY_ENCRYPTION_KEY;
+      else process.env.CRAWLER_KEY_ENCRYPTION_KEY = previous;
+    });
+    const key = 'merchant_readonly_key_test', url = 'https://authorized.example/';
+    const protocols = new ProtocolDetectionService({
+      lookup: async () => [{ address: '8.8.8.8', family: 4 }],
+      fetchImpl: async (_input, init) => {
+        assert.equal(new Headers(init?.headers).get('authorization'), `Bearer ${key}`);
+        return Response.json(feedPage());
+      },
+    });
+    const service = new ShopSubmissionsService(submissions, shops, protocols);
+    const response = await new ShopSubmissionsController(service).create({ name: 'Authorized', url, crawlKey: key });
+    assert.deepEqual(Object.keys(response).sort(), ['id', 'status']);
+    const pending = await submissions.findById(BigInt(response.id));
+    assert.ok(pending?.crawl_key_ciphertext && !pending.crawl_key_ciphertext.includes(key));
+    const adminResponse = await new AdminShopSubmissionsController(service).list({ page: 1, pageSize: 10 });
+    assert.ok(!JSON.stringify(adminResponse).includes(pending.crawl_key_ciphertext));
+    const approved = await service.review(pending.id, 'approve', 'test');
+    assert.equal(approved.crawl_key_ciphertext, null);
+    const shop = await shops.findById(approved.shop_id!);
+    assert.ok(shop);
+    assert.equal(shop.protocol, 'catalog-json-v1');
+    assert.equal(decryptCrawlKey(shop.crawl_key_ciphertext, url), key);
+    await assert.rejects(shops.upsert({ name: shop.name, platform: shop.platform, url, protocol: 'mengze-items', enabled: true }), { code: 'SHOP_EXISTS' });
+    assert.equal((await shops.findById(shop.id))!.protocol, 'catalog-json-v1');
+    const shopsService = new ShopsService(shops, protocols);
+    const publicShape = await new ShopsController(shopsService).get(String(shop.id));
+    assert.ok(!JSON.stringify(publicShape).includes(key));
+    assert.ok(!JSON.stringify(publicShape).includes(shop.crawl_key_ciphertext!));
+    await shopsService.update(shop.id, { crawlKey: '' });
+    assert.equal((await shops.findById(shop.id))!.crawl_key_ciphertext, null);
+    const rejected = await service.create({ name: 'Reject', url: 'https://reject.example/', crawlKey: key });
+    assert.equal((await service.review(rejected.id, 'reject', 'test')).crawl_key_ciphertext, null);
+  });
+
+  test('credentialed snapshots survive page failures and reject credentials rotated in flight', async t => {
+    const previous = process.env.CRAWLER_KEY_ENCRYPTION_KEY;
+    process.env.CRAWLER_KEY_ENCRYPTION_KEY = '7'.repeat(64);
+    t.after(() => {
+      if (previous === undefined) delete process.env.CRAWLER_KEY_ENCRYPTION_KEY;
+      else process.env.CRAWLER_KEY_ENCRYPTION_KEY = previous;
+    });
+    const key = 'merchant_readonly_key_test', url = 'https://authorized.example/';
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      assert.equal(new Headers(init?.headers).get('authorization'), `Bearer ${key}`);
+      return Response.json(feedPage());
+    };
+    const shop = await crawlBoundShop(fetchImpl, 'catalog-json-v1', url, key);
+    const before = await database.selectFrom('products').selectAll().where('shop_id', '=', shop.id).execute();
+    assert.equal(before.length, 1);
+    assert.equal(before[0]!.external_id, 'product-1:monthly');
+    await assert.rejects(crawlBoundShop(async input => {
+      const page = Number(new URL(String(input)).searchParams.get('page'));
+      if (page === 2) return new Response(null, { status: 503 });
+      return Response.json(feedPage({ pageSize: 1, total: 2, totalPages: 2, items: [feedItem({ id: 'new' })] }));
+    }, 'catalog-json-v1', url), /HTTP 503/);
+    assert.deepEqual(await database.selectFrom('products').selectAll().where('shop_id', '=', shop.id).execute(), before);
+    await assert.rejects(crawlBoundShop(async () => {
+      await database.updateTable('shops').set({ crawl_key_ciphertext: encryptCrawlKey('replacement_readonly_key', url) }).where('id', '=', shop.id).execute();
+      return Response.json(feedPage({ items: [feedItem({ id: 'new' })] }));
+    }, 'catalog-json-v1', url), /source changed/);
+    assert.deepEqual(await database.selectFrom('products').selectAll().where('shop_id', '=', shop.id).execute(), before);
+  });
+
+  test('USD standard catalogs persist the lowest channel price without leaking keys', async t => {
+    const previous = process.env.CRAWLER_KEY_ENCRYPTION_KEY;
+    process.env.CRAWLER_KEY_ENCRYPTION_KEY = '7'.repeat(64);
+    t.after(() => {
+      if (previous === undefined) delete process.env.CRAWLER_KEY_ENCRYPTION_KEY;
+      else process.env.CRAWLER_KEY_ENCRYPTION_KEY = previous;
+    });
+    let fxCalls = 0;
+    const key = 'merchant_readonly_key_test';
+    const shop = await crawlBoundShop(async (input, init) => {
+      if (String(input) === FX_URL) {
+        fxCalls++;
+        assert.equal(new Headers(init?.headers).get('authorization'), null);
+        return Response.json({ cny: { usd: 0.125 } });
+      }
+      assert.equal(new Headers(init?.headers).get('authorization'), `Bearer ${key}`);
+      return Response.json(feedPage({ currency: 'USD', items: [
+        feedItem({ price: '10.00', minPurchase: 3,
+          paymentChannels: [{ id: 'card', name: 'Card', fee: '0.50' }, { id: 'wallet', name: 'Wallet', fee: '1.00' }] }),
+      ] }));
+    }, 'catalog-json-v1', 'https://usd-feed.example/', key);
+    assert.equal(fxCalls, 1);
+    const product = await database.selectFrom('products').selectAll().where('shop_id', '=', shop.id).executeTakeFirstOrThrow();
+    assert.equal((product.source_data as any).price, '10.00');
+    assert.equal((product.source_data as any).currency, 'USD');
+    const offer = await database.selectFrom('offers').selectAll().where('product_id', '=', product.id).executeTakeFirstOrThrow();
+    assert.equal(Number(offer.price), 80);
+    assert.equal(Number(offer.stock_quantity), 3);
+    assert.equal(Number(offer.sold_count), 86);
+    assert.equal(Number(offer.settlement_total_amount), 252);
+    assert.match(offer.settlement_payment_method!, /Card/);
+    assert.equal(Number(offer.settlement_quantity), 3);
+    assert.equal(offer.settlement_kind, 'estimated');
   });
 
 });

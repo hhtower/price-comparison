@@ -9,9 +9,11 @@ import catcard from './catcard.js';
 import acgFakaV5 from './acg-faka-v5.js';
 import prism from './prism.js';
 import xingbao from './xingbao.js';
+import catalogJson from './catalog-json-v1.js';
+import mengzeItems from './mengze-items.js';
 import { withSettlementEstimates } from './settlement-estimate.js';
 
-const platforms = [liandong, platform16688, publicProducts, acgFaka, orionKey, dujiaoka, emshop, catcard, acgFakaV5, prism, xingbao].map(withSettlementEstimates);
+const platforms = [liandong, platform16688, publicProducts, acgFaka, orionKey, dujiaoka, emshop, catcard, acgFakaV5, prism, xingbao, catalogJson, mengzeItems].map(withSettlementEstimates);
 
 export function platformForUrl(value, protocol) {
   let url;

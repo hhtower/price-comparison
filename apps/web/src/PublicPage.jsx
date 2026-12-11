@@ -876,6 +876,7 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
   const [listMeasured, setListMeasured] = useState(false);
   const onHeightChanged = useCallback(height => { if (height > 0) setListMeasured(true); }, []);
   const [shopDialogOpen, setShopDialogOpen] = useState(false);
+  const [standardShop, setStandardShop] = useState(false);
   const [communityOpen, setCommunityOpen] = useState(false);
   const [disclaimerOpen, setDisclaimerOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -1144,6 +1145,8 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
     event.preventDefault();
     const form = event.currentTarget;
     const formData = Object.fromEntries(new FormData(form));
+    delete formData.shopConnection;
+    if (!standardShop || !formData.crawlKey) delete formData.crawlKey;
     setSubmittingShop(true);
     try {
       const response = await fetch('/api/shop-submissions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(formData) });
@@ -1225,7 +1228,7 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
             </button>
           </span>
           <span className="official-reference-slot" ref={referenceRef} />
-          <button type="button" className="submit-shop-button" onClick={() => setShopDialogOpen(true)}>提交商铺</button>
+          <button type="button" className="submit-shop-button" onClick={() => { setStandardShop(false); setShopDialogOpen(true); }}>提交商铺</button>
         </div>
         <div className="catalog-notice">
           <span>本站不参与交易<span aria-hidden="true"> · </span></span>
@@ -1305,7 +1308,22 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
         <p>如需购买，请自行核实商品信息、商家资质及交易条件。下单、付款、交付、退款及售后等事项，由您与商家直接沟通处理。</p>
         <p>如发现信息错误、链接失效、疑似违规内容或涉及您的合法权益，请通过对应报价的举报入口反馈，我们将核实处理。</p>
       </ModalDialog>, document.body) : null}
-      <ModalDialog className="shop-dialog" open={shopDialogOpen} onClose={() => setShopDialogOpen(false)} aria-labelledby="shop-submit-title"><form onSubmit={submitShop}><div className="dialog-header"><h2 id="shop-submit-title">提交商铺地址</h2><button type="button" aria-label="关闭" onClick={() => setShopDialogOpen(false)}>×</button></div><label>商铺名称<input name="name" required /></label><label>商铺地址<input name="url" type="url" placeholder="https://" required /></label><button className="dialog-submit" disabled={submittingShop}>{submittingShop ? '提交中…' : '提交审核'}</button></form></ModalDialog>
+      <ModalDialog className="shop-dialog" open={shopDialogOpen} onClose={() => setShopDialogOpen(false)} aria-labelledby="shop-submit-title">
+        <form key={String(shopDialogOpen)} onSubmit={submitShop}>
+          <div className="dialog-header"><h2 id="shop-submit-title">提交商铺</h2><button type="button" aria-label="关闭" onClick={() => setShopDialogOpen(false)}>×</button></div>
+          <div className="shop-connection">
+            <fieldset className="shop-connection-mode" aria-label="接入方式" disabled={submittingShop}>
+              <label><input type="radio" name="shopConnection" value="ordinary" checked={!standardShop} onChange={() => setStandardShop(false)} /><span>普通商铺</span></label>
+              <label><input type="radio" name="shopConnection" value="standard" checked={standardShop} onChange={() => setStandardShop(true)} /><span>标准协议</span></label>
+            </fieldset>
+            {standardShop && <a className="shop-protocol-link" href="/assets/access/catalog-feed.html" target="_blank" rel="noopener noreferrer">查看接入协议 <span aria-hidden="true">↗</span></a>}
+          </div>
+          <label>商铺名称<input name="name" required /></label>
+          <label>商铺地址<input name="url" type="url" placeholder="https://" required /></label>
+          {standardShop && <label>采集密钥（选填）<input name="crawlKey" type="password" autoComplete="off" maxLength={514} placeholder="填写商家提供的密钥" /></label>}
+          <button className="dialog-submit" disabled={submittingShop}>{submittingShop ? '提交中…' : '提交审核'}</button>
+        </form>
+      </ModalDialog>
     </main>
   );
 }

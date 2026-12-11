@@ -139,6 +139,18 @@ html:has(body.public-shell){scrollbar-width:none;-ms-overflow-style:none}
 @media(prefers-reduced-motion:reduce){.compact-catalog .icon-button.is-refreshing .refresh-icon{animation:none}}
 .compact-catalog .shop-dialog{position:fixed;top:50%;left:50%;right:auto;bottom:auto;width:min(440px,calc(100vw - 32px));max-width:calc(100vw - 32px);max-height:calc(100dvh - 32px);margin:0;overflow:auto;transform:translate(-50%,-50%)}
 .compact-catalog .shop-dialog input{background:#fff}
+.shop-dialog .dialog-header button{min-width:44px;min-height:44px}
+.shop-dialog .shop-connection-mode{display:grid;grid-template-columns:1fr 1fr;gap:4px;min-width:0;margin:0;padding:4px;border:1px solid var(--line);border-radius:10px;background:#f3f6f6}
+.shop-dialog .shop-connection-mode label{position:relative;display:block;cursor:pointer}
+.shop-dialog .shop-connection-mode input{position:absolute;width:1px;height:1px;margin:0;padding:0;opacity:0}
+.shop-dialog .shop-connection-mode span{display:flex;min-height:40px;align-items:center;justify-content:center;border:1px solid transparent;border-radius:7px;color:var(--muted);font-size:13px;font-weight:600}
+.shop-dialog .shop-connection-mode input:checked+span{border-color:#dce7e4;background:#fff;color:var(--accent);box-shadow:0 1px 3px #14232c0a}
+.shop-dialog .shop-connection-mode input:focus-visible+span{outline:2px solid var(--accent);outline-offset:1px}
+.shop-dialog .shop-connection-mode:disabled label{cursor:default;opacity:.65}
+.shop-dialog .shop-connection{display:grid;gap:4px}
+.shop-dialog .shop-protocol-link{justify-self:end;display:inline-flex;align-items:center;gap:4px;min-height:32px;color:var(--accent);font-size:12px;text-decoration:none}
+.shop-dialog .shop-protocol-link:hover{text-decoration:underline;text-underline-offset:3px}
+.shop-dialog .shop-protocol-link:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:3px}
 .compact-catalog .shop-dialog input:focus-visible,.compact-catalog .report-dialog select:focus-visible,.compact-catalog .report-dialog textarea:focus-visible{outline:0;border-color:#83bcb5;box-shadow:0 0 0 3px #0f817918}
 
 /* Product management workspace: top-level tabs share one predictable frame. */

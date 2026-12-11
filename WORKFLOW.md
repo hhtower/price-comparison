@@ -49,6 +49,8 @@ docker compose up -d --build
 
 采集跳转目标须解析为真实公网 IP；使用 fake-IP DNS 时需配置真实解析。
 
+自建站接入见[采集说明](docs/catalog-feed.md)，配置见 `.env.example`。
+
 数据库与缓存的配置、监控和备份建议见 [PostgreSQL](docs/deployment/postgresql.md)、[Redis](docs/deployment/redis.md)。报价展示和性能限制见 [性能说明](docs/performance.md)。
 
 ## 公开价格资料

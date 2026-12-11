@@ -255,6 +255,9 @@ function ConnectedShops({ setMessage, initialStandardProduct = null, onViewProdu
     const form = event.currentTarget;
     const formData = Object.fromEntries(new FormData(form));
     const payload = { ...formData, enabled: form.elements.enabled.checked };
+    if (!payload.crawlKey && !form.elements.clearCrawlKey.checked) delete payload.crawlKey;
+    if (form.elements.clearCrawlKey.checked) payload.crawlKey = '';
+    delete payload.clearCrawlKey;
     if (editing?.id && payload.protocol === (editing.protocol ?? '')) delete payload.protocol;
     const id = formData.id;
     delete payload.id;
@@ -344,6 +347,8 @@ function ConnectedShops({ setMessage, initialStandardProduct = null, onViewProdu
           <div className="dialog-header"><h2 id="shop-editor-title">{editing?.id ? '编辑商铺' : '新增商铺'}</h2><button type="button" aria-label="关闭" onClick={() => setEditing(null)}>×</button></div>
           <label>商铺名称<input name="name" defaultValue={editing?.name || ''} required /></label>
           <label>商铺地址<input name="url" type="url" defaultValue={editing?.url || ''} required /></label>
+          <label>只读采集密钥<input name="crawlKey" type="password" autoComplete="off" maxLength={514} placeholder={editing?.id ? '留空保留原密钥' : '公开接口无需填写'} /></label>
+          <label className="check-line"><input name="clearCrawlKey" type="checkbox" />清除已保存的采集密钥</label>
           <label>平台<input name="platform" defaultValue={editing?.platform || ''} placeholder="如 16688" required /></label>
           <label>采集协议<select name='protocol' defaultValue={editing?.protocol ?? ''}>
             <option value=''>自动识别并验证</option>

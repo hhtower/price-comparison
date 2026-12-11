@@ -213,7 +213,7 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal:
   };
 }
 
-function retryAfterMs(header: string | null | undefined): number {
+export function retryAfterMs(header: string | null | undefined): number {
   const seconds = header && /^\d+(?:\.\d+)?$/.test(header.trim()) ? Number(header) * 1000 : NaN;
   const date = header ? Date.parse(header) - Date.now() : NaN;
   const delay = Number.isFinite(seconds) ? seconds : date;

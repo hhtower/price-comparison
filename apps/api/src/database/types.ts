@@ -52,6 +52,7 @@ export type NullableTimestamp = ColumnType<
 
 export interface ShopTable {
   id: Generated<bigint>;
+  crawl_key_ciphertext: Generated<string | null>;
   platform: string;
   protocol: Generated<string | null>;
   url: string;
@@ -488,6 +489,7 @@ export type ShopSubmissionStatus = 'pending' | 'approved' | 'rejected';
 
 export interface ShopSubmissionTable {
   id: Generated<bigint>;
+  crawl_key_ciphertext: Generated<string | null>;
   platform: string;
   url: string;
   name: string;

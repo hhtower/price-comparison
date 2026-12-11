@@ -5,10 +5,12 @@ import type { DatabaseSchema, ShopTable } from '../database/types.js';
 import { DomainConflictError, DomainNotFoundError } from '../common/errors.js';
 import { bumpCatalogVersion } from '../catalog/catalog-version.repository.js';
 import { isUnavailableShopError } from '../crawler/shop-failure.js';
+import { encryptCrawlKey } from './crawl-key.js';
 
 export type Shop = Selectable<ShopTable>;
 
 export interface ShopUpsert {
+  readonly crawlKey?: string;
   readonly platform: string;
   readonly protocol?: string;
   readonly url: string;
@@ -17,6 +19,7 @@ export interface ShopUpsert {
 }
 
 export interface ShopUpdate {
+  readonly crawlKey?: string;
   readonly platform?: string;
   readonly protocol?: string;
   readonly url?: string;
@@ -36,12 +39,19 @@ export class ShopsRepository {
   constructor(@Inject(DATABASE) private readonly database: Kysely<DatabaseSchema>) {}
 
   async upsert(input: ShopUpsert, transaction?: Transaction<DatabaseSchema>, options: { createOnly?: boolean } = {}): Promise<Shop> {
+    const credentials = input.crawlKey === undefined ? {} : { crawl_key_ciphertext: encryptCrawlKey(input.crawlKey, input.url) };
     const write = async (transaction: Transaction<DatabaseSchema>) => {
       const shop = await transaction
         .insertInto('shops')
-        .values({ platform: input.platform, ...(input.protocol === undefined ? {} : { protocol: input.protocol }), url: input.url, name: input.name, enabled: input.enabled, last_fetch_at: null, last_error: null, deleted_at: null })
-        .onConflict((conflict) => options.createOnly ? conflict.column('url').doNothing()
-          : conflict.column('url').doUpdateSet(({ ref }) => ({ platform: ref('excluded.platform'), ...(input.protocol === undefined ? {} : { protocol: ref('excluded.protocol') }), name: ref('excluded.name'), enabled: ref('excluded.enabled'), deleted_at: null })))
+        .values({ ...credentials, platform: input.platform, ...(input.protocol === undefined ? {} : { protocol: input.protocol }), url: input.url, name: input.name, enabled: input.enabled, last_fetch_at: null, last_error: null, deleted_at: null })
+        .onConflict((conflict) => {
+          if (options.createOnly) return conflict.column('url').doNothing();
+          const update = conflict.column('url').doUpdateSet(({ ref }) => ({ ...credentials, platform: ref('excluded.platform'),
+            ...(input.protocol === undefined ? {} : { protocol: ref('excluded.protocol') }),
+            name: ref('excluded.name'), enabled: ref('excluded.enabled'), deleted_at: null }));
+          return input.protocol !== undefined && input.crawlKey === undefined
+            ? update.where(sql<boolean>`shops.crawl_key_ciphertext is null or shops.protocol is not distinct from excluded.protocol`) : update;
+        })
         .returningAll().executeTakeFirst();
       if (!shop) throw new DomainConflictError('SHOP_EXISTS', '该商铺已存在');
       await bumpCatalogVersion(transaction);
@@ -59,18 +69,25 @@ export class ShopsRepository {
       .executeTakeFirst();
   }
 
-  async update(id: bigint, input: ShopUpdate, expectedSource?: Pick<Shop, 'url' | 'protocol'>): Promise<Shop | undefined> {
+  async update(id: bigint, input: ShopUpdate, expectedSource?: Pick<Shop, 'url' | 'protocol'> & { crawl_key_ciphertext?: string | null }): Promise<Shop | undefined> {
     const changes: Updateable<ShopTable> = {};
     if (input.platform !== undefined) changes.platform = input.platform;
     if (input.protocol !== undefined) changes.protocol = input.protocol;
     if (input.url !== undefined) changes.url = input.url;
     if (input.name !== undefined) changes.name = input.name;
     if (input.enabled !== undefined) changes.enabled = input.enabled;
+    if (input.crawlKey !== undefined) {
+      const url = input.url ?? expectedSource?.url ?? (await this.findById(id))?.url;
+      if (!url) return undefined;
+      changes.crawl_key_ciphertext = encryptCrawlKey(input.crawlKey, url);
+    }
     if (Object.keys(changes).length === 0) return this.findById(id);
     return this.database.transaction().execute(async (transaction) => {
       let query = transaction.updateTable('shops').set(changes).where('id', '=', id).where('deleted_at', 'is', null);
       if (expectedSource) query = query.where('url', '=', expectedSource.url)
         .where('protocol', expectedSource.protocol === null ? 'is' : '=', expectedSource.protocol);
+      if (expectedSource && 'crawl_key_ciphertext' in expectedSource) query = query.where('crawl_key_ciphertext',
+        expectedSource.crawl_key_ciphertext == null ? 'is' : '=', expectedSource.crawl_key_ciphertext ?? null);
       const shop = await query.returningAll().executeTakeFirst();
       if (!shop && expectedSource) throw new DomainConflictError('SHOP_SOURCE_CHANGED', '商铺来源已改变，请重新验证后保存');
       if (shop) await bumpCatalogVersion(transaction);
