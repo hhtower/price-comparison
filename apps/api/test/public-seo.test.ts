@@ -572,6 +572,9 @@ test('product pages distinguish missing, merged and unavailable products; sitema
   const merged = await setup(t, { getProduct: async () => ({ id: '41', name: 'old', platform: 'openai', kind: '其他', mergedIntoId: '42' }) }).inject('/products/41');
   assert.equal(merged.statusCode, 308);
   assert.equal(merged.headers.location, '/products/42');
+  const receipt = await setup(t, { getProduct: async () => ({ id: '41', name: 'Google 邮箱收件服务', platform: 'google',
+    kind: '其他', mergedIntoId: '42', identity: { family: 'google', product: 'gmail_code_service', tier: 'standard' } }) }).inject('/products/41');
+  assert.equal(receipt.headers.location, '/products/42/features/gmail_code');
   for (const override of [{ getProduct: async () => { throw Error('secret'); } }, { getCatalog: async () => { throw Error('secret'); } }]) {
     const response = await setup(t, override).inject('/products/42');
     assert.equal(response.statusCode, 503);

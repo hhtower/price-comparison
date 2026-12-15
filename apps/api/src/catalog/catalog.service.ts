@@ -4,7 +4,7 @@ import { CatalogRepository, type CatalogFacets, type CatalogPage, type CatalogQu
 import { DomainValidationError } from '../common/errors.js';
 import { normalizeCatalogFilter, parseCatalogSearch, tagValueKey } from '@price-comparison/catalog/purchase-attributes';
 import { normalizeCatalogPlatform } from '@price-comparison/catalog/platform-groups';
-import { MEMBERSHIP_GROUPS, TEAM_MEMBERSHIP_IDENTITIES, TEAM_MEMBERSHIP_KINDS, isTeamMembershipSearch, membershipSearchKinds, membershipSearchPattern, membershipGroupingVersion, type MembershipGroup } from '@price-comparison/catalog/membership-policy';
+import { MEMBERSHIP_GROUPS, TEAM_MEMBERSHIP_IDENTITIES, TEAM_MEMBERSHIP_KINDS, isTeamMembershipSearch, membershipSearchKinds, membershipSearchPattern, membershipGroupingVersion, googleMailSearch, isGoogleMail, type MembershipGroup } from '@price-comparison/catalog/membership-policy';
 
 const membershipWords = new RegExp(membershipSearchPattern(), 'giu');
 const membershipNegation = new RegExp(`(?:不(?:要|需要|想要?|接受|支持|提供|适合|能|是)?|没有|未明确|未说明|无需|禁止|非(?!轮转)|是否|可能|或许|不确定)\\s*(?:是|为)?\\s*(?:${membershipWords.source})|(?:${membershipWords.source})\\s*(?:状态)?\\s*(?:不(?:要|支持|提供|可用|确定|保证)|未说明|未知)`, 'iu');
@@ -102,6 +102,7 @@ export function normalizeCatalogQuery(input: CatalogQueryInput, identity?: Publi
     throw new DomainValidationError('INVALID_SEARCH_MODE', '搜索模式无效');
   }
   const negatedMembership = membershipNegation.test(search);
+  const mail = input.searchMode === 'literal' ? undefined : googleMailSearch(search, identity);
   const parsed = input.searchMode === 'literal' || negatedMembership
     ? { text: search, tags: [] } : parseCatalogSearch(search);
   const tagsInput = input.tags ?? input.tag;
@@ -148,11 +149,11 @@ export function normalizeCatalogQuery(input: CatalogQueryInput, identity?: Publi
     ...(offerSort && offerSort !== 'price' ? { offerSort } : {}),
     ...(hasDetail ? { detailKind: input.detailKind as 'offers' | 'shops', detailPage, detailPageSize } : {}),
     ...(input.platform?.trim() ? { platform: normalizeCatalogPlatform(input.platform) } : {}),
-    ...(parsed.text ? { search: parsed.text } : {}),
+    ...((mail?.text ?? parsed.text) ? { search: mail?.text ?? parsed.text } : {}),
     ...(parsed.text && standardProductId && input.searchMode === 'literal' ? { searchOffers: true } : {}),
     tags: uniqueTags,
     ...(input.newcomer === true || input.newcomer === 'true' ? { newcomer: true } : {}),
-    ...(membershipKinds ? { membershipKinds: [...new Set(membershipKinds)].sort() as MembershipGroup[] } : {}),
+    ...(membershipKinds ? { membershipKinds: [...new Set(membershipKinds)].sort() as MembershipGroup[] } : mail ? { membershipKinds: mail.kinds } : {}),
     ...(inferredKinds.length ? { membershipSearch: { kinds: inferredKinds, terms: membershipTerms } } : {}),
     ...(input.cursor?.trim() ? { cursor: input.cursor.trim() } : {}),
     limit: Math.min(Math.max(limit, 1), 100),
@@ -197,6 +198,7 @@ export class CatalogService {
     const product = await this.repository.publicProduct(id);
     if (!product || product.mergedIntoId) return null;
     return this.repository.priceHistory(id, source.standardProductId, query.currency ?? 'CNY', {
+      ...(isGoogleMail(product.identity) ? { googleMail: true } : {}),
       ...(query.membershipKinds ? { membershipKinds: query.membershipKinds } : {}),
       ...(query.newcomer ? { newcomer: true } : {}),
     });
@@ -221,7 +223,8 @@ export class CatalogService {
 
   private async normalizeScopedQuery(input: CatalogQueryInput): Promise<CatalogQuery> {
     const query = normalizeCatalogQuery(input);
-    if (!query.standardProductId || input.searchMode === 'literal' || !query.search?.match(membershipWords)) return query;
+    if (!query.standardProductId || input.searchMode === 'literal' || !query.search
+      || (!query.search.match(membershipWords) && !/^(企业|人机|需申诉|仅收码|收件服务|个人)$/u.test(query.search))) return query;
     const product = await this.repository.publicProduct(query.standardProductId);
     return product?.identity ? normalizeCatalogQuery(input, product.identity) : query;
   }

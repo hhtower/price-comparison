@@ -8,7 +8,7 @@ import { isCanonicalProductTag, PRODUCT_TAG_RULES } from '@price-comparison/cata
 import { PURCHASE_GUIDE_FIELDS } from '@price-comparison/catalog/purchase-guide-content';
 import type { CatalogOffer, PublicCatalogProduct } from '../catalog/catalog.repository.js';
 import { capabilitySupportsPurpose, type CapabilityEvidence } from './assistant-capabilities.js';
-import { isAiMembership, isNewcomerMembership, membershipKindLabel } from '@price-comparison/catalog/membership-policy';
+import { isAiMembership, isGoogleMail, isNewcomerMembership, membershipKindLabel } from '@price-comparison/catalog/membership-policy';
 
 export interface AssistantCandidate {
   standardProduct: PublicCatalogProduct;
@@ -34,7 +34,7 @@ export function isBeginnerRecommendation(candidate: AssistantCandidate, needs: S
 
 function matchesMembership(candidate: AssistantCandidate, needs: ShoppingNeeds): boolean {
   const { standardProduct: product, offer } = candidate;
-  if (needs.membershipKinds?.length) return isMembershipProduct(product)
+  if (needs.membershipKinds?.length) return (isMembershipProduct(product) || isGoogleMail(product.identity))
     && needs.membershipKinds.includes(offer.membershipKind ?? 'unclassified');
   return needs.newcomer === false || !isMembershipProduct(product) || isNewcomerMembership(offer.membershipKind);
 }
@@ -196,6 +196,8 @@ export function candidateEvidence(candidate: AssistantCandidate): Array<{ id: st
     fact('price', `采集参考价为 ${offer.price ?? '未知'} ${offer.currency}，结算数量为 ${offer.settlementQuantity} 件。`),
     fact('availability', `采集于 ${offer.capturedAt}；采集时库存：${offer.inStock ? '有货' : '无货'}；当前库存和交付时间未核实。`),
     ...(offer.spec.trim() ? [fact('spec', `商品规格与购买条件：${offer.spec}`)] : []),
+    ...(isGoogleMail(candidate.standardProduct.identity) && offer.membershipKind ? [fact('membershipKind',
+      `邮箱特性：${membershipKindLabel(offer.membershipKind)}。`)] : []),
     ...(isMembershipProduct(candidate.standardProduct) && offer.membershipKind ? [fact('membershipKind',
       `会员商品特性：${membershipKindLabel(offer.membershipKind, candidate.standardProduct.identity)}。`)] : []),
     ...tags.map(tag => {

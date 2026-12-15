@@ -23,12 +23,15 @@ const conditionalInstruction = /^[\s\d.、•]*(?:后期|以后|之后)?(?:如�
 function cleanAssertion(value: string, description = false): string {
   // Keep actual-delivery claims even when a seller appends them to instructions.
   let text = value.normalize('NFKC')
+    .replace(/((?:临时邮箱|接码邮箱)\s*)注册\s*(?:g[- ]*)?(?:open\s*ai|chat\s*gpt)\s*专用/giu, '$1注册专用')
+    .replace(/((?:谷歌邮箱|gmail)[-\s]*google\s*play专用号[,，]\s*)(?:claude|chatgpt|gemini)开会员专用号/giu, '$1支付专用')
     // 支付渠道不声明会员品牌，保留其后的独立售卖对象。
     .replace(/(?<![a-z])google\s*(?:play|pay)(?![a-z])(?=\s*(?:支付|付款|充值渠道|订阅过|渠道|内购))/giu, '支付渠道')
     // Negated plan names and comparisons do not supply a delivered multiplier.
     .replace(/(?:也)?(?:并非|并不是|不是|非)\s*(?:(?:5|10|20)\s*[x×倍]\s*(?:team|business)|(?:team|business)\s*(?:5|10|20)\s*[x×倍])\s*(?:账号|套餐)?/giu, ' ')
     .replace(/(?:额度|用量|配额)[^,，。;；\n]*?(?:是|为|约为|相当于)\s*(?:plus|pro|team|business)(?:\s*的)?\s*\d+(?:\.\d+)?\s*倍/giu, ' ')
     .replace(/(?<![a-z])(?:chat\s*g(?=\s*(?:free|go|plus|pro|team|business)\b)|g[!.\s]*p[!.\s]*t(?![a-z])|gp梯)/giu, 'chatgpt')
+    .replace(/[【\[]\s*(?:chatgpt|openai)\s*专用[】\]](?=[^,，。;；\n]*(?:临时邮箱|接码邮箱))/giu, '')
     .replace(/(?=实际(?:仅|只)?(?:交付|出售|提供|售)|(?:只|仅)售(?!后)|(?:本|此)(?:商品|产品)(?:为|是))/gu, '\n')
     .replace(/([:：,，。;；!！?？])\s*(?=交付|出售|提供|发货)/gu, '$1\n')
     .replace(/https?:\/\/[^\s<>，。；;]+/giu, ' ')

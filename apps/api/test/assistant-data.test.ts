@@ -172,6 +172,17 @@ test('membership grouping respects selected kinds over newcomer, and default new
   [['account'], ['top_up', 'top_up_half_price'], ['team_owner'], ['team_seat']]);
 });
 
+test('Google mail statistics retain all five features for newcomers', async () => {
+  const mock = mockCatalog({ getProducts: async () => ({ items: [{
+    ...product, name: 'Google邮箱', identityNames: ['Google邮箱'], isAiMembership: false,
+    identity: { family: 'google', product: 'email', tier: 'standard' },
+  }] }) });
+  const { facts } = await read({ tool: 'statistics', scope: 'current', groupBy: 'membership' },
+    { ...emptyShoppingNeeds(), product: 'Google邮箱', newcomer: true }, mock);
+  assert.deepEqual(facts.map(fact => fact.title).filter(title => /邮箱特性|会员分组/u.test(title)),
+    ['邮箱特性：企业', '邮箱特性：人机', '邮箱特性：需申诉', '邮箱特性：仅收码', '邮箱特性：个人']);
+});
+
 test('selected Team membership statistics use the four scenarios instead of generic categories', async () => {
   const mock = mockCatalog({ getProducts: async () => ({ items: [{
     ...product, name: 'ChatGPT Team', identityNames: ['ChatGPT Team'],

@@ -5,8 +5,10 @@ import type { DatabaseSchema } from '../database/types.js';
 import { CATALOG_QUOTE_POLICY, defaultQuotePolicy, type QuotePolicy } from './quote-policy.js';
 import { newcomerMembershipKinds, type MembershipGroup } from '@price-comparison/catalog/membership-policy';
 import { catalogMembershipKind, failedMembershipFeatures } from '../standardization/membership-classification.js';
+import { catalogFeature, groupedStandard } from './google-mail.js';
 
 export interface PriceHistoryScope {
+  readonly googleMail?: boolean;
   readonly membershipKinds?: readonly MembershipGroup[];
   readonly newcomer?: boolean;
 }
@@ -36,9 +38,9 @@ export class PriceHistoryRepository {
     const endDate = new Date(end).toISOString().slice(0, 10);
     const startDate = new Date(end - 29 * 86400000).toISOString().slice(0, 10);
     const ai = sql<boolean>`is_ai_membership(sp.canonical_family, sp.canonical_product, sp.canonical_tier)`;
-    const kind = catalogMembershipKind(ai);
+    const kind = catalogFeature('sp', catalogMembershipKind(ai), sql`p.id`);
     const membershipScope = scope.membershipKinds?.length
-      ? sql`and ${ai} and coalesce(${kind}, 'unclassified') = any(${scope.membershipKinds}::text[])
+      ? sql`and ${groupedStandard('sp')} and coalesce(${kind}, 'unclassified') = any(${scope.membershipKinds}::text[])
         ${scope.membershipKinds.includes('unclassified') ? sql`and (${kind} is not null or ${failedMembershipFeatures()})` : sql``}`
       : scope.newcomer ? sql`and (not ${ai} or ${kind} = any(${newcomerMembershipKinds()}::text[]))` : sql``;
     // For groups, +0 matches the daily expression index, avoiding product-first misplans for parameterized ANY.
@@ -59,7 +61,11 @@ export class PriceHistoryRepository {
         cross join lateral (
           select h.id
           from offer_price_history h
-          where h.standard_product_id = ${standardProductId}::bigint and h.currency = ${currency}
+          where h.standard_product_id = ${scope.googleMail ? sql`any(array(
+            select ${standardProductId}::bigint union all select id from standard_products
+            where merged_into_id = ${standardProductId}::bigint and canonical_family = 'google'
+              and canonical_product = 'gmail_code_service' and canonical_tier = 'standard'))` : sql`${standardProductId}::bigint`}
+            and h.currency = ${currency}
             and h.settlement_kind = 'verified'
             ${productId ? sql`and h.product_id = ${productId}::bigint
               and h.verified_at >= ((${startDate}::date + d.n)::timestamp at time zone 'Asia/Shanghai')

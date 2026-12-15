@@ -15,7 +15,14 @@ export const MEMBERSHIP_KINDS = [...BASE_MEMBERSHIP_KINDS.flatMap(kind => [kind,
   ...(Object.keys(MEMBERSHIP_BRANCH_PARENTS) as Array<keyof typeof MEMBERSHIP_BRANCH_PARENTS>)
     .filter(branch => MEMBERSHIP_BRANCH_PARENTS[branch] === kind)]), ...TEAM_MEMBERSHIP_KINDS];
 export type MembershipKind = typeof MEMBERSHIP_KINDS[number];
-export const MEMBERSHIP_GROUPS = [...MEMBERSHIP_KINDS, 'unclassified'] as const;
+const GOOGLE_MAIL_LABELS = {
+  gmail_enterprise: '企业', gmail_challenge: '人机', gmail_appeal: '需申诉', gmail_code: '仅收码', gmail_personal: '个人',
+} as const;
+export type GoogleMailKind = keyof typeof GOOGLE_MAIL_LABELS;
+export const GOOGLE_MAIL_KINDS = Object.keys(GOOGLE_MAIL_LABELS) as GoogleMailKind[];
+export const CATALOG_FEATURE_KINDS = [...MEMBERSHIP_KINDS, ...GOOGLE_MAIL_KINDS] as const;
+export type CatalogFeatureKind = typeof CATALOG_FEATURE_KINDS[number];
+export const MEMBERSHIP_GROUPS = [...CATALOG_FEATURE_KINDS, 'unclassified'] as const;
 export type MembershipGroup = typeof MEMBERSHIP_GROUPS[number];
 export const AI_MEMBERSHIP_TIERS: Readonly<Record<string, readonly string[]>> = {
   'openai/chatgpt': ['go', 'plus', 'pro_5x', 'pro_20x', 'pro_500', 'team', 'team_5x'],
@@ -26,6 +33,22 @@ export const AI_MEMBERSHIP_TIERS: Readonly<Record<string, readonly string[]>> = 
 };
 export const MEMBERSHIP_POLICY_VERSION = 'ai-membership-20261110-v3';
 type Identity = { family: string; product: string; tier: string };
+export function isGoogleMail(identity?: Identity): boolean {
+  return identity?.family === 'google' && identity.product === 'email' && identity.tier === 'standard';
+}
+
+export function googleMailSearch(text: string, identity?: Identity) {
+  const query = text.normalize('NFKC').trim();
+  const match = /^(google\s*邮箱|谷歌\s*邮箱|gmail(?:\s*邮箱)?)?\s*[·]?\s*(企业|人机|需申诉|仅收码|收件服务|个人)$/iu.exec(query);
+  if (!match || (identity ? !isGoogleMail(identity) : !match[1])) return;
+  const kind = GOOGLE_MAIL_KINDS.find(candidate => GOOGLE_MAIL_LABELS[candidate] === match[2]) ?? 'gmail_code';
+  return { text: identity ? '' : 'Google邮箱', kinds: [kind] };
+}
+
+export function mergedFeature(identity: Identity | undefined, kind?: MembershipGroup) {
+  return identity?.family === 'google' && identity.product === 'gmail_code_service' && identity.tier === 'standard'
+    ? 'gmail_code' : kind;
+}
 export function isTeamMembership(identity: Identity | undefined): boolean {
   return TEAM_MEMBERSHIP_IDENTITIES.some(candidate => identity && candidate.family === identity.family
     && candidate.product === identity.product && candidate.tier === identity.tier);
@@ -51,7 +74,7 @@ export function membershipBaseKind(kind: MembershipGroup | null | undefined): Me
     ? MEMBERSHIP_BRANCH_PARENTS[kind as keyof typeof MEMBERSHIP_BRANCH_PARENTS] : kind;
 }
 
-export function membershipDescendants(kind: MembershipKind): MembershipKind[] {
+export function membershipDescendants(kind: MembershipGroup): MembershipKind[] {
   return MEMBERSHIP_KINDS.filter(candidate => candidate === kind || membershipBaseKind(candidate) === kind);
 }
 
@@ -70,14 +93,15 @@ export function membershipBranches(identity: Identity | undefined) {
 }
 
 export function membershipGroupKinds(identity: Identity | undefined): MembershipGroup[] {
+  if (isGoogleMail(identity)) return [...GOOGLE_MAIL_KINDS];
   if (isTeamMembership(identity)) return [...TEAM_MEMBERSHIP_KINDS, 'unclassified'];
   const enabled = new Set(membershipBranches(identity).flatMap(policy => policy.branches.map(branch => branch.kind)));
-  return MEMBERSHIP_GROUPS.filter(kind => (!identity || !Object.hasOwn(TEAM_MEMBERSHIP_LABELS, kind))
+  return MEMBERSHIP_GROUPS.filter(kind => !Object.hasOwn(GOOGLE_MAIL_LABELS, kind) && (!identity || !Object.hasOwn(TEAM_MEMBERSHIP_LABELS, kind))
     && (!(kind in MEMBERSHIP_BRANCH_PARENTS) || enabled.has(kind as keyof typeof MEMBERSHIP_BRANCH_PARENTS)));
 }
 
 export function membershipFilterKinds(kind: MembershipGroup, identity: Identity | undefined): MembershipGroup[] {
-  return identity || kind === 'unclassified' ? [kind] : membershipDescendants(kind);
+  return identity || kind === 'unclassified' || Object.hasOwn(GOOGLE_MAIL_LABELS, kind) ? [kind] : membershipDescendants(kind);
 }
 
 export function membershipSelections(kinds: readonly MembershipGroup[], identity: Identity | undefined) {
@@ -94,6 +118,7 @@ export function membershipSelections(kinds: readonly MembershipGroup[], identity
 export function normalizeMembershipSelection(kinds: readonly MembershipGroup[], identity: Identity | undefined): MembershipGroup[] {
   const available = membershipGroupKinds(identity);
   const selected = new Set(kinds.flatMap(kind => {
+    if (isGoogleMail(identity) || Object.hasOwn(GOOGLE_MAIL_LABELS, kind)) return !identity || available.includes(kind) ? [kind] : [];
     if (!available.includes(kind) && (isTeamMembership(identity) || Object.hasOwn(TEAM_MEMBERSHIP_LABELS, kind))) return [];
     const group = available.includes(kind) ? kind : MEMBERSHIP_BRANCH_PARENTS[kind as keyof typeof MEMBERSHIP_BRANCH_PARENTS];
     return membershipFilterKinds(group, identity);
@@ -111,6 +136,7 @@ export function isAiMembership(identity: Identity): boolean {
 }
 
 export function membershipKindLabel(kind: MembershipGroup, identity?: Identity): string {
+  if (Object.hasOwn(GOOGLE_MAIL_LABELS, kind)) return GOOGLE_MAIL_LABELS[kind as GoogleMailKind];
   if (Object.hasOwn(TEAM_MEMBERSHIP_LABELS, kind)) return TEAM_MEMBERSHIP_LABELS[kind as keyof typeof TEAM_MEMBERSHIP_LABELS];
   const base = membershipBaseKind(kind) as BaseMembershipKind | 'unclassified';
   const label = { account: '成品号', top_up: '代充',

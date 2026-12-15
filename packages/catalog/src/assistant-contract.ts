@@ -1,6 +1,6 @@
 import { isCanonicalProductTag, isFilterableProductTag, PRODUCT_TAG_RULES } from './product-tag-policy.js';
 import { tagValueKey, type PurchaseTag, type TagValue } from './purchase-attributes.js';
-import { MEMBERSHIP_KINDS, MEMBERSHIP_GROUPS, type MembershipKind, type MembershipGroup } from './membership-policy.js';
+import { CATALOG_FEATURE_KINDS, MEMBERSHIP_GROUPS, type CatalogFeatureKind, type MembershipGroup } from './membership-policy.js';
 
 export const ASSISTANT_LIMITS = Object.freeze({
   userTextMaxChars: 2000,
@@ -111,7 +111,7 @@ export type AssistantReply = {
     reasons: string[];
     caveats: string[];
     evidenceIds: string[];
-    offer?: { name: string; shop: string; spec: string; productUrl: string; tags: PurchaseTag[]; membershipKind?: MembershipKind | null };
+    offer?: { name: string; shop: string; spec: string; productUrl: string; tags: PurchaseTag[]; membershipKind?: CatalogFeatureKind | null };
   }>;
 };
 export type TurnStatus = typeof ASSISTANT_TURN_STATUSES[number];
@@ -342,7 +342,7 @@ export function validateAssistantReply(value: unknown): AssistantReply {
         spec: entry.spec === '' ? '' : text(entry.spec, 'spec', 2000, true), productUrl,
         tags: list(entry.tags, 100, parseTag),
         ...(Object.hasOwn(entry, 'membershipKind') ? { membershipKind: entry.membershipKind === null ? null
-          : choice(entry.membershipKind, MEMBERSHIP_KINDS, 'membershipKind') } : {}),
+          : choice(entry.membershipKind, CATALOG_FEATURE_KINDS, 'membershipKind') } : {}),
       };
       if (new TextEncoder().encode(JSON.stringify(offer)).length > 12 * 1024) invalid('offer size');
     }

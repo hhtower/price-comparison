@@ -14,7 +14,7 @@ import { MAX_DURATION_DAYS, minimumDaysDimension, normalizeCatalogFilter, parseC
 import { PURCHASE_GUIDE_FIELDS } from '@price-comparison/catalog/purchase-guide-content';
 import { FilterRow, SearchFilterRow } from './components/PurchaseFilterRow.jsx';
 import { standardProductDisplayName } from '@price-comparison/catalog/catalog-display';
-import { MEMBERSHIP_GROUPS, TEAM_MEMBERSHIP_KINDS, TEAM_MEMBERSHIP_IDENTITIES, isTeamMembership, isTeamMembershipSearch, membershipKindLabel, membershipSearchKinds, membershipSearchPattern, membershipGroupKinds, membershipFilterKinds, normalizeMembershipSelection, membershipSelections, isNewcomerMembership } from '@price-comparison/catalog/membership-policy';
+import { MEMBERSHIP_GROUPS, TEAM_MEMBERSHIP_KINDS, TEAM_MEMBERSHIP_IDENTITIES, isTeamMembership, isTeamMembershipSearch, membershipKindLabel, membershipSearchKinds, membershipSearchPattern, membershipGroupKinds, membershipFilterKinds, normalizeMembershipSelection, membershipSelections, isNewcomerMembership, isGoogleMail, mergedFeature } from '@price-comparison/catalog/membership-policy';
 import { REFERENCE_WEBSITES } from '@price-comparison/catalog/official-reference';
 import { updatePageMetadata } from './page-metadata.js';
 import { PRODUCT_PAGE_SIZE, productPagePath, publicPageNumber } from '../../api/src/seo/page-metadata.ts';
@@ -951,7 +951,7 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
   const lookupProductId = productId || selectedProduct;
   const productQuery = useQuery({ queryKey: ['product', lookupProductId], enabled: Boolean(lookupProductId) && !invalidProductPage && !invalidProductRoute, queryFn: ({ signal }) => fetchCatalog('/api/catalog/products/' + encodeURIComponent(lookupProductId), signal) });
   const invalidFeature = invalidProductRoute || Boolean(membershipKind && productQuery.data && !productQuery.data.mergedIntoId
-    && (!productQuery.data.isAiMembership || !membershipGroupKinds(productQuery.data.identity).includes(membershipKind)));
+    && ((!productQuery.data.isAiMembership && !isGoogleMail(productQuery.data.identity)) || !membershipGroupKinds(productQuery.data.identity).includes(membershipKind)));
   const hasMembershipWords = Boolean(search.match(membershipWords));
   const productsQuery = useQuery({ queryKey: ['public-products'], enabled: !productId && (filterOpen || hasMembershipWords || Boolean(membershipKinds.length)),
     queryFn: ({ signal }) => fetchCatalog('/api/catalog/products', signal) });
@@ -978,7 +978,7 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
     }
     const product = productQuery.data;
     if (product?.mergedIntoId) {
-      window.history.replaceState(window.history.state, '', productPagePath(product.mergedIntoId, 1, membershipKind) + window.location.search);
+      window.history.replaceState(window.history.state, '', productPagePath(product.mergedIntoId, 1, mergedFeature(product.identity, membershipKind)) + window.location.search);
       window.dispatchEvent(new PopStateEvent('popstate')); return;
     }
     if (productQuery.isError) updatePageMetadata('product-error', { id: productId, name: productQuery.error?.status === 404 ? '商品不存在或已下架' : '商品暂时无法加载' }, requestedProductPage || 1, membershipKind);
@@ -1084,8 +1084,10 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
   const draftRequest = catalogParams(searchMembership.text, platform, draftTags, draftProduct, newcomer, draftKinds).toString();
   const replacingCatalog = catalogQuery.isPlaceholderData || !membershipReady;
   const visibleItems = useMemo(() => data.items.flatMap(item => {
-      if (!item.isAiMembership && item.offers?.length && !item.offers.some(currentInventory)) return [];
-      if (!item.isAiMembership) return [{ item, group: null, key: `${item.id}:standard` }];
+      if (!item.isAiMembership && !item.membershipGroups) {
+        if (item.offers?.length && !item.offers.some(currentInventory)) return [];
+        return [{ item, group: null, key: `${item.id}:standard` }];
+      }
       const groups = (item.membershipGroups || EMPTY_LIST).filter(group => (group.offers || EMPTY_LIST).some(currentInventory));
       return groups.filter(group => group.kind !== 'unclassified').map(group => ({ item, group, key: `${item.id}:${group.kind}` }));
     }),
@@ -1111,7 +1113,7 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
   }, [replacingCatalog, catalogQuery.isFetching, catalogQuery.hasNextPage, catalogQuery.isError, catalogQuery.fetchNextPage]);
   const lastPageHasVisibleItems = useMemo(() => {
     const page = catalogQuery.data?.pages.at(-1);
-    return Boolean(page?.items?.some(item => !item.isAiMembership
+    return Boolean(page?.items?.some(item => !item.isAiMembership && !item.membershipGroups
       ? !item.offers?.length || item.offers.some(currentInventory)
       : item.membershipGroups?.some(group => group.kind !== 'unclassified' && group.offers?.some(currentInventory))));
   }, [catalogQuery.data]);

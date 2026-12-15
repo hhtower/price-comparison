@@ -1,5 +1,5 @@
 import { projectTagInput, type TagExtractionInput } from './tag-extraction-request.js';
-import { MEMBERSHIP_GROUPS, isAiMembership, isTeamMembership, membershipGroupKinds, membershipDescendants,
+import { MEMBERSHIP_KINDS, isAiMembership, isTeamMembership, membershipGroupKinds, membershipDescendants,
   type MembershipKind, type MembershipGroup } from '@price-comparison/catalog/membership-policy';
 import { OFFER_EVIDENCE_POLICY } from './offer-evidence-policy.js';
 import type { TagExtractionDecision } from './tag-extraction-result.js';
@@ -122,8 +122,8 @@ export function membershipFeatureKinds(input: TagExtractionInput): MembershipGro
     : [...new Set(groups.flatMap(kind => kind === 'unclassified' ? [kind] : membershipDescendants(kind)))];
 }
 
-export function assertMembershipFeatureKind(kind: unknown, input?: TagExtractionInput): asserts kind is MembershipGroup {
-  if (!MEMBERSHIP_GROUPS.includes(kind as MembershipGroup)) throw new Error('Reviewed membership kind is required');
+export function assertMembershipFeatureKind(kind: unknown, input?: TagExtractionInput): asserts kind is MembershipKind | 'unclassified' {
+  if (kind !== 'unclassified' && !MEMBERSHIP_KINDS.includes(kind as MembershipKind)) throw new Error('Reviewed membership kind is required');
   if (input && !membershipFeatureKinds(input).includes(kind as MembershipGroup)) {
     throw new Error('Membership feature kind is not allowed for the standard identity');
   }

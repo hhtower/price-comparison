@@ -3,6 +3,7 @@ import type { DatabaseSchema } from '../database/types.js';
 import { createTextReviewAccumulator, prepareTextReview, type ProductReviewRow } from '../shops/shop-text-review.js';
 import { readShopRating } from '../shops/shop-rating.js';
 import { failedMembershipFeatures, membershipGroupKind } from '../standardization/membership-classification.js';
+import { catalogFeature } from './google-mail.js';
 import { MEMBERSHIP_POLICY_VERSION, membershipGroupingVersion, type MembershipKind } from '@price-comparison/catalog/membership-policy';
 
 /** Runs only in the catalog worker; readers never prepare missing results. */
@@ -91,7 +92,7 @@ export async function publishNextCatalogChange(database: Kysely<DatabaseSchema>,
         join standard_products sp on sp.id = r.standard_product_id
         left join catalog_membership_kinds mk on mk.product_id = r.product_id
           and mk.policy_version = ${MEMBERSHIP_POLICY_VERSION}
-        cross join lateral (select ${membershipGroupKind(sql<MembershipKind | null>`mk.kind`)} as kind) grouped
+        cross join lateral (select ${catalogFeature('sp', membershipGroupKind(sql<MembershipKind | null>`mk.kind`))} as kind) grouped
         where r.standard_product_id = ${id} and r.available
           and (grouped.kind is not null or (select ${failedMembershipFeatures()}
             from products p join shops sh on sh.id = p.shop_id where p.id = r.product_id))

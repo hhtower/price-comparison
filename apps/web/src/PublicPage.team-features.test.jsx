@@ -10,16 +10,16 @@ const features = [
 ];
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState({}, '', '/'); });
 
-function setup({ tier = 'team', query = '', scoped = false, family = 'openai', product = 'chatgpt', platform = '' } = {}) {
+function setup({ tier = 'team', query = '', scoped = false, family = 'openai', product = 'chatgpt', platform = '', kinds = features } = {}) {
   const requests = [];
-  const groups = features.map(([kind], index) => {
+  const groups = kinds.map(([kind], index) => {
     const offer = { productId: kind, shopId: '1', shop: '会员店', name: `报价${index}`, membershipKind: kind,
       price: String(10 + index), currency: 'CNY', inStock: true, tags: [] };
     return { kind, offers: [offer], shopCount: 1, productCount: 1, minPrice: offer.price };
   });
-  const item = { id: '17', name: family === 'anthropic' ? (tier === 'team_5x' ? 'Claude Team Premium' : 'Claude Team') : tier === 'team' ? 'ChatGPT Team' : 'ChatGPT Premium',
-    platform: family, identity: { family, product, tier }, isAiMembership: true,
-    membershipGroups: groups, offers: groups.flatMap(group => group.offers), shopCount: 1, productCount: 4 };
+  const item = { id: '17', name: product === 'email' ? 'Google邮箱' : family === 'anthropic' ? (tier === 'team_5x' ? 'Claude Team Premium' : 'Claude Team') : tier === 'team' ? 'ChatGPT Team' : 'ChatGPT Premium',
+    platform: family, identity: { family, product, tier }, isAiMembership: product !== 'email',
+    membershipGroups: groups, offers: groups.flatMap(group => group.offers), shopCount: 1, productCount: groups.length };
   const catalog = [item,
     { id: '18', name: 'ChatGPT Plus', platform: 'openai', isAiMembership: true, identity: { family: 'openai', product: 'chatgpt', tier: 'plus' } },
     { id: '19', name: 'Claude Team Premium 席位', platform: 'anthropic', isAiMembership: true, identity: { family: 'anthropic', product: 'claude', tier: 'team_5x' } },
@@ -40,6 +40,19 @@ function setup({ tier = 'team', query = '', scoped = false, family = 'openai', p
   render(<VirtuosoMockContext.Provider value={{ viewportHeight: 1600, itemHeight: 300 }}><PublicPage /></VirtuosoMockContext.Provider>);
   return { requests, item };
 }
+
+test('Google邮箱 has five separately priced cards without subscription promises', async () => {
+  const kinds = [['gmail_enterprise', '企业'], ['gmail_challenge', '人机'], ['gmail_appeal', '需申诉'], ['gmail_code', '仅收码'], ['gmail_personal', '个人']];
+  setup({ tier: 'standard', family: 'google', product: 'email', kinds });
+  for (const [kind, label] of kinds) {
+    const title = await screen.findByRole('button', { name: `Google邮箱 · ${label}` });
+    const card = title.closest('article');
+    expect(card.textContent).not.toContain('商家保订阅');
+    fireEvent.click(title);
+    expect(within(card).getByRole('link', { name: `更多报价：Google邮箱 · ${label}` }))
+      .toHaveAttribute('href', `/products/17/features/${kind}`);
+  }
+});
 
 test.each([
   { tier: 'team' }, { tier: 'team_5x' },

@@ -2,7 +2,7 @@ import { canonicalizeMatchText } from './fingerprint.js';
 import { EXPLICIT_SALE, saleEvidenceView } from './sale-evidence.js';
 import { visibleEvidenceText } from './evidence-text.js';
 
-export const IDENTITY_POLICY_VERSION = 'catalog-identity-20261208-v36';
+export const IDENTITY_POLICY_VERSION = 'catalog-identity-20261215-v37';
 
 export interface Identity { family: string; product: string; tier: string }
 
@@ -294,7 +294,7 @@ const BRAND_MARKERS: Record<string, RegExp> = {
   gemini: /(?<![a-z])(?:google(?!\s*(?:邮箱|邮件)?注册(?!\s*(?:的)?(?:账号|账户|邮箱)))|gemini)(?![a-z])/u,
 };
 const ACCOUNT_PRODUCT = /(?<![a-z])(?:chat\s*gpt|codex|claude|gemini|google\s*ai)(?![a-z])|克劳德/u;
-const ACCOUNT = /账号|帐号|账户|帐户|成品|会员|订阅|续费|续订|合租|独享|代充|充值|卡充|直充|普号|未订阅|月卡|季卡|年卡|账密|席位|母号|车位|首车|(?:长效|过夜|新发)车|已接[码马]|未接[码马]|(?<![a-z])(?:accounts?|subscriptions?|memberships?|seats?)(?![a-z])/u;
+const ACCOUNT = /账号|帐号|账户|帐户|成品|会员|订阅|续费|续订|合租|独享|代充|充值|卡充|直充|普号|未订阅|月卡|季卡|年卡|账密|席位|母号|车位|首车|(?:长效|过夜|新发)车|[已未]接[码马🐎]|(?<![a-z])(?:accounts?|subscriptions?|memberships?|seats?)(?![a-z])/u;
 const DISCOUNT_CODE = /优惠码|优惠券|减席位|discount\s+code|promo\s+code|coupon/iu;
 const TIME_EXTENSION_CARD = /(?<!(?:不含|不包含|不提供|另购|另售)\s*)(?:续时|延时)\s*(?:\d+(?:\.\d+)?\s*(?:小时|h(?:rs?)?)\s*)?卡(?!\s*(?:另购|另售|单独购买))/iu;
 const OTHER_PRODUCT = /(?<![a-z])(?:steam|teamviewer|cursor|perplexity|midjourney|deepseek|copilot|grok|netflix|spotify|adobe|notion|canva|youtube|windsurf)(?![a-z])/u;
@@ -484,6 +484,9 @@ export function assessProductEvidence(evidence: Record<string, unknown>, format:
     .replace(/(?:正好)?(?:可以|可|能|用于|用来)(?:充值|开通|订阅)[^,，。;；|]*/gu, ' ')
     .replace(/(?<!升级\s*)(?<![a-z])(?:g[.\s]*t[.\s]*p|c[.\s]*p[.\s]*t|gpt|gt|g)[\s\-–·]*(?=(?:free|go|plus|pro|team|business|premium)(?![a-z]))/giu, 'ChatGPT ') : value;
   evidence = { ...evidence, name: withoutUse(evidence.name), spec: withoutUse(evidence.spec) };
+  if (/gmail\s*注册.*free/iu.test(name) && /不是谷歌号|不提供谷歌账号/u.test(name) && /AT号/iu.test(name)) {
+    return { kind: 'other', rules: ['registration_only_mailbox'] };
+  }
   const service = assessSmsService(evidence);
   if (service) {
     const title = evidenceText({ name: evidence.name, spec: evidence.spec });
@@ -692,6 +695,10 @@ export function explicitIdentityConflict(input: Identity, evidence: Record<strin
     if (brands.length === 1 && full.identity && full.identity.product !== brands[0]) return null;
   }
   const full = assessProductEvidence(evidence, format);
+  if (input.family === 'google' && input.product === 'email'
+    && (full.rules.includes('registration_only_mailbox') || (full.identity?.family === 'openai' && full.identity.product === 'chatgpt'))) {
+    return 'The mailbox is used to register the account being sold';
+  }
   if (title?.rules.some(rule => ['conflicting_brands', 'conflicting_plans', 'conflicting_multipliers'].includes(rule))
     || full.identity && full.rules.includes('explicit_brand')) return identityEvidenceConflict(input, evidence, format);
   return null;
@@ -700,6 +707,11 @@ export function explicitIdentityConflict(input: Identity, evidence: Record<strin
 function titleIdentityConstraint(identity: Identity, evidence: Record<string, unknown>, format: 'raw' | 'text'): string | null {
   const rawTitle = typeof evidence.name === 'string' ? (format === 'raw' ? visibleEvidenceText(evidence.name) : evidence.name) : '';
   const title = rawTitle.normalize('NFKC').toLowerCase();
+  if (identity.family === 'google' && identity.product === 'email'
+    && /成品|账密|账号|账户|2fa/u.test(title)
+    && evidenceStrings(evidence).some(value => /(?:不带|不提供|不含)邮箱使用权/u.test(value))) {
+    return 'The offer explicitly excludes mailbox access';
+  }
   if (identity.family === 'openai' && identity.product === 'chatgpt' && identity.tier.startsWith('pro_')) {
     if (readProPlanAmounts(title).invalid)
       return 'The named Pro amount is not a supported single plan amount';

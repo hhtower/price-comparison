@@ -19,6 +19,7 @@ import { up as installMembershipKinds, down as removeMembershipKinds } from '../
 import { up as upgradeTopUpKinds } from '../src/database/migrations/052_top_up_half_price_feature_20261123.js';
 import { up as requireMembershipSource } from '../src/database/migrations/054_membership_source_binding_20261124.js';
 import { up as removeDecisionMetadata } from '../src/database/migrations/055_membership_decision_metadata_20261124.js';
+import { up as mergeGoogleMail } from '../src/database/migrations/081_google_mail_20261215.js';
 import { MEMBERSHIP_KINDS, membershipGroupKinds, MEMBERSHIP_BRANCH_POLICIES, membershipGroupingVersion, type MembershipGroup, type MembershipKind } from '@price-comparison/catalog/membership-policy';
 import { VersioningType } from '@nestjs/common';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
@@ -946,5 +947,56 @@ describe('membership catalog features share standard identities', { skip: !proce
         }
       }
     } finally { await app.close(); }
+  });
+
+  test('Google邮箱 merges receipt access, groups every quote once and keeps prior prices', async () => {
+    const [target, source] = (await sql<{ id: string }>`insert into standard_products
+      (name, platform, canonical_family, canonical_product, canonical_tier, verification_state, sort_order)
+      values ('Google 邮箱', 'google', 'google', 'email', 'standard', 'verified', 358),
+        ('Google 邮箱收件服务', 'google', 'google', 'gmail_code_service', 'standard', 'verified', 999)
+      returning id::text`.execute(db)).rows;
+    const samples = [
+      ['企业邮箱 只收不发 带2FA', 'gmail_enterprise'], ['人机号 需自己接码', 'gmail_challenge'],
+      ['人机邮箱 需申诉', 'gmail_appeal'], ['个人 Gmail 停用申诉号', 'gmail_appeal'],
+      ['个人邮箱 25分钟验证码', 'gmail_code'], ['个人邮箱 人机率小于5%', 'gmail_personal'],
+      ['谷歌邮箱 2FA验证码 无需申诉', 'gmail_personal'], ['个人邮箱', 'gmail_code'],
+    ] as const;
+    const misplaced = ['Gmail 成品 Plus', '长效10x team gmail 账密2fa'];
+    for (const [index, title] of [...samples.map(([title]) => title), ...misplaced].entries()) {
+      const standard = index === samples.length - 1 ? source!.id : target!.id;
+      const key = `mail-${index}`;
+      const product = (await sql<{ id: string }>`insert into products (shop_id, external_id, name, normalized_key, url)
+        select shop_id, ${key}, ${title}, ${key}, ${`https://membership.invalid/${key}`} from products
+        where id = ${products.account}::bigint returning id::text`.execute(db)).rows[0]!.id;
+      await sql`insert into standard_product_members (standard_product_id, product_id, publication_state, assignment_source)
+        values (${standard}, ${product}, 'published', 'ai')`.execute(db);
+      await sql`insert into offers (product_id, idempotency_key, price, currency, captured_at, stock_available, is_stale)
+        values (${product}, ${key}, ${index + 1}, 'CNY', now(), true, false)`.execute(db);
+      if (standard === source!.id) await sql`insert into offer_price_history (product_id, standard_product_id,
+        content_version, name, spec, price, currency, quantity, payment_method, verified_at)
+        select id, ${standard}, content_version, name, spec, 8, 'CNY', 1, 'test', now() from products where id = ${product}`.execute(db);
+    }
+    await mergeGoogleMail(db);
+    assert.equal((await db.selectFrom('standard_product_members').where('standard_product_id', '=', BigInt(target!.id))
+      .where('publication_state', '=', 'provisional').select('product_id').execute()).length, misplaced.length);
+    assert.equal((await repository.publicProduct(source!.id))?.mergedIntoId, target!.id);
+    const query = { standardProductId: target!.id, newcomer: true };
+    for (const projected of [false, true]) {
+      if (projected) while (await publishNextCatalogChange(db)) {}
+      const item = (await repository.search(normalizeCatalogQuery(query))).items[0]!;
+      assert.equal(item.name, 'Google邮箱');
+      assert.equal(item.isAiMembership, false);
+      assert.equal(item.productCount, samples.length);
+      assert.deepEqual(item.membershipGroups?.map(group => [group.kind, group.productCount]), [
+        ['gmail_enterprise', 1], ['gmail_challenge', 1], ['gmail_appeal', 2], ['gmail_code', 2], ['gmail_personal', 2],
+      ]);
+    }
+    const offers = await repository.referenceOffers(normalizeCatalogQuery(query));
+    assert.deepEqual(offers.map(offer => offer.membershipKind), samples.map(([, kind]) => kind));
+    assert.equal((await service.getCatalog({ q: 'Google 邮箱收件服务' })).offerTotal, 2);
+    assert.equal((await service.getCatalog({ q: 'google邮箱 需申诉' })).offerTotal, 2);
+    assert.equal((await service.getCatalog({ ...query, q: '人机' })).offerTotal, 1);
+    assert.equal((await service.getPriceHistory(target!.id, undefined, 'CNY', { membershipKind: 'gmail_code' }))?.points.length, 1);
+    assert.equal((await service.getPriceHistory(target!.id, undefined, 'CNY', { membershipKind: 'gmail_personal' }))?.points.length, 0);
   });
 });

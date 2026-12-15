@@ -208,6 +208,25 @@ for (const raw of [
   assert.equal(policy.identityEvidenceConflict({ family: 'generic', product: 'unknown offering', tier: 'standard' }, evidence, format), null);
 });
 
+for (const format of ['raw', 'text'] as const) test('Gmail registration never makes a delivered GPT account a mailbox: ' + format, () => {
+  const mailbox = { family: 'google', product: 'email', tier: 'standard' };
+  for (const [name, body] of [
+    ['gmail非日抛【plus】超稳,质保1天,已接🐎', 'gmail注册，独享未使用过。关于codex的登录教程。'],
+    ['【gmail注册未接马free】AT号,没有接马, 不是谷歌号', '发货账号密码2fa'],
+    ['长效10x team gmail 账密2fa', '空间不死不踢'],
+    ['Gmail 成品 Plus', '质保1个月'],
+    ['成品未接 账号密码2FA', '商品不带邮箱使用权，默认仅提供账号登录使用'],
+  ] as const) {
+    const raw = { name, sourceData: { evidence: body } };
+    const evidence = format === 'raw' ? raw : buildExtractionPayload({ id: 'mail-check', spec: '', ...raw });
+    assert.ok(policy.explicitIdentityConflict(mailbox, evidence, format), name);
+  }
+  for (const name of ['个人 Gmail 邮箱，可注册 GPT', 'Gmail 临时邮箱 仅收码 OpenAI注册专用', 'Gmail 仅收码，不含邮箱使用权', 'AI专用个人谷歌邮箱，可做 Codex',
+    '谷歌母号临时邮箱注册G-openAI专用', '[G!P!T 专用]谷歌母号临时邮箱注册G-openAI专用', '谷歌邮箱-google play专用号,Claude开会员专用号']) {
+    assert.equal(policy.explicitIdentityConflict(mailbox, { name }, format), null, name);
+  }
+});
+
 for (const format of ['raw', 'text'] as const) test('Gmail registration without mailbox delivery preserves spelled-out account credentials: ' + format, () => {
   const raw = { name: 'Gmail注册 Free 已接码', sourceData: { evidence: '<p>Gmail邮箱注册Free；不提供Gmail邮箱，无法登录Gmail，只提供ChatGPT Free账号和密码。</p>' } };
   const evidence = format === 'raw' ? raw : buildExtractionPayload({ id: 'registered-gmail-free', spec: '', ...raw });

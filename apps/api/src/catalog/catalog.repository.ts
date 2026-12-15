@@ -9,8 +9,10 @@ import { catalogPlatformGroup } from './catalog-order.js';
 import { CATALOG_QUOTE_POLICY, defaultQuotePolicy, type QuotePolicy } from './quote-policy.js';
 import { CATALOG_DISPLAY_SEARCH_LABELS, sanitizeOfferName, standardProductDisplayName, standardProductKind } from '@price-comparison/catalog/catalog-display';
 import { catalogIdentityNames } from '@price-comparison/catalog/catalog-search';
-import { PriceHistoryRepository } from './price-history.repository.js';
-import { isAiMembership, MEMBERSHIP_GROUPS, MEMBERSHIP_POLICY_VERSION, membershipGroupingVersion, newcomerMembershipKinds, type MembershipGroup, type MembershipKind } from '@price-comparison/catalog/membership-policy';
+import { PriceHistoryRepository, type PriceHistoryScope } from './price-history.repository.js';
+import { catalogFeature, googleMailStandard, groupedStandard } from './google-mail.js';
+import { GOOGLE_MAIL_KINDS, isAiMembership, MEMBERSHIP_GROUPS, MEMBERSHIP_POLICY_VERSION, membershipGroupingVersion,
+  newcomerMembershipKinds, type CatalogFeatureKind, type MembershipGroup, type MembershipKind } from '@price-comparison/catalog/membership-policy';
 import { failedMembershipFeatures, membershipGroupKind } from '../standardization/membership-classification.js';
 import { minimumDaysDimension, type PurchaseTag } from '@price-comparison/catalog/purchase-attributes';
 import { PRODUCT_TAG_RULES } from '@price-comparison/catalog/product-tag-policy';
@@ -40,11 +42,11 @@ function productMetadata(row: { id: string; name: string; platform: string; plat
 type ProductMetadataRow = Parameters<typeof productMetadata>[0];
 
 function membershipScope(input: Pick<CatalogQuery, 'newcomer' | 'membershipKinds' | 'membershipSearch'>,
-  ai: RawBuilder<boolean>, kind: RawBuilder<MembershipKind | null>, failed: RawBuilder<boolean>): RawBuilder<boolean> {
+  ai: RawBuilder<boolean>, kind: RawBuilder<CatalogFeatureKind | null>, failed: RawBuilder<boolean>): RawBuilder<boolean> {
   if (input.membershipKinds?.length) return sql<boolean>`(${ai} and coalesce(${kind}, 'unclassified') = any(${input.membershipKinds}::text[])
     ${input.membershipKinds.includes('unclassified') ? sql`and (${kind} is not null or ${failed})` : sql``})`;
   if (input.membershipSearch) return sql<boolean>`(not (${ai}) or ${kind} = any(${input.membershipSearch.kinds}::text[]))`;
-  return input.newcomer ? sql<boolean>`(not (${ai}) or ${kind} = any(${newcomerMembershipKinds()}::text[]))` : sql<boolean>`true`;
+  return input.newcomer ? sql<boolean>`(not (${ai}) or ${kind} = any(${[...newcomerMembershipKinds(), ...GOOGLE_MAIL_KINDS]}::text[]))` : sql<boolean>`true`;
 }
 
 export type CatalogTag = Pick<PurchaseTag, 'name' | 'value'>;
@@ -75,7 +77,7 @@ export interface CatalogQuery {
 }
 
 export interface CatalogOffer {
-  readonly membershipKind?: MembershipKind | null;
+  readonly membershipKind?: CatalogFeatureKind | null;
   readonly shopId: string;
   readonly productId: string;
   readonly name: string;
@@ -255,7 +257,7 @@ export class CatalogRepository {
     return result.rows[0]!;
   }
 
-  priceHistory(id: string, productId?: string, currency = 'CNY', scope: Pick<CatalogQuery, 'membershipKinds' | 'newcomer'> = {}) {
+  priceHistory(id: string, productId?: string, currency = 'CNY', scope: PriceHistoryScope = {}) {
     return this.runRead(database => new PriceHistoryRepository(database, this.policy).get(id, productId, currency, scope));
   }
 
@@ -324,7 +326,7 @@ export class CatalogRepository {
 
   async referenceOffers(input: CatalogQuery): Promise<CatalogOffer[]> {
     const ai = sql<boolean>`sp.is_ai_membership`;
-    const kind = membershipGroupKind(sql<MembershipKind | null>`mk.kind`);
+    const kind = catalogFeature('sp', membershipGroupKind(sql<MembershipKind | null>`mk.kind`));
     const failed = sql<boolean>`(select ${failedMembershipFeatures('p', 'source_shop')}
       from products p join shops source_shop on source_shop.id = p.shop_id where p.id = r.product_id)`;
     const verified = sql`r.settlement_price is not null and r.settlement_price >= 0 and r.settlement_price < 'Infinity'::numeric
@@ -334,7 +336,7 @@ export class CatalogRepository {
     // Reference quotes need no freshness gate, catalog totals or merchant-review hydration.
     const result = await sql<CatalogOffer>`with reference_standard as materialized (
         select sp.id, sp.canonical_family, sp.canonical_product, sp.canonical_tier,
-          is_ai_membership(sp.canonical_family, sp.canonical_product, sp.canonical_tier) as is_ai_membership
+          ${groupedStandard('sp')} as is_ai_membership
         from standard_products sp where sp.id = ${input.standardProductId}::bigint and ${publicStandard('sp')}
       )
       select r.product_id::text as "productId", r.shop_id::text as "shopId",
@@ -418,7 +420,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
   const membershipFiltered = Boolean(input.newcomer || input.membershipKinds?.length || input.membershipSearch);
   const needsMembership = !optionsOnly || membershipFiltered;
   const ai = sql<boolean>`cs.is_ai_membership`;
-  const kind = membershipGroupKind(sql<MembershipKind | null>`mk.kind`, 'cs');
+  const kind = catalogFeature('cs', membershipGroupKind(sql<MembershipKind | null>`mk.kind`, 'cs'));
   const failed = sql<boolean>`(select ${failedMembershipFeatures('p', 'source_shop')}
     from products p join shops source_shop on source_shop.id = p.shop_id where p.id = r.product_id)`;
   const verified = sql`r.settlement_price is not null and r.settlement_price >= 0 and r.settlement_price < 'Infinity'::numeric
@@ -679,7 +681,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
     ), catalog_standards as materialized (
       select cs.id, cs.name, cs.platform, cs.sort_order, cs.platform_group, cs.search_text,
         cs.canonical_family, cs.canonical_product, cs.canonical_tier,
-        is_ai_membership(cs.canonical_family, cs.canonical_product, cs.canonical_tier) as is_ai_membership
+        ${groupedStandard('cs')} as is_ai_membership
       from catalog_groups cs
       ${standardWords.length ? sql`where ${sql.join(standardWords.map(wordCondition), sql` and `)}` : sql``}
     ), catalog_shops as ${scopedSearch ? sql`not materialized` : sql`materialized`} (
@@ -867,7 +869,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
     select
       (select count(*) > ${limit} from page) as has_next,
       (select coalesce(json_agg(${input.detailKind ? sql`jsonb_build_object` : sql`json_build_object`}(
-        'id', standard_product_id::text, 'name', standard_product_name, 'platform', platform, 'isAiMembership', is_ai_membership,
+        'id', standard_product_id::text, 'name', standard_product_name, 'platform', platform, 'isAiMembership', is_ai_membership and not ${googleMailStandard('catalog_items')},
         'identity', json_build_object('family', canonical_family, 'product', canonical_product, 'tier', canonical_tier),
         'sortOrder', sort_order::text, 'sortValue', sort_value::text, 'offers', offers,
         ${customOfferSort ? sql`'minOffer', min_offer,` : sql``}
