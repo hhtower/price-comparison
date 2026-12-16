@@ -8,7 +8,7 @@ const TEAM_MEMBERSHIP_LABELS = {
 } as const;
 export const TEAM_MEMBERSHIP_IDENTITIES = [
   ...['team', 'team_5x'].map(tier => ({ family: 'openai', product: 'chatgpt', tier })),
-  { family: 'anthropic', product: 'claude', tier: 'team_5x' },
+  ...['team', 'team_5x'].map(tier => ({ family: 'anthropic', product: 'claude', tier })),
 ];
 export const MEMBERSHIP_BRANCH_PARENTS = { top_up_half_price: 'top_up' } as const satisfies Record<string, BaseMembershipKind>;
 export const MEMBERSHIP_KINDS = [...BASE_MEMBERSHIP_KINDS.flatMap(kind => [kind,
@@ -177,7 +177,7 @@ export function membershipSearchPattern(): string {
     const labels = [policy.defaultLabel, ...policy.branches.map(branch => branch.label)].map(escape).join('|');
     return [`(?:需)?(?:${labels})(?:号)?\\s*${parent}`, `${parent}\\s*[·]?\\s*(?:需)?(?:${labels})`];
   });
-  return ['(?:·\\s*)?(?:非轮转(?:[（(]长效[）)])?|轮转(?:[（(]短效[）)])?|(?:母号|席位)(?:[（(]质保订阅[）)])?|长效|短效)',
+  return ['(?:·\\s*)?(?:非轮转(?:[（(]长效[）)])?|轮转(?:[（(]短效[）)])?|(?:母号|(?<!标准|高级)席位)(?:[（(]质保订阅[）)])?|长效|短效)',
     ...new Set(branches), '成品账号|成品帐号|现成账号|成品号|代充|充值|租号(?:\\s*[（(]\\s*(?:共享|合租)\\s*[）)])?|共享|合租|短期|\\b(?:ready\\s+account|account\\s+ready|top[ -]?up|shared(?:\\s+access)?)\\b'].join('|');
 }
 
@@ -186,7 +186,7 @@ export function isTeamMembershipSearch(text: string, identity?: Identity): boole
   const query = text.normalize('NFKC');
   if (/\b(?:chat\s*gpt|gpt|openai|codex)\s+(?:team|business|premium)\b/iu.test(query)
     && !/\b(?:claude|anthropic|gemini|grok|cursor)\b/iu.test(query)) return true;
-  if (/\b(?:claude|anthropic)\s+team\s+(?:premium|5x)\b/iu.test(query)
+  if (/\b(?:claude|anthropic)\s+team\b/iu.test(query)
     && !/\b(?:chat\s*gpt|gpt|openai|codex|gemini|grok|cursor)\b/iu.test(query)) return true;
   const pattern = new RegExp(membershipSearchPattern(), 'giu');
   const terms = query.match(pattern) ?? [];

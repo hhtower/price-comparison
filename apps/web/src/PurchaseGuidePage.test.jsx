@@ -139,13 +139,13 @@ test('guide shows purchase types and protections upfront with optional examples 
 });
 
 
-test('guide includes Claude Team Premium in four Team scenarios and keeps ordinary Claude Team generic', () => {
+test('guide includes both Claude Team plans in all four Team scenarios', () => {
   window.history.replaceState({}, '', '/guide');
   render(<App />);
   for (const id of ['owner', 'seat', 'rotating', 'non-rotating']) {
-    expect(document.getElementById('guide-team-' + id)).toHaveTextContent('Claude Team Premium');
+    expect(document.getElementById('guide-team-' + id)).toHaveTextContent('Claude Team Standard / Premium');
   }
   for (const id of ['account', 'top-up', 'rental', 'short-term']) {
-    expect(document.getElementById('guide-' + id)).toHaveTextContent('Claude Team Premium 以外');
+    expect(document.getElementById('guide-' + id)).toHaveTextContent('Claude Team Standard / Premium 以外');
   }
 });

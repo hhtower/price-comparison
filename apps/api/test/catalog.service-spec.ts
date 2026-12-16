@@ -49,7 +49,7 @@ test('Team scenario searches preserve non-rotating wording and do not reinterpre
     assert.deepEqual(query.membershipSearch?.kinds, [kind]);
     assert.equal(normalizeCatalogQuery({ q: `ChatGPT Premium 不要${term}` }).membershipSearch, undefined);
   }
-  for (const q of ['Claude Team 席位', 'Claude 长效', 'Gmail 母号', 'ChatGPT Team 代充']) {
+  for (const q of ['Claude Team 代充', 'Claude 长效', 'Gmail 母号', 'ChatGPT Team 代充']) {
     const query = normalizeCatalogQuery({ q });
     assert.equal(query.membershipSearch, undefined, q);
     assert.equal(query.search, q.toLowerCase());
@@ -63,7 +63,7 @@ test('global Team feature words infer groups without requiring the words in offe
     ['轮转（短效）', 'team_rotating'], ['非轮转（长效）', 'team_non_rotating'],
   ]) {
     for (const prefix of ['', 'ChatGPT Team ', 'ChatGPT Premium ', 'ChatGPT Team · ', 'ChatGPT Premium · ',
-      'Claude Team Premium ', 'Claude Team 5x ', 'Claude Team Premium · ']) {
+      'Claude Team ', 'Claude Team Standard 标准席位 · ', 'Claude Team Premium ', 'Claude Team 5x ', 'Claude Team Premium 高级席位 · ']) {
       const query = normalizeCatalogQuery({ q: prefix + term });
       assert.deepEqual(query.membershipSearch?.kinds, [kind], prefix + term);
       assert.ok(query.membershipSearch?.terms.length);
@@ -76,7 +76,7 @@ test('global Team feature words infer groups without requiring the words in offe
     assert.equal(normalizeCatalogQuery({ q: `不要${term}` }).membershipSearch, undefined);
   }
   assert.deepEqual(normalizeCatalogQuery({ q: '非轮转 30天' }).membershipSearch?.kinds, ['team_non_rotating']);
-  for (const q of ['Claude Team 席位', 'Gmail 母号', 'Gemini 长效', 'ChatGPT Plus 母号']) {
+  for (const q of ['Claude Pro 席位', 'Gmail 母号', 'Gemini 长效', 'ChatGPT Plus 母号']) {
     assert.equal(normalizeCatalogQuery({ q }).membershipSearch, undefined, q);
   }
 });

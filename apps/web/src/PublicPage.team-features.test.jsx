@@ -56,6 +56,7 @@ test('Google邮箱 has five separately priced cards without subscription promise
 
 test.each([
   { tier: 'team' }, { tier: 'team_5x' },
+  { family: 'anthropic', product: 'claude', tier: 'team' },
   { family: 'anthropic', product: 'claude', tier: 'team_5x' },
 ])('%j shows only its four feature filters and labels grouped cards', async identity => {
   const { requests, item } = setup({ ...identity, scoped: true });
@@ -93,12 +94,12 @@ test.each([
 
 test.each([
   { query: 'Claude Team 席位', platform: 'claude' },
-  { query: 'Claude Team 席位', platform: 'anthropic' },
+  { query: 'Claude Team Standard 标准席位', platform: 'anthropic' },
   { query: 'Claude Pro 母号', platform: 'anthropic' },
   { query: 'Gmail 母号' },
   { query: 'ChatGPT Plus 母号' },
   { query: '不要非轮转' },
-  { query: '非轮转', scoped: true, family: 'anthropic', product: 'claude' },
+  { query: '非轮转', scoped: true, family: 'anthropic', product: 'claude', tier: 'pro' },
 ])('keeps feature words literal outside Team scope: %j', async options => {
   const { requests } = setup(options);
   await waitFor(() => {
@@ -109,7 +110,7 @@ test.each([
 });
 
 test.each([false, true])('Claude seat wording remains a literal search (selected=%s)', async scoped => {
-  const { requests } = setup({ family: 'anthropic', product: 'claude', query: 'Claude 席位', scoped });
+  const { requests } = setup({ family: 'anthropic', product: 'claude', tier: 'pro', query: 'Claude 席位', scoped });
   await waitFor(() => {
     const request = requests.filter(url => url.pathname === '/api/catalog').at(-1);
     expect(request?.searchParams.get('q')).toBe('Claude 席位');
@@ -139,6 +140,8 @@ test.each([
   ['ChatGPT Team · 席位', ['team_seat'], 'ChatGPT Team'],
   ['ChatGPT Team · 轮转（短效）', ['team_rotating'], 'ChatGPT Team'],
   ['ChatGPT Team · 非轮转（长效）', ['team_non_rotating'], 'ChatGPT Team'],
+  ['Claude Team Standard 标准席位 · 轮转（短效）', ['team_rotating'], 'Claude Team Standard 标准席位'],
+  ['Claude Team Premium 高级席位 · 非轮转（长效）', ['team_non_rotating'], 'Claude Team Premium 高级席位'],
   ['ChatGPT Team 不要轮转', [], 'ChatGPT Team 不要轮转'],
   ['ChatGPT Team 不要非轮转', [], 'ChatGPT Team 不要非轮转'],
   ['ChatGPT Team 非轮转 未说明共享', [], 'ChatGPT Team 非轮转 未说明共享'],
@@ -165,7 +168,7 @@ test.each(features.flatMap(([kind, label]) => [false, true].map(scoped => [kind,
   });
 });
 
-test.each(['Claude Team Premium 席位', 'Claude Team 5x 席位'])('Claude Premium explicit identity search: %s', async query => {
+test.each(['Claude Team 席位', 'Claude Team Standard 席位', 'Claude Team Premium 席位', 'Claude Team 5x 席位'])('Claude Team explicit identity search: %s', async query => {
   const { requests } = setup({ query });
   await waitFor(() => {
     const request = requests.filter(url => url.pathname === '/api/catalog').at(-1);

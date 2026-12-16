@@ -42,18 +42,16 @@ test('generation, review and repair require explicit 25-day subscription protect
 });
 const wire = (membershipKind: string) => JSON.stringify({ items: [{ id: '1', membershipKind, refs: [0, 1] }] });
 
-test('Claude Premium shares Team classification while standard Team keeps generic features', () => {
-  const premium = { ...source('team_5x'), standardIdentity: { family: 'anthropic', product: 'claude', tier: 'team_5x' } };
-  assert.deepEqual(Reflect.get(encodeMembershipFeatureInput(premium), 'allowedKinds'), teamKinds);
+for (const tier of ['team', 'team_5x']) test(`Claude ${tier} shares Team classification`, () => {
+  const input = { ...source(tier), standardIdentity: { family: 'anthropic', product: 'claude', tier } };
+  assert.deepEqual(Reflect.get(encodeMembershipFeatureInput(input), 'allowedKinds'), teamKinds);
   for (const kind of teamKinds) {
-    assert.equal(parseMembershipFeatureResponse(wire(kind), [premium]).items[0]!.membershipKind, kind);
-    const request = buildMembershipFeatureReviewRequest([premium], { items: [{ id: '71', membershipKind: kind, refs: [0, 1] }] }, 'mock');
+    assert.equal(parseMembershipFeatureResponse(wire(kind), [input]).items[0]!.membershipKind, kind);
+    const request = buildMembershipFeatureReviewRequest([input], { items: [{ id: '71', membershipKind: kind, refs: [0, 1] }] }, 'mock');
     assert.deepEqual(JSON.parse(request.messages[1]!.content).inputs[0].allowedKinds, teamKinds);
   }
   for (const kind of ['account', 'top_up', 'rental', 'short_term']) {
-    assert.throws(() => parseMembershipFeatureResponse(wire(kind), [premium]), /identity|allowed/iu);
-    const standard = { ...premium, standardIdentity: { ...premium.standardIdentity, tier: 'team' } };
-    assert.equal(parseMembershipFeatureResponse(wire(kind), [standard]).items[0]!.membershipKind, kind);
+    assert.throws(() => parseMembershipFeatureResponse(wire(kind), [input]), /identity|allowed/iu);
   }
 });
 

@@ -149,7 +149,7 @@ test('feature SSR rejects invalid kinds, non-AI products and invalid pages, and 
 test('Team feature pages reject removed categories and cannot leak into other subscriptions', async t => {
   for (const [family, product, tier, team] of [
     ['openai', 'chatgpt', 'team', true], ['openai', 'chatgpt', 'team_5x', true], ['openai', 'chatgpt', 'plus', false],
-    ['anthropic', 'claude', 'team_5x', true], ['anthropic', 'claude', 'team', false], ['anthropic', 'claude', 'pro', false],
+    ['anthropic', 'claude', 'team_5x', true], ['anthropic', 'claude', 'team', true], ['anthropic', 'claude', 'pro', false],
   ] as const) {
     const server = setup(t, {
       getProduct: async () => ({ id: '42', name: `${product} ${tier}`, platform: family, kind: '账号与订阅',

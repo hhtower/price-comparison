@@ -98,8 +98,8 @@ test('feature history and pending selection ignore tasks frozen under a previous
 });
 
 for (const [family, productName, tier] of [
-  ['openai', 'chatgpt', 'team'], ['anthropic', 'claude', 'team_5x'],
-] as const) test(`${family} Team display fallback does not mark missing, old generic or stale protected features as reviewed`, async () => {
+  ['openai', 'chatgpt', 'team'], ['anthropic', 'claude', 'team'], ['anthropic', 'claude', 'team_5x'],
+] as const) test(`${family} ${tier} display fallback does not mark missing, old generic or stale protected features as reviewed`, async () => {
   const f = await fixture();
   const standard = await assign(f, 0, 'published');
   await db.updateTable('standard_products').set({ canonical_family: family, canonical_product: productName, canonical_tier: tier })

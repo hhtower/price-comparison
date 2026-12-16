@@ -14,6 +14,7 @@ const teamKinds = ['team_owner', 'team_seat', 'team_rotating', 'team_non_rotatin
 test('Team and Premium expose only their purchasing scenarios without legacy fallback', () => {
   for (const team of [
     { ...identity, tier: 'team' }, { ...identity, tier: 'team_5x' },
+    { family: 'anthropic', product: 'claude', tier: 'team' },
     { family: 'anthropic', product: 'claude', tier: 'team_5x' },
   ]) {
     assert.deepEqual(membershipGroupKinds(team), [...teamKinds, 'unclassified']);
@@ -21,7 +22,7 @@ test('Team and Premium expose only their purchasing scenarios without legacy fal
     assert.deepEqual(normalizeMembershipSelection([teamKinds[3]!], team), ['team_non_rotating']);
   }
   assert.deepEqual(normalizeMembershipSelection(teamKinds, identity), []);
-  assert(!membershipGroupKinds({ family: 'anthropic', product: 'claude', tier: 'team' }).includes(teamKinds[0]!));
+  assert(!membershipGroupKinds({ family: 'anthropic', product: 'claude', tier: 'pro' }).includes(teamKinds[0]!));
 });
 
 test('Team scenario searches distinguish non-rotating from rotating and retain full labels', () => {

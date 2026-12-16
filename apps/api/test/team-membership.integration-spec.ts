@@ -45,7 +45,7 @@ test('SQL display grouping puts missing or rejected Team features in rotating wi
   for (const [family, product, tier, team] of [
     ['openai', 'chatgpt', 'team', true], ['openai', 'chatgpt', 'team_5x', true],
     ['openai', 'chatgpt', 'plus', false], ['anthropic', 'claude', 'team_5x', true],
-    ['anthropic', 'claude', 'team', false], ['anthropic', 'claude', 'max_5x', false],
+    ['anthropic', 'claude', 'team', true], ['anthropic', 'claude', 'max_5x', false],
   ] as const) for (const kind of [...MEMBERSHIP_KINDS, null]) {
     const expected = team ? kind?.startsWith('team_') ? kind : 'team_rotating'
       : kind?.startsWith('team_') ? null : kind === 'top_up_half_price' && family !== 'openai' ? 'top_up' : kind;
@@ -66,7 +66,11 @@ test('Team migration withdraws only old Team features and keeps tags, identities
     ['anthropic', 'claude', 'team_5x', 'rental'], ['anthropic', 'claude', 'team_5x', 'short_term'],
     ['anthropic', 'claude', 'team_5x', 'team_seat'], ['anthropic', 'claude', 'team_5x', 'team_non_rotating'],
     ['anthropic', 'claude', 'team_5x', 'team_owner'],
-    ['anthropic', 'claude', 'team', 'account'], ['anthropic', 'claude', 'max_5x', 'top_up'],
+    ['anthropic', 'claude', 'team', 'account'], ['anthropic', 'claude', 'team', 'top_up'],
+    ['anthropic', 'claude', 'team', 'rental'], ['anthropic', 'claude', 'team', 'short_term'],
+    ['anthropic', 'claude', 'team', 'team_owner'], ['anthropic', 'claude', 'team', 'team_seat'],
+    ['anthropic', 'claude', 'team', 'team_rotating'], ['anthropic', 'claude', 'team', 'team_non_rotating'],
+    ['anthropic', 'claude', 'max_5x', 'top_up'],
   ] as const) {
     const standard = await db.insertInto('standard_products').values({ name: `${productName} ${tier}`, platform: family,
       canonical_family: family, canonical_product: productName, canonical_tier: tier, verification_state: 'verified' })
@@ -96,6 +100,11 @@ test('Team migration withdraws only old Team features and keeps tags, identities
     assert.deepEqual((await db.selectFrom('products').select('membership_features')
       .where('id', '=', row.product.id).executeTakeFirstOrThrow()).membership_features, row.feature);
   }
+  assert.ifError((await migrator.migrateTo('082_order_warnings_20261216')).error);
+  for (const row of rows.filter(row => row.family === 'anthropic' && row.tier === 'team')) {
+    assert.deepEqual((await db.selectFrom('products').select('membership_features')
+      .where('id', '=', row.product.id).executeTakeFirstOrThrow()).membership_features, row.feature);
+  }
   const cacheVersion = await db.selectFrom('catalog_cache_versions').select('version').where('id', '=', 1).executeTakeFirstOrThrow();
   const { error } = await migrator.migrateToLatest();
   if (error) throw error;
@@ -106,7 +115,7 @@ test('Team migration withdraws only old Team features and keeps tags, identities
   const pending = await sql<{ standard_product_id: bigint }>`select standard_product_id from catalog_projection_changes`.execute(db);
   for (const row of rows) {
     const current = await db.selectFrom('products').selectAll().where('id', '=', row.product.id).executeTakeFirstOrThrow();
-    const team = row.family === 'openai' ? row.tier !== 'plus' : row.tier === 'team_5x';
+    const team = row.tier === 'team' || row.tier === 'team_5x';
     const expected = team && (!row.kind.startsWith('team_') || (row.kind === 'team_owner' && !row.feature.teamSubscriptionPolicyVersion))
       ? null : row.feature;
     assert.deepEqual(current.membership_features, expected);
@@ -114,7 +123,7 @@ test('Team migration withdraws only old Team features and keeps tags, identities
       .where('product_id', '=', current.id).executeTakeFirst())?.kind ?? null, expected?.decision.kind ?? null);
     const beforeProduct = beforeProducts.find(product => product.id === current.id)!;
     assert.deepEqual({ ...current, membership_features: null, updated_at: null },
-      { ...beforeProduct, membership_features: null, updated_at: null });
+      { ...beforeProduct, excluded_content_version: null, membership_features: null, updated_at: null });
     if (row.family === 'anthropic' && team) assert(pending.rows.some(change => change.standard_product_id === row.standard.id));
   }
   const target = rows[0]!.product;
@@ -133,6 +142,7 @@ test('shared Team scenarios isolate catalog prices, facets, history and manual e
   const service = new CatalogService(repository, cache);
   for (const [family, productName, tier, displayName] of [
     ['openai', 'chatgpt', 'team', 'ChatGPT Team'], ['openai', 'chatgpt', 'team_5x', 'ChatGPT Premium'],
+    ['anthropic', 'claude', 'team', 'Claude Team Standard 标准席位'],
     ['anthropic', 'claude', 'team_5x', 'Claude Team Premium'],
   ] as const) {
     const standard = await db.insertInto('standard_products').values({ name: displayName, platform: family,
@@ -216,13 +226,15 @@ test('manual Team corrections refresh protection versions when moving between ro
   for (const identity of [
     { family: 'openai', product: 'chatgpt', tier: 'team' },
     { family: 'openai', product: 'chatgpt', tier: 'team_5x' },
+    { family: 'anthropic', product: 'claude', tier: 'team' },
     { family: 'anthropic', product: 'claude', tier: 'team_5x' },
   ]) {
     const standard = await db.selectFrom('standard_products').select('id')
       .where('standard_key', '=', buildCanonicalStandardKey(identity)).executeTakeFirstOrThrow();
     for (const oldKind of ['team_rotating', 'team_non_rotating'] as const) {
       for (const protectedKind of ['team_owner', 'team_seat'] as const) {
-        const title = identity.family === 'anthropic' ? 'Claude Team Premium' : identity.tier === 'team' ? 'ChatGPT Team' : 'ChatGPT Premium';
+        const title = identity.family === 'anthropic' ? (identity.tier === 'team' ? 'Claude Team Standard' : 'Claude Team Premium')
+          : identity.tier === 'team' ? 'ChatGPT Team' : 'ChatGPT Premium';
         const name = `${title} ${protectedKind === 'team_owner' ? '母号' : '成员席位'} 订阅质保30天`;
         const product = await db.insertInto('products').values({ shop_id: shop.id, external_id: randomUUID(), name, source_name: name,
           normalized_key: randomUUID(), content_fingerprint: productContentFingerprint({ name, spec: '' }), url: shop.url })

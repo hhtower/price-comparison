@@ -133,20 +133,20 @@ test.each([
 });
 
 test('Team features are unavailable to unrelated subscriptions', async () => {
-  const requests = mockApi({ identity: { family: 'anthropic', product: 'claude', tier: 'team' } });
+  const requests = mockApi({ identity: { family: 'anthropic', product: 'claude', tier: 'pro' } });
   mount('/products/42/features/team_owner');
   expect(await screen.findByRole('alert')).toHaveTextContent('商品特性不存在');
   expect(requests.some(url => url.searchParams.has('detailKind'))).toBe(false);
 });
 
 
-test.each([
+for (const [tier, name] of [['team', 'Claude Team Standard 标准席位'], ['team_5x', 'Claude Team Premium 高级席位']]) test.each([
   ['team_owner', '母号'], ['team_seat', '席位'],
   ['team_rotating', '轮转（短效）'], ['team_non_rotating', '非轮转（长效）'],
-])('Claude Premium feature route %s keeps offers and history scoped', async (kind, label) => {
-  const requests = mockApi({ identity: { family: 'anthropic', product: 'claude', tier: 'team_5x' }, kind, name: 'Claude Team Premium' });
+])(`${name} feature route %s keeps offers and history scoped`, async (kind, label) => {
+  const requests = mockApi({ identity: { family: 'anthropic', product: 'claude', tier }, kind, name });
   mount('/products/42/features/' + kind + '?membershipKind=account&newcomer=true');
-  await screen.findByRole('heading', { name: 'Claude Team Premium · ' + label, level: 1 });
+  await screen.findByRole('heading', { name: name + ' · ' + label, level: 1 });
   await screen.findByText(/^租号报价0/);
   expectScope(requests, kind);
   expect(screen.queryByRole('switch', { name: '新手' })).not.toBeInTheDocument();

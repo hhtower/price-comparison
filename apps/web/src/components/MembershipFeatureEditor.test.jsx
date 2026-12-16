@@ -166,9 +166,9 @@ test('请求进行中不能重复提交或关闭弹窗', async () => {
 });
 
 
-test('Claude Premium 编辑复用四类、预览和保存且保留标准身份', async () => {
-  const identity = { family: 'anthropic', product: 'claude', tier: 'team_5x' };
-  const editorContext = { ...context, standardProduct: { id: '19', name: 'Claude Team Premium', identity },
+test.each([['team', 'Standard'], ['team_5x', 'Premium']])('Claude %s 编辑复用四类、预览和保存且保留标准身份', async (tier, plan) => {
+  const identity = { family: 'anthropic', product: 'claude', tier };
+  const editorContext = { ...context, standardProduct: { id: '19', name: `Claude Team ${plan}`, identity },
     allowedKinds: membershipGroupKinds(identity).filter(kind => kind !== 'unclassified') };
   const response = { ...preview, before: { ...preview.before, member: { standard_product_id: '19' } } };
   const { writes, onSaved } = setup({ editorContext, response });
@@ -187,7 +187,7 @@ test('Claude Premium 编辑复用四类、预览和保存且保留标准身份',
   })));
 });
 
-test.each(['team', 'pro'])('Claude %s 编辑继续使用通用分类', async tier => {
+test.each(['max_5x', 'pro'])('Claude %s 编辑继续使用通用分类', async tier => {
   const identity = { family: 'anthropic', product: 'claude', tier };
   setup({ editorContext: { ...context, membershipKind: 'account',
     standardProduct: { id: '20', name: 'Claude ' + tier, identity },
