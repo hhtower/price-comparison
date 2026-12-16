@@ -29,7 +29,7 @@ export type PublicationUnitStatus = 'queued' | 'running' | 'succeeded' | 'blocke
 export type StandardizationExecutionStatus = 'registered' | 'processing' | 'completed' | 'superseded' | 'cancelled';
 export type StandardizationOutboxStatus = 'queued' | 'running' | 'succeeded' | 'deferred' | 'failed' | 'cancelled';
 export type ProductChangeEventType = 'created' | 'evidence_changed' | 'restored';
-export type ProductDeletionSource = 'manual' | 'linked' | 'crawler_missing' | 'legacy';
+export type ProductDeletionSource = 'manual' | 'linked' | 'crawler_missing' | 'order_blocked' | 'legacy';
 export type AttributeJobType = 'tag_extraction' | 'membership_features' | 'text_review';
 export type AiJobType = 'incremental' | 'calibration' | 'manual_full' | AttributeJobType;
 export function isAttributeJobType(value: string): value is AttributeJobType {
@@ -89,6 +89,7 @@ export interface ProductTable {
   updated_at: GeneratedTimestamp;
   deleted_at: NullableTimestamp;
   deletion_source: Generated<ProductDeletionSource | null>;
+  excluded_content_version: Generated<bigint | null>;
   standardization_locked: Generated<boolean>;
   standardization_revision: Generated<bigint>;
   content_fingerprint: Generated<string>;

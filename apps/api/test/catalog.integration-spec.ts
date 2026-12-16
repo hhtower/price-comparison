@@ -140,6 +140,47 @@ describe('catalog SQL read model', () => {
     assert.deepEqual((await readPublished({ tags: [], limit: 20 })).items.map(item => item.id), [String(standardTwo)]);
   });
 
+  test('order warnings exclude the cheapest SKU across published prices, details and references', async () => {
+    const query = { tags: [], limit: 20, standardProductId: String(standardOne) };
+    const minimum = async () => (await readPublished(query)).items[0]?.minPrice;
+    await database.updateTable('offers').set({ stock_available: true }).where('idempotency_key', '=', 'three-out').execute();
+    assert.equal(await minimum(), '3.00');
+    await database.updateTable('products').set({ source_description: '<p style="text-align: left; line-height: 1.5;">不要下单，具体类型与库存以下方为准</p>' })
+      .where('id', '=', productThree).execute();
+    assert.equal(await minimum(), '10.00');
+    assert.deepEqual(detailOffers((await repository.search({ ...query, detailKind: 'offers' })).items[0]!)
+      .map(offer => offer.productId), [String(productOne)]);
+    assert.deepEqual((await repository.referenceOffers(query)).map(offer => offer.productId), [String(productOne)]);
+    await database.updateTable('offers').set({ sold_count: 999 }).where('idempotency_key', '=', 'three-out').execute();
+    assert.equal(await minimum(), '10.00');
+    await database.updateTable('products').set({ source_description: '正常发货', deleted_at: null, deletion_source: null }).where('id', '=', productThree).execute();
+    assert.equal(await minimum(), '3.00');
+  });
+
+  test('order warnings distinguish unconditional prohibitions from buyer restrictions and instructions', async () => {
+    for (const [description, blocked] of [
+      ['不要下单', true], ['<p>请 <b>勿</b> 下&nbsp;单！</p>', true], ['此链接禁止购买', true],
+      ['【勿拍】测试专用', true], ['暂时不要拍下', true], ['仅供展示，下单不发货', true],
+      ['仅作展示，请不要下单！', true], ['测试商品，请勿下单', true], ['不要下单不要下单', true],
+      ['反代教程【不要下单，直接点开看就行】', true], ['开票提前联系；不要直接下单', false],
+      ['不<b>要</b> 下 单', true], ['谷歌欠费不冲！不要买！会顶掉', false],
+      ['请勿直接下单，先联系客服', false], ['不会用请勿下单！', false], ['注册Claude不要下单', false],
+      ['账号现有Plus / Team / Pro订阅，请勿下单。', false], ['已开通 Plus 的账号请勿下单', false],
+      ['介意勿拍，支持自动发货', false], ['请勿重复下单', false], ['不要下单后催发货', false],
+      ['不符合条件，请不要下单', false], ['请勿购买其他套餐', false],
+    ] as const) {
+      await database.updateTable('products').set({ source_description: description, deleted_at: null, deletion_source: null }).where('id', '=', productOne).execute();
+      const offer = await database.selectFrom('catalog_read_offers').select('product_id').where('product_id', '=', productOne).executeTakeFirst();
+      assert.equal(!offer, blocked, description);
+    }
+    for (const warning of [{ name: '测试链接【勿拍】' }, { spec: '请勿购买' }, { source_data: jsonb({ evidence: '禁止下单' }) }]) {
+      await database.updateTable('products').set({ name: '正常商品', spec: '', source_description: '', deleted_at: null, deletion_source: null, ...warning })
+        .where('id', '=', productOne).execute();
+      const price = await database.selectFrom('catalog_read_offer_prices').select('product_id').where('product_id', '=', productOne).executeTakeFirst();
+      assert.equal(price, undefined);
+    }
+  });
+
   test('estimated settlement amounts remain usable without claiming actual verification', async () => {
     await database.updateTable('offers').set({
       settlement_price: '10.40', settlement_total_amount: '10.40', settlement_payment_method: '支付价（预估：售价加4%）', settlement_kind: 'estimated',

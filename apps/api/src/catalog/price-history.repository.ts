@@ -46,7 +46,7 @@ export class PriceHistoryRepository {
     // For groups, +0 matches the daily expression index, avoiding product-first misplans for parameterized ANY.
     const result = await sql<Omit<PriceHistoryPoint, 'verifiedAt'> & { verifiedAt: Date }>`
       with eligible_products as materialized (
-        select p.id
+        select p.id, p.excluded_content_version
         from products p
         join shops sh on sh.id = p.shop_id and sh.enabled and sh.deleted_at is null
         join standard_product_members m on m.product_id = p.id and m.publication_state = 'published'
@@ -67,6 +67,8 @@ export class PriceHistoryRepository {
               and canonical_product = 'gmail_code_service' and canonical_tier = 'standard'))` : sql`${standardProductId}::bigint`}
             and h.currency = ${currency}
             and h.settlement_kind = 'verified'
+            and (h.product_id, h.content_version) not in (
+              select id, excluded_content_version from eligible_products where excluded_content_version is not null)
             ${productId ? sql`and h.product_id = ${productId}::bigint
               and h.verified_at >= ((${startDate}::date + d.n)::timestamp at time zone 'Asia/Shanghai')
               and h.verified_at < ((${startDate}::date + d.n + 1)::timestamp at time zone 'Asia/Shanghai')`

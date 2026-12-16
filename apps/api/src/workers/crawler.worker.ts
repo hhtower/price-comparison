@@ -142,6 +142,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
       listStarted = performance.now();
       const crawlShop = adapter.id === 'catalog-json-v1'
         ? { ...shop, apiKey: decryptCrawlKey(shop.crawl_key_ciphertext, shop.url) } : shop;
+      let blocked = new Set<string>();
       const completeList = await adapter.crawl(undefined, crawlShop, fetchImpl, {
         signal,
         ...(needsShopObservation(shop.shop_rating, shop, now(), ttlMs)
@@ -149,6 +150,10 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
         onPartialList: () => { partialList = true; },
         ...(['prism', 'acg-faka', 'catalog-json-v1'].includes(adapter.id) ? { cnyPerUsd: await latestCnyPerUsd(database) } : {}),
         settlementProductIds: new Set(),
+        excludedListingIds: async listings => {
+          blocked = await products.blockedListings(listings);
+          return blocked;
+        },
         onSettlementResult: result => { outcomes.set(result.externalId, result); },
         onListStats: stats => { metrics.data.list = stats; },
       });
@@ -166,8 +171,9 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
       transactionStarted = performance.now();
       await database.transaction().execute(async (transaction) => {
         await assertCurrentCrawl(transaction, job, shop);
-        const shopProducts = await transaction.selectFrom('products').select('id').where('shop_id', '=', shopId).execute();
+        const shopProducts = await transaction.selectFrom('products').select(['id', 'external_id']).where('shop_id', '=', shopId).execute();
         await lockProductRowNames(transaction, shopProducts.map(row => row.id), inputs.map(row => row.name));
+        await softDeleteProductNames(transaction, shopProducts.filter(row => blocked.has(row.external_id)).map(row => row.id), 'order_blocked');
         const changes = await products.upsertFetchedProducts(transaction, inputs);
         // Rating evidence is stored separately from goods normalization, under the same locks and transaction fence.
         const captured = crawled.filter(item => item.ratingText);

@@ -7,6 +7,22 @@ import { withSettlementEstimates } from '../src/platforms/settlement-estimate.js
 const shop = { url: 'https://www.16688.store/shop/AIDP' };
 const products = () => [{ externalId: 'G35841576', price: '10.00', inStock: true }];
 
+test('excluded listings never request fees, receive estimates or report settlement results', async () => {
+  const items = products(), calls = [];
+  const adapter = withSettlementEstimates({ ...platform, settlementFeePath: '/fees',
+    crawl: async (page, shop, fetch, options) => {
+      options.onSettlementResult({ externalId: items[0].externalId, status: 'skipped' });
+      return items;
+    } });
+  const result = await adapter.crawl(null, shop, async url => calls.push(url), {
+    excludedListingIds: async listings => new Set(listings.map(item => item.externalId)),
+    onSettlementResult: report => calls.push(report),
+  });
+  assert.deepEqual(result, []);
+  assert.deepEqual(calls, []);
+  assert.equal(items[0].settlement, undefined);
+});
+
 test('16688 resolves a storefront alias to its canonical shop number for channels and quotes', async () => {
   const calls = [], reports = [];
   const result = await settle(shop, products(), async (url, init) => {

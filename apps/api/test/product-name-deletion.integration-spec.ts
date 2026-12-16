@@ -41,6 +41,16 @@ async function seed(name: string, spec = '', deleted = false) {
   return db.insertInto('products').values({ shop_id: shop.id, external_id: randomUUID(), name, spec, normalized_key: name, url: '', deleted_at: deleted ? new Date() : null }).returningAll().executeTakeFirstOrThrow();
 }
 
+test('order warnings cannot be imported or restored manually', async () => {
+  const product = await seed('待恢复');
+  const item = { shopId: product.shop_id, externalId: randomUUID(), name: product.name, normalizedKey: product.name, url: '' };
+  await assert.rejects(products.upsertBatch([{ ...item, description: '请勿购买' }]), { code: 'ORDER_BLOCKED' });
+  await products.update(product.id, { description: '请勿购买' });
+  assert.equal(await products.findById(product.id), undefined);
+  await assert.rejects(products.restore(product.id), { code: 'ORDER_BLOCKED' });
+  assert.deepEqual((await products.restoreBatch([product.id])).success, []);
+});
+
 test('deleting one name deletes all shops, specs and locked/manual members, preserving history', async () => {
   const first = await seed('ＡＢＣ  同名删除', '月卡');
   const peer = await seed('abc 同名删除', '年卡');

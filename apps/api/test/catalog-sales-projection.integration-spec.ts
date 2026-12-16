@@ -15,7 +15,6 @@ describe('catalog sales projection', { skip: !process.env.TEST_DATABASE_URL, con
   const schema = `sales_projection_${randomUUID().replaceAll('-', '')}`;
   let admin: Pool;
   let db: Kysely<DatabaseSchema>;
-  let migrator: Migrator;
   let shop: bigint;
 
   before(async () => {
@@ -24,7 +23,7 @@ describe('catalog sales projection', { skip: !process.env.TEST_DATABASE_URL, con
     db = new Kysely<DatabaseSchema>({ dialect: new PostgresDialect({ pool: createPostgresPool({
       DATABASE_URL: process.env.TEST_DATABASE_URL, PG_SCHEMA: schema,
     }) }) });
-    migrator = new Migrator({ db, provider: migrationProvider, migrationTableSchema: schema });
+    const migrator = new Migrator({ db, provider: migrationProvider, migrationTableSchema: schema });
     assert.ifError((await migrator.migrateToLatest()).error);
     shop = (await db.insertInto('shops').values({
       name: 'Sales projection', platform: 'test', url: 'https://sales-projection.invalid',
@@ -263,9 +262,8 @@ describe('catalog sales projection', { skip: !process.env.TEST_DATABASE_URL, con
       join pg_namespace n on n.oid = p.pronamespace
       where n.nspname = ${schema} and p.proname = 'catalog_summary_changes_update'
       order by name`.execute(db)).rows;
-    const migration = '074_catalog_sales_ranking_20261203';
-    const previous = '073_shop_product_sales_rating_20261203';
-    assert.ifError((await migrator.migrateTo(previous)).error);
+    const migration = await import('../src/database/migrations/074_catalog_sales_ranking_20261203.js');
+    await migration.down(db as Kysely<unknown>);
     const originalObjects = await objects();
     const archived = await standard();
     await sql`insert into catalog_read_shop_totals
@@ -286,7 +284,7 @@ describe('catalog sales projection', { skip: !process.env.TEST_DATABASE_URL, con
     const events = (await sql`select * from catalog_projection_changes order by id`.execute(db)).rows;
     const version = (await db.selectFrom('catalog_cache_versions').select('version')
       .where('id', '=', 1).executeTakeFirstOrThrow()).version;
-    assert.ifError((await migrator.migrateTo(migration)).error);
+    await migration.up(db as Kysely<unknown>);
     assert.deepEqual(await Promise.all(sourceTables.map(snapshot)), snapshots);
     assert.equal((await db.selectFrom('catalog_cache_versions').select('version')
       .where('id', '=', 1).executeTakeFirstOrThrow()).version, version + 1n);
@@ -303,7 +301,7 @@ describe('catalog sales projection', { skip: !process.env.TEST_DATABASE_URL, con
     const index = (await sql<{ indexdef: string }>`select indexdef from pg_indexes
       where schemaname = ${schema} and indexname = 'catalog_read_offer_prices_sales'`.execute(db)).rows[0]!;
     assert.match(index.indexdef, /\(currency, standard_product_id, sold_count DESC NULLS LAST, price, shop_id, product_id\) INCLUDE \(captured_at\) WHERE available/);
-    assert.ifError((await migrator.migrateTo(previous)).error);
+    await migration.down(db as Kysely<unknown>);
     assert.deepEqual(await objects(), originalObjects);
     assert.deepEqual(await Promise.all(sourceTables.map(snapshot)), snapshots);
     assert.deepEqual((await sql`select * from catalog_projection_changes order by id`.execute(db)).rows, afterEvents);
@@ -312,7 +310,7 @@ describe('catalog sales projection', { skip: !process.env.TEST_DATABASE_URL, con
       and column_name in ('sales_winner_id', 'sales_count', 'sales_price')`.execute(db)).rows.length, 0);
     assert.equal((await sql`select 1 from pg_indexes
       where schemaname = ${schema} and indexname = 'catalog_read_offer_prices_sales'`.execute(db)).rows.length, 0);
-    assert.ifError((await migrator.migrateTo(migration)).error);
+    await migration.up(db as Kysely<unknown>);
     await publish();
     assert.deepEqual(await totals('catalog_read_shop_totals', archived), []);
     assert.deepEqual(await totals('catalog_read_membership_totals', membershipOnly), []);

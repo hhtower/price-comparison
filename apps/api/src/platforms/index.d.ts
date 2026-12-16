@@ -62,6 +62,7 @@ export interface CrawlOptions {
   maxSettlementProducts?: number;
   signal?: AbortSignal;
   settlementProductIds?: ReadonlySet<string>;
+  excludedListingIds?: (listings: readonly CrawlProduct[]) => Promise<ReadonlySet<string>>;
   needsSettlement?: (product: CrawlProduct, quantity: number) => boolean;
   /** Admit one complete product verification; may defer the remaining batch before work begins. */
   beforeSettlement?: () => void;

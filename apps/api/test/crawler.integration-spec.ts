@@ -109,6 +109,30 @@ describe('complete shop snapshot synchronization', () => {
     return (await new CatalogRepository(database).search({ tags: [], limit: 100 })).items.flatMap(item => item.offers.map(offer => offer.productId));
   };
 
+  test('order warnings skip intake and retire only the affected listing until a clean crawl', async () => {
+    const store = await shop();
+    const description = '<p>不要下单，具体类型与库存以下方为准</p>';
+    const valid = listing('valid');
+    const other = { ...listing('other'), description: '已开通请勿下单' };
+    await refresh(store.id, [{ ...listing('bait', valid.name, 0.02), description }, valid, other]);
+    const products = () => database.selectFrom('products').selectAll().where('shop_id', '=', store.id).orderBy('external_id').execute();
+    assert.deepEqual((await products()).map(row => row.external_id), ['other', 'valid']);
+    const original = (await products())[1]!;
+    const outbox = () => database.selectFrom('standardization_outbox').select('status').where('product_id', '=', original.id).execute();
+    assert.deepEqual(await outbox(), [{ status: 'queued' }]);
+    await refresh(store.id, [{ ...valid, description, price: 0.02 }, other]);
+    const [unaffected, retired] = await products();
+    assert.equal(unaffected!.deleted_at, null);
+    assert.ok(retired!.deleted_at);
+    assert.equal(retired!.content_version, original.content_version);
+    assert.deepEqual(await outbox(), [{ status: 'cancelled' }]);
+    const offers = await database.selectFrom('offers').select('price').where('product_id', '=', original.id).execute();
+    assert.deepEqual(offers.map(row => Number(row.price)), [10]);
+    await refresh(store.id, [valid, other]);
+    assert.equal((await products())[1]!.deleted_at, null);
+    assert.ok((await outbox()).some(row => row.status === 'queued'));
+  });
+
   test('shared redirect transport preserves shop and product IDs across unknown public hosts and rejects private targets without changing offers', async () => {
     const s = await shop();
     await refresh(s.id, [listing('redirected')]);
@@ -1199,7 +1223,7 @@ describe('complete shop snapshot synchronization', () => {
       if (url.pathname.endsWith('/commodityDetail')) {
         const id = Number(url.searchParams.get('commodityId'));
         return json({ id, name: `Snapshot P${id}`, status: 1, inventory_hidden: 0, minimum: 1, maximum: 0,
-          draft_status: 0, only_user: 0, purchase_count: 0, config: {}, description: '', order_sold: incomplete ? 100000 : 100 });
+          draft_status: 0, only_user: 0, purchase_count: 0, config: {}, description: incomplete && id === 1 ? '禁止购买' : '', order_sold: incomplete ? 100000 : 100 });
       }
       if (url.pathname.endsWith('/stock')) return json({ stock: 1, stock_state: 1 });
       if (url.pathname.endsWith('/valuation')) return json({ price: reportTotal ? '12.00' : '10.00' });
@@ -1221,7 +1245,7 @@ describe('complete shop snapshot synchronization', () => {
     await handler(job);
     const run = await database.selectFrom('fetch_runs').select(['status', 'item_count', 'crawl_metrics']).where('id', '=', job.id).executeTakeFirstOrThrow();
     assert.equal(run.status, 'succeeded');
-    assert.equal(Number(run.item_count), 18);
+    assert.equal(Number(run.item_count), 17);
     assert.equal((run.crawl_metrics as { list: { partial: boolean } }).list.partial, true);
     assert.deepEqual((await database.selectFrom('shops').select('shop_rating').where('id', '=', s.id).executeTakeFirstOrThrow()).shop_rating,
       ratingBefore.shop_rating);
@@ -1229,6 +1253,11 @@ describe('complete shop snapshot synchronization', () => {
       .select(['p.external_id', 'p.deleted_at', 'o.is_stale', 'o.price']).where('p.shop_id', '=', s.id).execute();
     assert.equal(offers.length, 30);
     for (const offer of offers) {
+      if (Number(offer.external_id) === 1) {
+        assert.ok(offer.deleted_at);
+        assert.equal(Number(offer.price), 10);
+        continue;
+      }
       assert.equal(offer.deleted_at, null);
       assert.equal(offer.is_stale, false);
       assert.equal(Number(offer.price), Number(offer.external_id) >= 13 && Number(offer.external_id) <= 24 ? 10 : 12);

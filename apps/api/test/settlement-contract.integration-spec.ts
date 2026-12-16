@@ -90,7 +90,7 @@ test('settlement migrations roll back and reapply without dropping projection de
       'catalog_read_offers_offers_changed()'::regprocedure) order by p.proname`.execute(db)).rows;
   const original = await snapshot();
   await sql`create view settlement_projection_consumer as select product_id from catalog_read_offers`.execute(db);
-  assert.ifError((await migrator.migrateToLatest()).error);
+  assert.ifError((await migrator.migrateTo('080_shop_crawl_keys_20261211')).error);
   assert.ifError((await migrator.migrateTo('056_verified_price_history_20261124')).error);
   assert.deepEqual(await snapshot(), original);
   assert.ifError((await migrator.migrateToLatest()).error);
@@ -115,12 +115,13 @@ for (const hasHistoryKind of [false, true]) test(`058 normalizes an already migr
       select product_id, standard_product_id, content_version, name, spec, 1, currency, quantity,
         'Card', 'estimated', verified_at - interval '1 second' from offer_price_history`.execute(db);
   }
-  assert.ifError((await migrator.migrateToLatest()).error);
+  assert.ifError((await migrator.migrateTo('058_settlement_data_contract_20261124')).error);
   const historyBeforeRollback = (await sql`select * from offer_price_history order by id`.execute(db)).rows;
   assert.ifError((await migrator.migrateTo('057_settlement_kind_20261124')).error);
   assert.deepEqual((await sql`select * from offer_price_history order by id`.execute(db)).rows, historyBeforeRollback);
-  assert.ifError((await migrator.migrateToLatest()).error);
+  assert.ifError((await migrator.migrateTo('058_settlement_data_contract_20261124')).error);
   assert.deepEqual((await sql`select * from offer_price_history order by id`.execute(db)).rows, historyBeforeRollback);
+  assert.ifError((await migrator.migrateToLatest()).error);
   for (const stock of [4, 2]) {
     await sql`update offers set stock_quantity = ${stock} where product_id = ${actual}::bigint`.execute(db);
     assert.equal((await sql<{ stock: number }>`select stock_quantity::int as stock from catalog_read_offer_prices

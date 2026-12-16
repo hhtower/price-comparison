@@ -72,6 +72,17 @@ async function reserve(job: { id: bigint; batches: readonly { id: bigint }[] }) 
   return { id, claim: { workerId: 'test', attempt: 1n, token: 'test-claim' } };
 }
 
+test('order warnings exclude existing products from requests, new jobs and backfill', async () => {
+  const product = await seed();
+  await catalog();
+  const job = await repository.createJob({ model: 'mock', productIds: [product.id] });
+  const request = await reserve(job);
+  await db.updateTable('products').set({ source_description: '不要下单' }).where('id', '=', product.id).execute();
+  assert.equal(await repository.reserveBatchRequest(request.id, request.claim), 'skipped');
+  assert.equal(Number((await repository.createJob({ model: 'mock', productIds: [product.id] })).total), 0);
+  assert.equal((await repository.backfillMissingResults({ model: 'mock' })).productIds.includes(String(product.id)), false);
+});
+
 test('identity creation includes missing, sold-out and stale latest quotes', async () => {
   const missing = await seed(), sold = await seed(), stale = await seed(), available = await seed();
   await quote(sold.id, true, new Date(Date.now() - 10_000));

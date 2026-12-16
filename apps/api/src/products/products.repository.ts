@@ -4,6 +4,7 @@ import { validateProductTags } from './product-tags.js';
 import { advanceAdminDisplayRevision } from '../admin/membership-tag-edit.js';
 import { sql, type Kysely, type Selectable, type Updateable } from 'kysely';
 import { DATABASE } from '../database/database.providers.js';
+import type { CrawlProduct } from '../platforms/index.js';
 import { recordManualDecisions, recordSourceChangeReuse, suppressManualDecisionTrigger } from '../standardization/decision-history.js';
 import { jsonb, type DatabaseSchema, type JsonValue, type ProductTable } from '../database/types.js';
 import { bumpCatalogVersion, recordCandidateCatalogChanges } from '../catalog/catalog-version.repository.js';
@@ -26,6 +27,9 @@ import {
 } from '../standardization/fingerprint.js';
 
 export type Product = Selectable<ProductTable>;
+
+const orderBlocksRestore = sql<boolean>`p.deletion_source = 'order_blocked' or catalog_order_blocked(p)`.as('orderBlocked');
+const orderBlockedMessage = '禁购商品需重新采集确认后恢复';
 
 export interface ProductUpsert {
   readonly shopId: bigint;
@@ -74,6 +78,21 @@ export function productMapKey(shopId: bigint, externalId: string): string {
 @Injectable()
 export class ProductsRepository {
   constructor(@Inject(DATABASE) private readonly database: Kysely<DatabaseSchema>) {}
+
+  async blockedListings(items: readonly (CrawlProduct | ProductUpsert)[]): Promise<Set<string>> {
+    if (!items.length) return new Set();
+    const candidates = items.map(item => {
+      const data = item.sourceData;
+      const source = data && typeof data === 'object' && !Array.isArray(data) ? data : undefined;
+      return { external_id: String(item.externalId), name: item.name, source_name: item.sourceName, spec: item.spec,
+        source_description: item.description, source_data: { content: source?.content,
+          evidence: item.description ? undefined : source?.evidence ?? source?.description } };
+    });
+    const { rows } = await sql<{ external_id: string }>`select external_id
+      from jsonb_populate_recordset(null::products, ${JSON.stringify(candidates)}::jsonb) product
+      where catalog_order_blocked(product)`.execute(this.database);
+    return new Set(rows.map(row => row.external_id));
+  }
 
   /** Upsert crawler rows against one caller-owned transaction and classify content changes. */
   async upsertFetchedProducts(
@@ -178,6 +197,7 @@ export class ProductsRepository {
     if (input.length === 0) return new Map();
     const keys = input.map((item) => productMapKey(item.shopId, item.externalId));
     if (new Set(keys).size !== keys.length) throw new Error('duplicate product key in batch');
+    if ((await this.blockedListings(input)).size) throw new DomainConflictError('ORDER_BLOCKED', '不能导入明确禁止下单的商品');
     const inputByKey = new Map(input.map(item => [productMapKey(item.shopId, item.externalId), item]));
     const orderedInput = [...inputByKey.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, item]) => item);
     return this.database.transaction().execute(async (transaction) => {
@@ -205,6 +225,7 @@ export class ProductsRepository {
         const changed = inserted || previous!.content_version !== row.content_version;
         if (!changed) return [];
         if (!inserted && changed) changedProducts.push(previous!);
+        if (row.deleted_at) return [];
         return [{
           product_id: row.id, shop_id: row.shop_id, content_version: row.content_version,
           fingerprint: row.content_fingerprint,
@@ -360,9 +381,10 @@ export class ProductsRepository {
   async restore(id: bigint): Promise<Product | undefined> {
     return this.database.transaction().execute(async (transaction) => {
       await lockProductRowNames(transaction, [id]);
-      const blocked = await transaction.selectFrom('products as p').select('p.id').where('p.id', '=', id)
-        .where(hasBlockingProductNameDeletion('p')).executeTakeFirst();
-      if (blocked) throw new DomainConflictError('PRODUCT_NAME_DELETED', '存在已删除的同名商品，不能单独恢复');
+      const product = await transaction.selectFrom('products as p').select([hasBlockingProductNameDeletion('p').as('blocked'), orderBlocksRestore])
+        .where('p.id', '=', id).executeTakeFirst();
+      if (product?.orderBlocked) throw new DomainConflictError('ORDER_BLOCKED', orderBlockedMessage);
+      if (product?.blocked) throw new DomainConflictError('PRODUCT_NAME_DELETED', '存在已删除的同名商品，不能单独恢复');
       const row = await transaction.updateTable('products').set({ deleted_at: null, deletion_source: null, updated_at: new Date() }).where('id', '=', id).where('deleted_at', 'is not', null).returningAll().executeTakeFirst();
       if (row) {
         await bumpCatalogVersion(transaction);
@@ -376,10 +398,11 @@ export class ProductsRepository {
     const productIds = [...new Set(ids)];
     return this.database.transaction().execute(async transaction => {
       await lockProductRowNames(transaction, productIds);
-      const deleted = await transaction.selectFrom('products as p').select(['p.id', hasBlockingProductNameDeletion('p').as('blocked')])
+      const deleted = await transaction.selectFrom('products as p').select(['p.id', hasBlockingProductNameDeletion('p').as('blocked'), orderBlocksRestore])
         .where('p.id', 'in', productIds).where('p.deleted_at', 'is not', null).orderBy('p.id').forUpdate('p').execute();
       const blockedIds = new Set(deleted.filter(product => product.blocked).map(product => product.id));
-      const restorable = deleted.filter(product => !product.blocked).map(product => product.id);
+      const orderBlockedIds = new Set(deleted.filter(product => product.orderBlocked).map(product => product.id));
+      const restorable = deleted.filter(product => !product.blocked && !product.orderBlocked).map(product => product.id);
       if (restorable.length) {
         await transaction.updateTable('products').set({ deleted_at: null, deletion_source: null, updated_at: new Date() })
           .where('id', 'in', restorable).execute();
@@ -389,7 +412,7 @@ export class ProductsRepository {
       return {
         success: productIds.filter(id => restoredIds.has(id)).map(String),
         failures: productIds.filter(id => !restoredIds.has(id)).map(id => ({ id: String(id),
-          reason: blockedIds.has(id) ? '存在已删除的同名商品，不能单独恢复' : '商品不存在或未删除' })),
+          reason: orderBlockedIds.has(id) ? orderBlockedMessage : blockedIds.has(id) ? '存在已删除的同名商品，不能单独恢复' : '商品不存在或未删除' })),
       };
     });
   }

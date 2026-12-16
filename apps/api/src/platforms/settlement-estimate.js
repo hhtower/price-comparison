@@ -78,7 +78,10 @@ export function withSettlementEstimates(adapter) {
       const products = await adapter.crawl(page, shop, reader.fetch, {
         ...options, onSettlementResult: result => outcomes.set(result.externalId, result),
       });
-      return finish(shop, products, options, outcomes, reader);
+      const excluded = await options.excludedListingIds?.(products);
+      if (!excluded?.size) return finish(shop, products, options, outcomes, reader);
+      for (const id of excluded) outcomes.delete(id);
+      return finish(shop, products.filter(product => !excluded.has(String(product.externalId))), options, outcomes, reader);
     },
     async settle(shop, products, fetchImpl, options = {}) {
       options.signal?.throwIfAborted();

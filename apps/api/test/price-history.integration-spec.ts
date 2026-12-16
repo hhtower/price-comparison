@@ -63,6 +63,60 @@ async function quote(id = product, price = '10.30', at = '2026-10-13T12:00:00Z',
 }
 async function points(productId?: string, currency = 'CNY') { return (await history.get(String(standard), productId, currency)).points; }
 
+test('order warnings keep bait prices out of daily minima after sales resume', async () => {
+  const migration = await import('../src/database/migrations/082_order_warnings_20261216.js');
+  await migration.down(db as Kysely<unknown>);
+  await quote(await addProduct('正常报价'), '12.00');
+  await db.updateTable('products').set({ source_description: '请勿下单' }).where('id', '=', product).execute();
+  const offer = await quote(product, '0.01');
+  await migration.up(db as Kysely<unknown>);
+  assert.deepEqual((await points()).map(point => point.price), ['12.00']);
+  assert.deepEqual(await points(String(product)), []);
+  await db.updateTable('products').set({ source_description: '', content_version: 2n, deleted_at: null, deletion_source: null }).where('id', '=', product).execute();
+  await db.updateTable('offers').set({ settlement_price: '9.50', settlement_total_amount: '9.50',
+    settlement_verified_at: new Date('2026-10-14T10:00:00Z') }).where('id', '=', offer.id).execute();
+  assert.deepEqual((await points()).map(point => point.price), ['12.00', '9.50']);
+});
+
+test('order warnings backfill sparse IDs across empty and full batches without changing the timeout', async () => {
+  const migration = await import('../src/database/migrations/082_order_warnings_20261216.js');
+  await db.transaction().execute(async (transaction: Kysely<DatabaseSchema>) => {
+    const database = transaction as Kysely<unknown>;
+    await migration.down(database);
+    const timeout = async () => (await sql`show statement_timeout`.execute(transaction)).rows;
+    const original = await timeout();
+    await sql`insert into products (id, shop_id, external_id, name, normalized_key, url, source_description)
+      select 9007199254740993::bigint + seq * 41, ${shop}, seq::text, '会员', 'vip', '',
+        case when seq <= 501 or seq = 1601 then '不要下单' else '请勿重复下单' end
+      from generate_series(1, 1601) seq`.execute(transaction);
+    await migration.up(database);
+    assert.deepEqual(await timeout(), original);
+    const blocked = await transaction.selectFrom('products').select('external_id').where('deletion_source', '=', 'order_blocked')
+      .whereRef('excluded_content_version', '=', 'content_version').orderBy('id').execute();
+    assert.deepEqual(blocked.map(row => Number(row.external_id)), [...Array.from({ length: 501 }, (_, index) => index + 1), 1601]);
+  });
+});
+
+test('order warnings migrate existing offers and roll back without deleting source data', async () => {
+  const migration = await import('../src/database/migrations/082_order_warnings_20261216.js');
+  const database = db as Kysely<unknown>;
+  const visible = () => db.selectFrom('catalog_read_offers').select('product_id').where('product_id', '=', product).executeTakeFirst();
+  await migration.down(database);
+  await db.updateTable('products').set({ source_description: '不要下单，具体类型与库存以下方为准' }).where('id', '=', product).execute();
+  await quote(product, '0.02');
+  await quote(await addProduct('同价正常商品'), '0.02');
+  assert.ok(await visible());
+  await migration.up(database);
+  assert.equal(await visible(), undefined);
+  assert.deepEqual((await points()).map(point => point.name), ['同价正常商品']);
+  await migration.down(database);
+  assert.ok(await visible());
+  assert.equal((await db.selectFrom('offer_price_history').select('id').execute()).length, 2);
+  await migration.up(database);
+  await db.updateTable('products').set({ source_description: '', content_version: 2n, deleted_at: null, deletion_source: null }).where('id', '=', product).execute();
+  assert.deepEqual(await points(String(product)), []);
+});
+
 test('records inserts and re-verifications atomically without treating cached refreshes as new history', async () => {
   const offer = await quote();
   await db.updateTable('offers').set({ captured_at: new Date('2026-10-14T10:00:00Z') }).where('id', '=', offer.id).execute();

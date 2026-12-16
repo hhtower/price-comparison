@@ -79,7 +79,7 @@ export async function softDeleteProductNames(
       updated_at: sql`now()`,
     })
     .where('p.deleted_at', 'is', null)
-    .where(eb => source === 'crawler_missing' ? eb('p.id', 'in', ids) : eb.or([eb('p.id', 'in', ids), sql<boolean>`${normalizedProductName('p.name')} <> '' and ${normalizedProductName('p.name')} in
+    .where(eb => source === 'crawler_missing' || source === 'order_blocked' ? eb('p.id', 'in', ids) : eb.or([eb('p.id', 'in', ids), sql<boolean>`${normalizedProductName('p.name')} <> '' and ${normalizedProductName('p.name')} in
       (select ${normalizedProductName('raw_name')} from unnest(${names}::text[]) names(raw_name))`]))
     .returning('p.id').execute();
   await cancelDeletedProductOutbox(db, rows.map(row => row.id));
@@ -92,7 +92,7 @@ export async function restoreCrawlerProducts(db: Kysely<DatabaseSchema>, ids: re
     .set({ deleted_at: null, deletion_source: null, updated_at: sql`now()` })
     .where('id', 'in', ids)
     .where('deleted_at', 'is not', null)
-    .where('deletion_source', '=', 'crawler_missing')
+    .where('deletion_source', 'in', ['crawler_missing', 'order_blocked'])
     .where(sql<boolean>`not ${hasBlockingProductNameDeletion('products')}`)
     .returning('id')
     .execute();
