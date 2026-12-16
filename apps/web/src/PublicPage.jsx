@@ -10,7 +10,7 @@ import { usePageAnalytics } from './usePageAnalytics.js';
 import { trackUsage } from './analytics.js';
 import { keepPreviousData, QueryClient, QueryClientProvider, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CATALOG_PLATFORMS, groupCatalogPlatforms, normalizeCatalogPlatform } from '@price-comparison/catalog/platform-groups';
-import { MAX_DURATION_DAYS, minimumDaysDimension, normalizeCatalogFilter, parseCatalogSearch, tagValueKey } from '@price-comparison/catalog/purchase-attributes';
+import { ANTIGRAVITY_SUPPORT, ANTIGRAVITY_SUPPORT_PATTERN, MAX_DURATION_DAYS, minimumDaysDimension, normalizeCatalogFilter, parseCatalogSearch, parseOfferSearch, tagValueKey } from '@price-comparison/catalog/purchase-attributes';
 import { PURCHASE_GUIDE_FIELDS } from '@price-comparison/catalog/purchase-guide-content';
 import { FilterRow, SearchFilterRow } from './components/PurchaseFilterRow.jsx';
 import { standardProductDisplayName } from '@price-comparison/catalog/catalog-display';
@@ -61,7 +61,7 @@ function membershipSearch(query, enabled, identity, allowTeam = isTeamMembership
 }
 
 function matchingProducts(products, query, platform) {
-  const words = parseCatalogSearch(membershipSearch(query, true, undefined, true).text).text.toLowerCase().split(/\s+/u).filter(Boolean);
+  const words = parseOfferSearch(membershipSearch(query, true, undefined, true).text).text.toLowerCase().split(/\s+/u).filter(Boolean);
   return products.filter(item => (platform === '全部' || normalizeCatalogPlatform(item.platform || '') === platform)
     && words.every(word => formatStandardName(item.name).toLowerCase().includes(word)));
 }
@@ -248,6 +248,7 @@ function searchIntentTags(query) {
 
 function removeSearchIntent(query, tag) {
   const expressions = {
+    supported_client: { antigravity: ANTIGRAVITY_SUPPORT_PATTERN },
     sms_verification: { verified: /已接码|已接马|verified[ \t]+sms|sms[ \t]+verified/iu, unverified: /未接码|未接马|unverified[ \t]+sms|sms[ \t]+unverified/iu },
     subscription_override: /不可覆盖(?:现有)?订阅|不覆盖(?:现有)?订阅/iu,
     duration: /[0-9]+(?:[.][0-9]+)?\s*(?:分钟|小时|个月|月|年|天|日|周|minutes?|hours?|days?|weeks?|months?|years?)/giu,
@@ -512,9 +513,10 @@ function readDetailSearch(params, item) {
   const membership = membershipSearch(query, item.isAiMembership && params.get('searchMode') !== 'literal', item.identity);
   // Preserve inherited purchase intent as visible filters; new detail searches stay literal.
   const literal = params.get('searchMode') === 'literal' || item.isAiMembership && membershipNegation.test(query);
-  const parsed = literal ? { text: query, tags: [] } : parseCatalogSearch(membership.text);
+  const parsed = literal ? { text: query, tags: [] } : parseOfferSearch(membership.text);
   const explicitNames = new Set([...tags].map(key => JSON.parse(key).name));
   const inferred = parsed.tags.filter(tag => !explicitNames.has(tag.name));
+  if (parsed.antigravity && item.identity?.product === 'gemini' && item.identity.tier !== 'tutorial') inferred.push(ANTIGRAVITY_SUPPORT);
   return { keyword: [parsed.text, params.get('shopQuery')].filter(Boolean).join(' ').slice(0, 500),
     tags: [...new Set([...tags, ...inferred.map(tagKey)])], invalidFilters,
     offerSort: ['price', 'priceDesc', 'updated', 'sales'].includes(params.get('offerSort')) ? params.get('offerSort') : 'price',

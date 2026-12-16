@@ -3,6 +3,7 @@ export interface ProductDisplayIdentity { readonly family: string; readonly prod
 const PRODUCTS: Record<string, readonly [string, string]> = {
   chatgpt: ['openai', 'ChatGPT'], codex: ['openai', 'Codex'], claude: ['anthropic', 'Claude'],
   gemini: ['google', 'Gemini'], google: ['google', 'Google'], grok: ['xai', 'Grok'],
+  antigravity_account: ['google', '反重力账号'],
   cursor: ['cursor', 'Cursor'], github: ['github', 'GitHub'], apple: ['apple', 'Apple'],
   perplexity: ['perplexity', 'Perplexity'], manus: ['manus', 'Manus'], suno: ['suno', 'Suno'],
   spotify: ['spotify', 'Spotify'], youtube: ['youtube', 'YouTube'], telegram: ['telegram', 'Telegram'],
@@ -19,7 +20,7 @@ const SERVICES: Record<string, readonly [string, string]> = {
   codex_referral_service: ['openai', 'Codex 邀请奖励服务'],
   claude_kyc: ['anthropic', 'Claude KYC 认证服务'],
   claude_kyc_link_extraction: ['anthropic', 'Claude KYC 链接提取服务'],
-  antigravity_activation_service: ['google', 'Antigravity 激活服务'],
+  antigravity_activation_service: ['google', '反重力激活服务'],
   mail_receive_service_mixed_domains: ['microsoft', '微软邮箱收件服务'],
   icloud_mail: ['apple', 'iCloud 隐私邮箱收件服务'],
   domain_email: ['email', '通用域名邮箱收件服务'], receive_credits: ['email', '邮箱收件额度充值'],
@@ -104,6 +105,9 @@ function ownValue<T>(values: Record<string, T>, key: string): T | undefined {
 }
 
 export const CATALOG_PRODUCT_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  'google/antigravity_account/standard': ['反重力账号', 'Antigravity 账号', 'Anti Gravity 账号', '反重力资格普号', '反重力成品号'],
+  'google/antigravity_activation_service/standard': ['反重力激活服务', 'Antigravity 激活服务', 'Anti Gravity 激活服务'],
+  'google/gemini/tutorial': ['Google Gemini／Veo／反重力使用教程', 'Google Gemini／Veo／Antigravity 使用教程', '反重力教程', 'Anti Gravity 教程'],
   'openai/chatgpt/team_5x': ['ChatGPT Premium', 'ChatGPT Team Premium', 'ChatGPT Business Premium',
     'ChatGPT Team 5x', 'ChatGPT Team5x', 'ChatGPT Team 10x', 'ChatGPT Team10x', 'ChatGPT Business 5x', 'ChatGPT Business 10x'],
   'anthropic/claude/max_5x': ['Claude Max', 'Claude Max 5x', 'Claude Max 100'],
@@ -158,7 +162,7 @@ export function canonicalProductDisplayName(identity: ProductDisplayIdentity): s
 export function standardProductDisplayName(name: string): string {
   const normalized = name.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
   for (const aliases of Object.values(CATALOG_PRODUCT_ALIASES))
-    if (aliases.some(alias => alias.toLowerCase() === normalized)) return aliases[0]!;
+    if (aliases.some(alias => alias.normalize('NFKC').toLowerCase() === normalized)) return aliases[0]!;
   if (/^(?:X Premium(?: Plus|\+)?|SuperGrok|Grok Heavy)$/u.test(name)) return `${name}（旧版）`;
   const pro = name.match(/^ChatGPT\s+Pro\s*(5|10|20|25|50)\s*[x×倍]$/iu);
   if (pro) return `ChatGPT Pro ${{ '5': 100, '10': 100, '20': 200, '25': 500, '50': 500 }[pro[1]!]}`;

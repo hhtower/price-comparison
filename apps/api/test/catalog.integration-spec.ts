@@ -19,6 +19,8 @@ import { defaultQuotePolicy } from '../src/catalog/quote-policy.js';
 import { mergeShopObservation, summarizeProductSales } from '../src/shops/shop-rating.js';
 import { up as upgradeShopSalesRating, down as downgradeShopSalesRating } from '../src/database/migrations/073_shop_product_sales_rating_20261203.js';
 import { publishNextCatalogChange } from '../src/catalog/catalog-projection.js';
+import { up as addAntigravityAccount } from '../src/database/migrations/084_antigravity_account_20261216.js';
+import { buildCanonicalStandardKey } from '../src/standardization/canonical-key.js';
 import { TEXT_REVIEW_VERSION } from '../src/shops/shop-text-review.js';
 import { AdminRepository } from '../src/admin/admin.repository.js';
 import { up as addSoldCount, down as removeSoldCount } from '../src/database/migrations/072_offer_sold_count_20261203.js';
@@ -395,6 +397,54 @@ describe('catalog SQL read model', () => {
       assert.ok(!(await service.getFacets({ q })).tagFacets.some(tag => tag.name === 'access_channel'));
       assert.equal((await service.getCatalog({ q, standardProductId: String(standardTwo) })).total, 0);
     }
+  });
+
+  test('Antigravity account migration preserves quarantine and separates tutorials', async () => {
+    await database.updateTable('standard_products').set({ name: 'Gemini 教程', canonical_family: 'google', canonical_product: 'gemini', canonical_tier: 'tutorial' }).where('id', '=', standardOne).execute();
+    await database.updateTable('standard_product_members').set({ publication_state: 'quarantined' }).where('product_id', '=', productTwo).execute();
+    await addAntigravityAccount(database);
+    await addAntigravityAccount(database);
+    const accounts = await database.selectFrom('standard_products').select(['id', 'name', 'standard_key']).where('canonical_product', '=', 'antigravity_account').execute();
+    assert.equal(accounts.length, 1);
+    const account = accounts[0]!;
+    assert.equal(account.name, '反重力账号');
+    assert.equal(account.standard_key, buildCanonicalStandardKey({ family: 'google', product: 'antigravity_account', tier: 'standard' }));
+    const service = new CatalogService(repository, createCache());
+    assert.equal((await service.getCatalog({ q: '反重力账号' })).total, 0);
+    await database.updateTable('standard_product_members').set({ publication_state: 'published', standard_product_id: account.id }).where('product_id', '=', productTwo).execute();
+    await publishChanges();
+    assert.equal((await repository.search(normalizeCatalogQuery({ q: '反重力账号' }))).items[0]?.id, String(account.id));
+    assert.equal((await service.getCatalog({ q: 'Anti Gravity 教程' })).items[0]?.id, String(standardOne));
+    assert.equal((await service.getCatalog({ q: '反重力' })).total, 2);
+  });
+
+  test('Antigravity search separates services from confirmed Gemini support before pricing', async () => {
+    await database.updateTable('standard_products').set({ name: 'Gemini Pro', canonical_family: 'google', canonical_product: 'gemini', canonical_tier: 'pro' }).where('id', '=', standardOne).execute();
+    await database.updateTable('standard_products').set({ name: 'Antigravity 激活服务', canonical_family: 'google', canonical_product: 'antigravity_activation_service', canonical_tier: 'standard' }).where('id', '=', standardTwo).execute();
+    await database.updateTable('products').set({ name: 'Gemini Pro 支持反重力' }).where('id', '=', productOne).execute();
+    for (const name of ['不包反重力', 'Antigravity 已封', '仅网页', '反重力', '不支持 Anti Gravity', '支持反重力 但反重力不可用']) {
+      await addSku(shopOne, name, '1');
+    }
+    await publishChanges();
+    const service = new CatalogService(repository, createCache());
+    const tag = { name: 'supported_client', value: 'antigravity' };
+    for (const q of ['反重力', 'Antigravity', 'Anti Gravity']) {
+      const page = await service.getCatalog({ q });
+      assert.equal(page.offerTotal, 2, q);
+      assert.equal(page.items.find(item => item.id === String(standardTwo))?.name, '反重力激活服务');
+      const gemini = page.items.find(item => item.id === String(standardOne))!;
+      assert.equal(gemini.minPrice, '10.00');
+      assert.ok(gemini.offers[0]!.tags.some(entry => entry.value === tag.value));
+    }
+    assert.equal((await service.getCatalog({ q: '反重力激活' })).items[0]?.id, String(standardTwo));
+    assert.ok((await service.getFacets({ q: 'Gemini' })).tagFacets.some(entry => entry.value === tag.value));
+    for (const query of [{ q: 'Gemini Pro 反重力' }, { q: '支持反重力' }, { tag }]) {
+      assert.equal((await service.getCatalog(query)).offerTotal, 1);
+    }
+    const detail = await service.getCatalog({ tag, standardProductId: String(standardOne), detailKind: 'offers' });
+    assert.deepEqual(detailOffers(detail.items[0]!).map(offer => offer.productId), [String(productOne)]);
+    await database.updateTable('products').set({ spec: '不保证反重力' }).where('id', '=', productOne).execute();
+    assert.equal((await repository.search({ tags: [tag], limit: 20 })).offerTotal, 0);
   });
 
   test('current and legacy plan searches share the existing products and offers', async () => {

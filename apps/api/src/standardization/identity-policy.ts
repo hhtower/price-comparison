@@ -2,7 +2,7 @@ import { canonicalizeMatchText } from './fingerprint.js';
 import { EXPLICIT_SALE, saleEvidenceView } from './sale-evidence.js';
 import { visibleEvidenceText } from './evidence-text.js';
 
-export const IDENTITY_POLICY_VERSION = 'catalog-identity-20261216-v38';
+export const IDENTITY_POLICY_VERSION = 'catalog-identity-20261216-v39';
 
 export interface Identity { family: string; product: string; tier: string }
 
@@ -23,6 +23,7 @@ export const FINITE_CATALOG: Readonly<Record<string, readonly string[]>> = {
   'google/gemini': [...TIERS.gemini!, 'tutorial'], 'google/google_sms': ['standard'],
   'google/gcp_account': ['standard'], 'google/voice': ['standard'],
   'google/student_verification': ['standard'], 'google/antigravity_activation_service': ['standard'],
+  'google/antigravity_account': ['standard'],
   'google/ad': ['grant'], 'youtube/youtube': ['individual', 'family', 'tutorial'],
   'xai/grok': ['free', 'plus', 'premium', 'super', 'ultra', 'supergrok', 'heavy'],
   'cursor/cursor': ['free', 'pro', 'pro_plus', 'ultra'], 'cursor/cursor_sms': ['standard'],
@@ -474,6 +475,8 @@ export function assessProductEvidence(evidence: Record<string, unknown>, format:
   const name = typeof evidence.name === 'string' ? (format === 'raw' ? visibleEvidenceText(evidence.name) : evidence.name) : '';
   const credits = codexCreditDeclaration(name);
   if (credits) return { kind: 'other', identity: credits, rules: ['explicit_codex_credits'] };
+  if (isAntigravityAccount(name, evidence)) return { kind: 'account', rules: ['explicit_antigravity_account'],
+    identity: { family: 'google', product: 'antigravity_account', tier: 'standard' } };
   evidence = saleEvidenceView(evidence, format);
   if (TIME_EXTENSION_CARD.test(evidenceText({ name: evidence.name, spec: evidence.spec })))
     return { kind: 'other', rules: ['non_account_product', 'time_extension_card'] };
@@ -699,9 +702,17 @@ export function explicitIdentityConflict(input: Identity, evidence: Record<strin
     && (full.rules.includes('registration_only_mailbox') || (full.identity?.family === 'openai' && full.identity.product === 'chatgpt'))) {
     return 'The mailbox is used to register the account being sold';
   }
-  if (title?.rules.some(rule => ['conflicting_brands', 'conflicting_plans', 'conflicting_multipliers'].includes(rule))
+  if (full.rules.includes('explicit_antigravity_account') || title?.rules.some(rule => ['conflicting_brands', 'conflicting_plans', 'conflicting_multipliers'].includes(rule))
     || full.identity && full.rules.includes('explicit_brand')) return identityEvidenceConflict(input, evidence, format);
   return null;
+}
+
+function isAntigravityAccount(name: string, evidence: Record<string, unknown>): boolean {
+  const title = canonicalizeMatchText(name);
+  if (!sellsAntigravityAccount(title, evidence)) return false;
+  const offer = canonicalizeMatchText([title, evidence.spec].join(' '));
+  return !NON_ACCOUNT.test(offer) && !/代过|代扫|代验|激活服务|代充|充值|车位|席位|家庭组(?:会员|订阅)|chatgpt|claude|(?:gemini|google\s*ai|反重力|anti[ -]?gravity)\s*(?:plus|pro|ultra)|(?:不含|不提供|不交付|不卖)账号/u.test(offer)
+    && !/(?:不包|不保|不支持|不含|不带|不提供)\s*(?:反重力|anti[ -]?gravity)|(?:反重力|anti[ -]?gravity).{0,5}(?:已封|被封|不可用|无法使用)/u.test(offer);
 }
 
 function sellsAntigravityAccount(title: string, evidence: Record<string, unknown>): boolean {
@@ -716,6 +727,9 @@ function sellsAntigravityAccount(title: string, evidence: Record<string, unknown
 function titleIdentityConstraint(identity: Identity, evidence: Record<string, unknown>, format: 'raw' | 'text'): string | null {
   const rawTitle = typeof evidence.name === 'string' ? (format === 'raw' ? visibleEvidenceText(evidence.name) : evidence.name) : '';
   const title = rawTitle.normalize('NFKC').toLowerCase();
+  if (identity.family === 'google' && identity.product === 'antigravity_account' && !isAntigravityAccount(title, evidence)) {
+    return 'The offer does not establish a standalone Antigravity account';
+  }
   if (identity.family === 'google' && identity.product === 'email' && sellsAntigravityAccount(title, evidence)) {
     return 'The offer sells an Antigravity account or verified access';
   }
@@ -800,7 +814,7 @@ export function identityEvidenceConflict(input: Identity, evidence: Record<strin
     // Tutorial bodies discuss other tools/payment platforms; the subject in
     // the sale title takes priority over those incidental references.
     const subjectsIn = (value: string) => Object.entries(BRAND_MARKERS).filter(([product, pattern]) => pattern.test(value) ||
-      (product === 'gemini' && /(?<![a-z])antigravity(?![a-z])/u.test(value)) ||
+      (product === 'gemini' && /反重力|(?<![a-z])anti[ -]?gravity(?![a-z])/u.test(value)) ||
       (product === 'chatgpt' && /chatg皮提|g皮提|gp替|(?<![a-z])chatg(?![a-z])/u.test(value))).map(([product]) => product);
     const titleSubjects = subjectsIn(title);
     const subjects = titleSubjects.length ? titleSubjects : subjectsIn(text);

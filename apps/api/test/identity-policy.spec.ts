@@ -209,6 +209,15 @@ for (const raw of [
 });
 
 for (const format of ['raw', 'text'] as const) test('Antigravity accounts are distinct from mailbox use cases: ' + format, () => {
+  const account = { family: 'google', product: 'antigravity_account', tier: 'standard' };
+  for (const name of ['反重力资格普号', 'Anti Gravity 成品号', 'Google 账号 已实测可登 Antigravity']) {
+    assert.deepEqual(policy.assessProductEvidence({ name }, format).identity, account, name);
+    assert.equal(policy.identityEvidenceConflict(account, { name }, format), null, name);
+    assert.ok(policy.explicitIdentityConflict({ ...account, product: 'antigravity_activation_service' }, { name }, format), name);
+  }
+  for (const name of ['反重力账号教程', '普通邮箱可注册反重力账号', '反重力扫码代过', 'Gemini Pro 支持反重力', '不包反重力账号', '反重力账号已封']) {
+    assert.ok(policy.identityEvidenceConflict(account, { name }, format), name);
+  }
   const mailbox = { family: 'google', product: 'email', tier: 'standard' };
   for (const name of ['Antigravity 资格普号 2FA', '谷歌反重力成品号', 'Gmail 已过反重力验证 带RT', '包反重力首登',
     'Google 账号 已实测可登 Antigravity', '已完成反重力二次验证的谷歌账号']) {

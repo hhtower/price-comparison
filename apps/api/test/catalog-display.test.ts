@@ -18,6 +18,18 @@ test('known machine names describe products and explicit purposes without changi
   assert.equal(standardProductKind({ family: 'unknown', product: 'widget', tier: 'free' }), '其他');
 });
 
+test('Antigravity standard products use Chinese names for both old labels and new identities', () => {
+  for (const [product, tier, previous, expected] of [
+    ['antigravity_account', 'standard', 'Antigravity 账号', '反重力账号'],
+    ['antigravity_activation_service', 'standard', 'Antigravity 激活服务', '反重力激活服务'],
+    ['gemini', 'tutorial', 'Google Gemini／Veo／Antigravity 使用教程', 'Google Gemini／Veo／反重力使用教程'],
+  ] as const) {
+    assert.equal(canonicalProductDisplayName({ family: 'google', product, tier }), expected);
+    assert.equal(standardProductDisplayName(previous), expected);
+    assert.equal(standardProductDisplayName(expected), expected);
+  }
+});
+
 test('service and utility machine names are readable without losing their distinct purposes', () => {
   for (const [input, expected] of [
     ['openai / chatgpt_card_binding_service / standard', 'ChatGPT 绑卡服务'],

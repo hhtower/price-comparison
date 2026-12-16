@@ -2,7 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { CACHE, type Cache } from '../cache/cache.js';
 import { CatalogRepository, type CatalogFacets, type CatalogPage, type CatalogQuery, type CatalogSort, type CatalogTag, type PublicCatalogProduct, type PublicProductIdentity } from './catalog.repository.js';
 import { DomainValidationError } from '../common/errors.js';
-import { normalizeCatalogFilter, parseCatalogSearch, tagValueKey } from '@price-comparison/catalog/purchase-attributes';
+import { normalizeCatalogFilter, parseOfferSearch, tagValueKey } from '@price-comparison/catalog/purchase-attributes';
 import { normalizeCatalogPlatform } from '@price-comparison/catalog/platform-groups';
 import { MEMBERSHIP_GROUPS, TEAM_MEMBERSHIP_IDENTITIES, TEAM_MEMBERSHIP_KINDS, isTeamMembershipSearch, membershipSearchKinds, membershipSearchPattern, membershipGroupingVersion, googleMailSearch, isGoogleMail, type MembershipGroup } from '@price-comparison/catalog/membership-policy';
 
@@ -104,7 +104,7 @@ export function normalizeCatalogQuery(input: CatalogQueryInput, identity?: Publi
   const negatedMembership = membershipNegation.test(search);
   const mail = input.searchMode === 'literal' ? undefined : googleMailSearch(search, identity);
   const parsed = input.searchMode === 'literal' || negatedMembership
-    ? { text: search, tags: [] } : parseCatalogSearch(search);
+    ? { text: search, tags: [], antigravity: false } : parseOfferSearch(search);
   const tagsInput = input.tags ?? input.tag;
   const supplied = Array.isArray(tagsInput) ? tagsInput : tagsInput ? [tagsInput] : [];
   if (supplied.length > 50) throw new DomainValidationError('INVALID_FILTER', '筛选条件不能超过50项');
@@ -150,6 +150,7 @@ export function normalizeCatalogQuery(input: CatalogQueryInput, identity?: Publi
     ...(hasDetail ? { detailKind: input.detailKind as 'offers' | 'shops', detailPage, detailPageSize } : {}),
     ...(input.platform?.trim() ? { platform: normalizeCatalogPlatform(input.platform) } : {}),
     ...((mail?.text ?? parsed.text) ? { search: mail?.text ?? parsed.text } : {}),
+    ...(parsed.antigravity ? { antigravity: true } : {}),
     ...(parsed.text && standardProductId && input.searchMode === 'literal' ? { searchOffers: true } : {}),
     tags: uniqueTags,
     ...(input.newcomer === true || input.newcomer === 'true' ? { newcomer: true } : {}),

@@ -5,6 +5,8 @@ export type { DurationValue, TagValue } from './tag-value.js';
 
 export interface PurchaseTag { name: string; value: TagValue; count?: number }
 export interface ParsedCatalogSearch { text: string; tags: PurchaseTag[] }
+export const ANTIGRAVITY_SUPPORT = { name: 'supported_client', value: 'antigravity' } as const;
+export const ANTIGRAVITY_SUPPORT_PATTERN = /(?<!不)支持\s*(?:反重力|anti[\s-]*gravity)(?![a-z])/giu;
 export interface PurchaseAttributeDefinition { name: string; label: string; quick: boolean; values: Array<{ value: TagValue; label: string }> }
 export const PURCHASE_ATTRIBUTE_DEFINITIONS: PurchaseAttributeDefinition[] = [
   { name: 'sms_verification', label: '接码状态', quick: true, values: [{ value: 'verified', label: '已接码' }, { value: 'unverified', label: '未接码' }] },
@@ -20,7 +22,7 @@ export const PURCHASE_ATTRIBUTE_DEFINITIONS: PurchaseAttributeDefinition[] = [
     { value: 'web', label: '网页' }, { value: 'api', label: 'API' }, { value: 'reverse_proxy', label: '反向代理' },
     { value: 'mirror', label: '镜像站' }, { value: 'imap', label: 'IMAP' }, { value: 'pop3', label: 'POP3' }, { value: 'graph', label: 'Microsoft Graph' },
   ] },
-  { name: 'supported_client', label: '支持工具', quick: true, values: [{ value: 'codex', label: 'Codex' }, { value: 'sub2api', label: 'Sub2API' }, { value: 'cpa', label: 'CPA' }] },
+  { name: 'supported_client', label: '支持工具', quick: true, values: [{ value: 'codex', label: 'Codex' }, { value: 'sub2api', label: 'Sub2API' }, { value: 'cpa', label: 'CPA' }, { value: ANTIGRAVITY_SUPPORT.value, label: '反重力' }] },
   { name: 'subscription_override', label: '覆盖现有订阅', quick: true, values: [{ value: '无', label: '不可覆盖订阅' }] },
   { name: 'bulk_purchase', label: '批量购买', quick: true, values: [
     { value: 'supported', label: '支持批量购买' }, { value: 'required', label: '需批量购买' }, { value: 'bundle', label: '打包出售' },
@@ -76,5 +78,12 @@ export function parseCatalogSearch(input: string): ParsedCatalogSearch {
     try { add({ name: 'duration', value: durationToDays(Number(amount), unit) }); return ' '; }
     catch { return match; }
   });
+  text = text.replace(ANTIGRAVITY_SUPPORT_PATTERN, () => { add(ANTIGRAVITY_SUPPORT); return ' '; });
   return { text: text.replace(/\s+/gu, ' ').trim(), tags };
+}
+
+export function parseOfferSearch(input: string) {
+  const { text, tags } = parseCatalogSearch(input);
+  const remaining = text.replace(/反重力|(?<![a-z])anti[\s-]*gravity(?![a-z])/gu, ' ');
+  return { text: remaining.replace(/\s+/gu, ' ').trim(), tags, antigravity: remaining !== text };
 }

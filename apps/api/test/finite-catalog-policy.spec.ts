@@ -6,7 +6,8 @@ import { buildExtractionPayload } from '../src/ai/adaptive-batching.js';
 import { validateStandardizationEvidence } from '../src/ai/standardization-evidence.js';
 
 test('finite platforms cannot grow attribute or unknown-plan identities', () => {
-  assert.equal(Object.values(FINITE_CATALOG).reduce((sum, tiers) => sum + tiers.length, 0), 72);
+  assert.equal(Object.values(FINITE_CATALOG).reduce((sum, tiers) => sum + tiers.length, 0), 73);
+  assert.deepEqual(FINITE_CATALOG['google/antigravity_account'], ['standard']);
   for (const [family, product, tier] of [
     ['cursor', 'cursor', 'team'], ['xai', 'grok', 'lite'], ['xai', 'grok', 'super_plus'],
     ['google', 'gemini', 'free'], ['google', 'google_workspace', 'business'],
@@ -26,8 +27,9 @@ test('independent tools and bundles keep their complete sale object', () => {
     { name: 'Grok Bot与SuperGrok组合', sourceData: { evidence: '交付Grok Bot和SuperGrok会员，两项均包含。' } }), null);
   assert.equal(identityEvidenceConflict({ family: 'software', product: 'cursor_refund_service', tier: 'standard' },
     { name: 'Cursor自助退款5次卡', sourceData: { evidence: 'Cursor退款服务，不交付账号。' } }), null);
-  assert.equal(identityEvidenceConflict({ family: 'google', product: 'gemini', tier: 'tutorial' },
-    { name: 'Antigravity教程' }), null);
+  for (const name of ['Antigravity教程', '反重力教程', 'Anti Gravity 教程']) {
+    assert.equal(identityEvidenceConflict({ family: 'google', product: 'gemini', tier: 'tutorial' }, { name }), null);
+  }
 });
 
 test('reviewed account and receiving identities preserve sale objects', () => {

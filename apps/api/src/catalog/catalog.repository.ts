@@ -14,7 +14,7 @@ import { catalogFeature, googleMailStandard, groupedStandard } from './google-ma
 import { GOOGLE_MAIL_KINDS, isAiMembership, MEMBERSHIP_GROUPS, MEMBERSHIP_POLICY_VERSION, membershipGroupingVersion,
   newcomerMembershipKinds, type CatalogFeatureKind, type MembershipGroup, type MembershipKind } from '@price-comparison/catalog/membership-policy';
 import { failedMembershipFeatures, membershipGroupKind } from '../standardization/membership-classification.js';
-import { minimumDaysDimension, type PurchaseTag } from '@price-comparison/catalog/purchase-attributes';
+import { ANTIGRAVITY_SUPPORT, minimumDaysDimension, type PurchaseTag } from '@price-comparison/catalog/purchase-attributes';
 import { PRODUCT_TAG_RULES } from '@price-comparison/catalog/product-tag-policy';
 
 export interface PublicCatalogProduct { readonly id: string; readonly name: string; readonly platform: string; readonly platformGroup?: string; readonly identityNames?: readonly string[]; readonly kind: string; readonly mergedIntoId?: string;
@@ -68,6 +68,7 @@ export interface CatalogQuery {
   readonly platform?: string;
   readonly search?: string;
   readonly searchOffers?: true;
+  readonly antigravity?: true;
   readonly newcomer?: boolean;
   readonly membershipKinds?: readonly MembershipGroup[];
   readonly membershipSearch?: { readonly kinds: readonly MembershipKind[]; readonly terms: readonly string[] };
@@ -155,7 +156,7 @@ export interface CatalogPage {
   readonly nextCursor?: string;
 }
 
-export type CatalogFacetsQuery = Pick<CatalogQuery, 'platform' | 'search' | 'searchOffers' | 'tags' | 'newcomer' | 'membershipKinds' | 'membershipSearch'
+export type CatalogFacetsQuery = Pick<CatalogQuery, 'platform' | 'search' | 'searchOffers' | 'antigravity' | 'tags' | 'newcomer' | 'membershipKinds' | 'membershipSearch'
   | 'standardProductId' | 'shopQuery' | 'shopId' | 'priceMin' | 'priceMax' | 'currency'>;
 export interface CatalogFacets { readonly nextExpiryAt?: string | null; readonly tagFacets: readonly (Pick<CatalogTag, 'name' | 'value'> & { readonly priority: number })[] }
 
@@ -178,10 +179,21 @@ const FAMILY_SEARCH_LABELS = JSON.stringify(CATALOG_DISPLAY_SEARCH_LABELS.famili
 const TIER_SEARCH_LABELS = JSON.stringify(CATALOG_DISPLAY_SEARCH_LABELS.tiers);
 const IDENTITY_SEARCH_LABELS = JSON.stringify(CATALOG_DISPLAY_SEARCH_LABELS.identities);
 const TIER_TERM_SEARCH_LABELS = JSON.stringify(CATALOG_DISPLAY_SEARCH_LABELS.tierTerms);
-function publicPurchaseTags(tags: RawBuilder<unknown>): RawBuilder<unknown> {
-  return sql`(select coalesce(json_agg(tag order by ordinal), '[]'::json)
-    from jsonb_array_elements(${tags}) with ordinality entries(tag, ordinal)
-    where tag->>'name' = any(${PURCHASE_TAG_NAMES}::text[]))`;
+const supportTag = sql`${JSON.stringify([ANTIGRAVITY_SUPPORT])}::jsonb`;
+const geminiPlans = sql`select id from standard_products where canonical_family = 'google' and canonical_product = 'gemini'
+  and canonical_tier in ('plus', 'pro', 'ultra_5x', 'ultra_20x')`;
+const supportsAntigravity = sql`case when r.standard_product_id in (${geminiPlans}) then (
+  select (claim ~ '(支持|可用|可登|含|带|包)反重力|反重力(可用|支持|可登|已开通|[0-9]+x独享)' or r.tags @> ${supportTag})
+    and claim !~ '(不|无|未|非|概率|随机|可能|仅限网页|仅网页|只能用网页版).{0,8}反重力|反重力.{0,5}(不|未|已封|被封|禁用|失效|概率|随机|可能)|仅限网页|仅网页|只能用网页版'
+  from (select regexp_replace(regexp_replace(lower(normalize(concat_ws(' ', r.product_name, r.product_spec), NFKC)),
+    '[[:space:]]+', '', 'g'), 'anti-?gravity', '反重力', 'g') as claim) evidence
+) else false end`;
+
+function publicPurchaseTags(): RawBuilder<unknown> {
+  return sql`(select coalesce(jsonb_agg(tag order by ordinal), '[]'::jsonb)
+    from jsonb_array_elements(r.tags) with ordinality entries(tag, ordinal)
+    where tag <> ${supportTag}->0 and tag->>'name' = any(${PURCHASE_TAG_NAMES}::text[]))
+    || case when ${supportsAntigravity} then ${supportTag} else '[]'::jsonb end`;
 }
 
 function offerPriceText(alias: string): RawBuilder<string | null> {
@@ -208,7 +220,8 @@ function tagConditions(tags: readonly CatalogTag[]): { name: string; condition: 
   for (const tag of tags) dimensions.set(tag.name, [...(dimensions.get(tag.name) ?? []), tag]);
   return [...dimensions].map(([name, values]) => {
     const dimension = minimumDaysDimension(name);
-    if (!dimension) return { name, condition: sql`(${sql.join(values.map(tag => sql`r.tags @> ${JSON.stringify([tag])}::jsonb`), sql` or `)})` };
+    if (!dimension) return { name, condition: sql`(${sql.join(values.map(tag => tag.name === ANTIGRAVITY_SUPPORT.name && tag.value === ANTIGRAVITY_SUPPORT.value
+      ? supportsAntigravity : sql`r.tags @> ${JSON.stringify([tag])}::jsonb`), sql` or `)})` };
     const minimum = Math.max(...values.map(tag => Number(tag.value)));
     const days = dimension === 'duration' ? sql`case
       when jsonb_typeof(t->'value') = 'number' then (t->>'value')::numeric
@@ -341,7 +354,7 @@ export class CatalogRepository {
       )
       select r.product_id::text as "productId", r.shop_id::text as "shopId",
       r.product_name as name, sh.name as shop, r.product_url as "productUrl", r.product_spec as spec,
-      ${publicPurchaseTags(sql`r.tags`)} as tags, ${kind} as "membershipKind",
+      ${publicPurchaseTags()} as tags, ${kind} as "membershipKind",
       (${price})::text as price, r.currency, r.listed_price::text as "listedPrice",
       case when ${verified} and ${settlementVerified} then 'verified' else 'estimated' end as "priceStatus",
       case when ${verified} and ${settlementVerified}
@@ -416,7 +429,8 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
   const needsSales = input.offerSort === 'sales';
   const customOfferSort = input.offerSort !== undefined && input.offerSort !== 'price';
   const scopedSearch = Boolean(input.standardProductId && input.search && (input.detailKind || input.searchOffers));
-  const pricesOnly = !optionsOnly && !scopedSearch;
+  const offerSearch = scopedSearch || input.antigravity;
+  const pricesOnly = !optionsOnly && !offerSearch;
   const membershipFiltered = Boolean(input.newcomer || input.membershipKinds?.length || input.membershipSearch);
   const needsMembership = !optionsOnly || membershipFiltered;
   const ai = sql<boolean>`cs.is_ai_membership`;
@@ -429,7 +443,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
   const price = pricesOnly ? sql`r.price` : sql`case when ${verified} then r.settlement_price else r.listed_price end`;
   const payloadFields = sql`r.product_name, r.product_url, r.product_spec, sh.name as shop_name,
     (sh.protocol is distinct from 'liandong' and sh.protocol is distinct from '16688') as independent_shop,
-    ${publicPurchaseTags(sql`r.tags`)} as tags, r.listed_price, r.currency, r.stock_quantity, r.sold_count,
+    ${publicPurchaseTags()} as tags, r.listed_price, r.currency, r.stock_quantity, r.sold_count,
     case when ${verified} and ${settlementVerified} then 'verified' else 'estimated' end as price_status,
     case when ${verified} and ${settlementVerified} then r.settlement_verified_at end as price_verified_at,
     null::timestamptz as price_expires_at, null::timestamptz as inventory_expires_at,
@@ -447,6 +461,9 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
   const limit = catalogPageLimit(input.limit);
   const conditions = [sql`r.available = true`, membershipScope(input, ai, kind, failed)];
   if (scopedSearch) conditions.push(sql`r.standard_product_id = ${input.standardProductId}::bigint`);
+  if (input.antigravity) conditions.push(sql`(cs.canonical_family = 'google' and (
+    (cs.canonical_product in ('antigravity_account', 'antigravity_activation_service') and cs.canonical_tier = 'standard')
+    or (cs.canonical_product = 'gemini' and (cs.canonical_tier = 'tutorial' or ${supportsAntigravity}))))`);
   if (input.shopId) conditions.push(sql`r.shop_id = ${input.shopId}::bigint`);
   if (input.shopQuery) conditions.push(sql`r.shop_id in (select shop_id from catalog_shops
     where search_text like lower(${`%${input.shopQuery.replace(/[\\%_]/gu, '\\$&')}%`}))`);
@@ -517,13 +534,13 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
   const afterCursor = !cursor ? sql`true` : sort === 'default'
     ? sql`(sort_order, standard_product_id) > (${cursor.sortOrder}, ${cursor.standardProductId})`
     : sql`(${sortValue}, sort_order, standard_product_id) > (${cursor.sortValue}::numeric, ${cursor.sortOrder}, ${cursor.standardProductId})`;
-  const preparedTotals = !scopedSearch && !tags.length && !input.detailKind && !input.membershipSearch
+  const preparedTotals = !offerSearch && !tags.length && !input.detailKind && !input.membershipSearch
     && input.priceMin === undefined && input.priceMax === undefined;
-  const preparedSales = needsSales && !scopedSearch && !tags.length && input.priceMin === undefined && input.priceMax === undefined;
+  const preparedSales = needsSales && !offerSearch && !tags.length && input.priceMin === undefined && input.priceMax === undefined;
   const salesSummary = preparedSales && preparedTotals;
-  const preparedMembership = (!customOfferSort || needsSales) && !scopedSearch && !tags.length && input.priceMin === undefined && input.priceMax === undefined;
+  const preparedMembership = (!customOfferSort || needsSales) && !offerSearch && !tags.length && input.priceMin === undefined && input.priceMax === undefined;
   const materializeSkus = customOfferSort && !preparedSales
-    || !preparedTotals && Boolean(scopedSearch || requestedPlatform || tags.length || membershipFiltered);
+    || !preparedTotals && Boolean(offerSearch || requestedPlatform || tags.length || membershipFiltered);
   // Source changes use live rows until the worker publishes all totals in the same transaction.
   const membershipPublished = (id: RawBuilder<unknown>) => sql<boolean>`exists (
     select 1 from catalog_read_shop_totals ready where ready.standard_product_id = ${id}
@@ -663,7 +680,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
   function eligibleSkus(source: string) {
     return sql`
       select r.standard_product_id,
-        ${optionsOnly ? sql`r.facet_tags` : sql`r.product_id, r.captured_at, ${kind} as membership_kind,
+        ${optionsOnly ? sql`r.facet_tags, ${supportsAntigravity} as supports_antigravity` : sql`r.product_id, r.captured_at, ${kind} as membership_kind,
           ${price} as price, r.shop_id${needsSales ? sql`, r.sold_count as sales_count_sort` : sql``}`}
       from ${sql.table(source)} r
       join catalog_standards cs on cs.id = r.standard_product_id
@@ -704,9 +721,13 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
       select t->>'name' as name, t->'value' as value, sum(e.weight)::int as priority
       from facet_sets e cross join lateral jsonb_array_elements(e.tags) t
       where t->>'name' = any(${PURCHASE_TAG_NAMES}::text[])
+        and t <> ${supportTag}->0
       group by t->>'name', t->'value'
     ), facet_options as (
       select distinct name, value from facet_tags
+      union
+      select 'supported_client', '"antigravity"'::jsonb where exists (
+        select 1 from scoped_skus where standard_product_id in (${geminiPlans}) and supports_antigravity)
       union
       select s->>'name', s->'value' from jsonb_array_elements(${JSON.stringify(input.tags.filter(tag => !minimumDaysDimension(tag.name)).map(({ name, value }) => ({ name, value })))}::jsonb) s
     )`;
