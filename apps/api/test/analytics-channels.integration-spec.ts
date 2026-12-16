@@ -25,7 +25,7 @@ test('channel migration, registry, immutable attribution and distinct funnel cou
     const legacy = randomUUID();
     await pool.query(`insert into analytics_visits (id,visitor_id,session_id,page,device,browser,source)
       values ($1,$2,$3,'catalog','desktop','chrome','direct')`, [legacy, randomUUID(), randomUUID()]);
-    assert.equal((await migrator.migrateToLatest()).error, undefined);
+    assert.equal((await migrator.migrateTo('078_analytics_channels_20261207')).error, undefined);
     assert.equal((await pool.query('select channel from analytics_visits where id=$1', [legacy])).rows[0].channel, null);
     assert.equal((await migrator.migrateTo(previous)).error, undefined);
     assert.equal((await migrator.migrateToLatest()).error, undefined);

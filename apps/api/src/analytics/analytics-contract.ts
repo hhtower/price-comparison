@@ -37,11 +37,19 @@ export function validReferenceContext(name: unknown, value: unknown): boolean {
   return typeof context.planId === 'string' && context.planId.length <= 96
     && /^\["[0-9]{5,14}",(?:(?:"subscription",(?:null|"P[1-9][0-9]{0,3}[DWMY]"))|(?:"purchase",null))\]$/.test(context.planId);
 }
+export function analyticsSearchTerm(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 500 || /\p{C}/u.test(value)) return undefined;
+  const term = value.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
+  if (!term || term.length > 64 || !/[\p{L}]/u.test(term) || /[^\p{L}\p{N} +._()\-]/u.test(term)) return undefined;
+  if (/\.[a-z]{2,}|(?:\d[ ._-]*){7}|[a-z0-9_-]{24,}|\b(?:sk[-_]|ghp_|akia|bearer\b|password\b|api[ _-]?key\b|secret\b)|密码|验证码|密钥|手机号|微信号/u.test(term)) return undefined;
+  return term;
+}
 export interface AnalyticsCollection {
   visitId: string; visitorId: string; sessionId: string; page: AnalyticsPage;
   channel?: string;
   device: keyof typeof ANALYTICS_DEVICES; browser: keyof typeof ANALYTICS_BROWSERS; source: keyof typeof ANALYTICS_SOURCES;
-  activeMs: number; actions: { id: string; name: keyof typeof ANALYTICS_ACTIONS; reference?: AnalyticsReference; standardProductId?: string }[];
+  activeMs: number; actions: { id: string; name: keyof typeof ANALYTICS_ACTIONS; reference?: AnalyticsReference; standardProductId?: string;
+    search?: { term: string; empty: boolean } }[];
 }
 export interface AnalyticsQuery { days: number; page: number; limit: number; }
 export interface AnalyticsPeriod { start: string; end: string; days: number; timezone: 'Asia/Shanghai'; }

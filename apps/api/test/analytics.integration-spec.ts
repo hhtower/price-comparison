@@ -30,7 +30,7 @@ test('visitor analytics migration, atomic writes, deduplication and reports over
     await pool.query(`insert into analytics_visits (id, visitor_id, session_id, page, device, browser, source)
       values ($1,$2,$3,'catalog','desktop','chrome','direct')`, [legacyVisit, randomUUID(), randomUUID()]);
     await pool.query("insert into analytics_actions (id, visit_id, name) values ($1,$2,'outbound')", [legacyAction, legacyVisit]);
-    const { error } = await migrator.migrateToLatest();
+    const { error } = await migrator.migrateTo('067_standard_product_analytics_20261129');
     if (error) throw error;
     assert.equal((await pool.query('select standard_product_id from analytics_actions where id=$1', [legacyAction])).rows[0].standard_product_id, null);
     assert.equal((await migrator.migrateTo('066_assistant_background_20261128')).error, undefined);
@@ -42,6 +42,29 @@ test('visitor analytics migration, atomic writes, deduplication and reports over
     await repository.addExcludedIp('192.0.2.6');
     const query = { days: 7, page: 1, limit: 20 };
     const payload: AnalyticsCollection = { visitId: randomUUID(), visitorId: randomUUID(), sessionId: randomUUID(), page: 'catalog', device: 'desktop', browser: 'chrome', source: 'direct', activeMs: 0, actions: [] };
+
+    await t.test('search rankings count distinct visitors, deduplicate events and respect excluded IPs and legacy searches', async t => {
+      t.after(async () => { await pool.query('truncate analytics_visits cascade'); });
+      const input: AnalyticsCollection = { ...payload, actions: [
+        { id: randomUUID(), name: 'search', search: { term: '反重力', empty: true } },
+        { id: randomUUID(), name: 'search', search: { term: '反重力', empty: false } },
+        { id: randomUUID(), name: 'search' },
+      ] };
+      await repository.collect(input);
+      await repository.collect(input);
+      await repository.collect({ ...payload, visitId: randomUUID(), visitorId: randomUUID(), actions: [
+        { id: randomUUID(), name: 'search', search: { term: '反重力', empty: false } },
+        { id: randomUUID(), name: 'search', search: { term: '即梦', empty: false } },
+      ] });
+      await repository.collect({ ...input, visitId: randomUUID(), actions: [{ ...input.actions[0]!, id: randomUUID() }] },
+        { ip: '127.0.0.1', countryCode: null, country: null, region: null, city: null, isp: null, geoStatus: 'unknown' });
+      const report = await repository.summary(query);
+      const first = { term: '反重力', count: 3, visitors: 2, empty: 1 };
+      assert.deepEqual(report.searchTerms, [first, { term: '即梦', count: 1, visitors: 1, empty: 0 }]);
+      assert.deepEqual(report.emptySearchTerms, [first]);
+      assert.match(String((await migrator.migrateTo('084_antigravity_account_20261216')).error), /Cannot discard search analytics history/);
+      await assert.rejects(pool.query("update analytics_actions set name='filter' where search_term is not null"), /check constraint/);
+    });
 
     await t.test('standard product identities persist atomically without backfilling or accepting unknown products', async t => {
       t.after(async () => { await pool.query('truncate analytics_visits cascade'); });

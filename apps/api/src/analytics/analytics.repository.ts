@@ -133,9 +133,10 @@ export class AnalyticsRepository {
         returning id`, [input.visitId, input.visitorId, input.sessionId, input.page, input.device, input.browser, input.source, input.activeMs,
         network?.ip ?? null, network?.countryCode ?? null, network?.country ?? null, network?.region ?? null, network?.city ?? null, network?.isp ?? null, network?.geoStatus ?? 'unknown', input.channel ?? null]);
       if (accepted.rows.length && input.actions.length) {
-        await client.query(`insert into analytics_actions (id, visit_id, name, reference_app_id, reference_plan_id, standard_product_id)
-          select action.id::uuid, $1::uuid, action.name, action.reference->>'appId', action.reference->>'planId', action."standardProductId"::bigint
-          from jsonb_to_recordset($2::jsonb) as action(id text, name text, reference jsonb, "standardProductId" text)
+        await client.query(`insert into analytics_actions (id, visit_id, name, reference_app_id, reference_plan_id, standard_product_id, search_term, search_empty)
+          select action.id::uuid, $1::uuid, action.name, action.reference->>'appId', action.reference->>'planId', action."standardProductId"::bigint,
+            action.search->>'term', (action.search->>'empty')::boolean
+          from jsonb_to_recordset($2::jsonb) as action(id text, name text, reference jsonb, "standardProductId" text, search jsonb)
           where action."standardProductId" is null or exists (
             select 1 from standard_products p where p.id = action."standardProductId"::bigint
           )
@@ -150,6 +151,10 @@ export class AnalyticsRepository {
     const result = await this.reportQuery(`with visits as materialized (${enrichedVisits}), actions as materialized (
         select a.*, v.visitor_id, v.session_id, v.channel from analytics_actions a join analytics_visits v on v.id = a.visit_id
         where a.created_at >= $1::timestamptz and a.created_at < $2::timestamptz and ${reportableIp}
+      ), search_terms as (
+        select search_term as term, count(*)::integer as count, count(distinct visitor_id)::integer as visitors,
+          count(*) filter (where search_empty)::integer as empty
+        from actions where search_term is not null group by search_term
       ), visit_usage as (
         select visitor_id, count(*)::integer as page_views, sum(active_ms)::double precision as active_ms, max(last_seen_at) as last_seen_at
         from visits group by visitor_id
@@ -183,6 +188,12 @@ export class AnalyticsRepository {
         'cities', ${geographicDistribution("case when city is null then '未知' else concat_ws(' / ', country, region, city) end")},
         'isps', ${geographicDistribution("coalesce(isp, '未知')")},
         'actions', (select coalesce(jsonb_agg(row order by row.count desc, row.key), '[]'::jsonb) from (select name as key, count(*)::integer as count, count(distinct visitor_id)::integer as visitors from actions group by name) row),
+        'searchTerms', (select coalesce(jsonb_agg(row order by row.count desc, row.term), '[]'::jsonb) from (
+          select * from search_terms order by count desc, term limit 20
+        ) row),
+        'emptySearchTerms', (select coalesce(jsonb_agg(row order by row.empty desc, row.count desc, row.term), '[]'::jsonb) from (
+          select * from search_terms where empty > 0 order by empty desc, count desc, term limit 20
+        ) row),
         'visitorRanking', (select coalesce(jsonb_agg(row order by row.actions desc, row."pageViews" desc, row."activeMs" desc, row."visitorId"), '[]'::jsonb) from (
           select visitor_id as "visitorId", coalesce(v.page_views, 0) as "pageViews", coalesce(a.actions, 0) as actions,
             coalesce(v.active_ms, 0) as "activeMs", greatest(v.last_seen_at, a.last_seen_at) as "lastSeenAt"

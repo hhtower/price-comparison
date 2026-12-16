@@ -32,13 +32,18 @@ it('shows server-observed IP, geographic and ISP distributions and honest missin
 });
 
 it('ranks features by usage or visitors and displays anonymous visitor activity in the same period', async () => {
-  const data = { ...summary, actions: [{ key: 'search', count: 8, visitors: 2 }, { key: 'ai_test', count: 3, visitors: 3 }], visitorRanking: [
+  const term = { term: '反重力', count: 8, visitors: 2, empty: 3 };
+  const data = { ...summary, searchTerms: [term], emptySearchTerms: [term], actions: [{ key: 'search', count: 8, visitors: 2 }, { key: 'ai_test', count: 3, visitors: 3 }], visitorRanking: [
     { visitorId: 'active-visitor-one', pageViews: 4, actions: 8, activeMs: 90000, lastSeenAt: '2026-09-29T01:00:00Z' },
     { visitorId: 'active-visitor-two', pageViews: 2, actions: 3, activeMs: 30000, lastSeenAt: '2026-09-29T02:00:00Z' },
   ] };
   vi.stubGlobal('fetch', vi.fn(async url => json(String(url).includes('/channels') ? { items: [] } : String(url).includes('/excluded-ips') ? exclusions : String(url).includes('/summary') ? data : visits)));
   const user = userEvent.setup(); render(<VisitorAnalytics />);
   const features = await screen.findByRole('region', { name: '功能使用排行' });
+  for (const name of ['热门搜索词', '零结果搜索词']) {
+    const region = screen.getByRole('region', { name });
+    expect(within(region).getAllByRole('row')[1]).toHaveTextContent('反重力82337.5%');
+  }
   expect(within(features).getAllByRole('row')[1]).toHaveTextContent('商品搜索');
   expect(within(features).getAllByRole('row')[1]).toHaveTextContent('72.7%');
   await user.selectOptions(within(features).getByLabelText('功能排行排序'), 'visitors');

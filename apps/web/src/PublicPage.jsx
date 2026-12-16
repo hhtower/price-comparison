@@ -867,6 +867,12 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
   }, [newcomer, productId]);
   const [query, setQuery] = useState(initial.query);
   const [search, setSearch] = useState(initial.query);
+  const pendingSearch = useRef(null);
+  const [composing, setComposing] = useState(false);
+  const submitSearch = useCallback(value => {
+    pendingSearch.current = value || null;
+    setSearch(value);
+  }, []);
   const [platform, setPlatform] = useState(initial.platform);
   useEffect(() => { onPlatformChange?.(productId || platform === '全部' ? null : platform); }, [platform, productId, onPlatformChange]);
   const [sort, setSort] = useState(initial.sort);
@@ -923,13 +929,10 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
-    if (query.trim() === search) return undefined;
-    const timer = window.setTimeout(() => {
-      setSearch(query.trim());
-      if (query.trim()) trackUsage('search');
-    }, QUERY_DEBOUNCE_MS);
+    if (composing || query.trim() === search) return undefined;
+    const timer = window.setTimeout(() => submitSearch(query.trim()), QUERY_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [query, search]);
+  }, [query, search, composing, submitSearch]);
   useEffect(() => {
     if (!filterOpen && !shopDialogOpen && !communityOpen && !reportOffer && !catalogDetail) return undefined;
     const onKeyDown = (event) => {
@@ -1013,6 +1016,7 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
   useEffect(() => {
     const restore = () => {
       const value = readCatalogLocation();
+      pendingSearch.current = null;
       setSelectedProduct(value.product); setDraftProduct(value.product);
       setQuery(value.query); setSearch(value.query); setPlatform(value.platform); setSort(value.sort);
       setSelectedTags(value.tags); setDraftTags(new Set(value.tags)); setInvalidFilters(value.invalidFilters);
@@ -1039,6 +1043,14 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
     },
     getNextPageParam: (lastPage, _pages, _lastParam, pageParams) => lastPage.nextCursor && !pageParams.includes(lastPage.nextCursor) ? lastPage.nextCursor : undefined,
   });
+  useEffect(() => {
+    if (pendingSearch.current !== search || productId || !membershipReady || catalogQuery.isFetching || catalogQuery.isPlaceholderData) return;
+    const first = catalogQuery.data?.pages[0];
+    if (!first && !catalogQuery.isError) return;
+    pendingSearch.current = null;
+    if (catalogQuery.isError) trackUsage('search');
+    else trackUsage('search', { term: search, empty: (first.total ?? first.items.length) === 0 });
+  }, [search, productId, membershipReady, catalogQuery.data, catalogQuery.isFetching, catalogQuery.isPlaceholderData, catalogQuery.isError]);
   const facetQuery = useQuery({
     queryKey: ['facets', request],
     enabled: !productId && filterOpen && membershipReady,
@@ -1245,7 +1257,9 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
       <section className="search-panel" aria-label="搜索和筛选">
         <div className="catalog-search-row">
         {!brandVisible ? <a className="catalog-home-link" href="/" aria-label="返回首页"><img src={logoUrl} width="28" height="28" alt="" aria-hidden="true" /></a> : null}
-        <label className="search-field"><span aria-hidden="true">⌕</span><input aria-label="搜索商品" value={query} maxLength={500} placeholder="搜索商品，如 Plus、Claude" autoComplete="off" onChange={(event) => changeSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && query.trim() !== search) { setSearch(query.trim()); if (query.trim()) trackUsage('search'); } }} />{query ? <button type="button" className="text-button" aria-label="清除搜索" onClick={() => changeSearch('')}>×</button> : null}</label>
+        <label className="search-field"><span aria-hidden="true">⌕</span><input aria-label="搜索商品" value={query} maxLength={500} placeholder="搜索商品，如 Plus、Claude" autoComplete="off" onChange={(event) => changeSearch(event.target.value)}
+          onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
+          onKeyDown={event => { if (event.key === 'Enter' && !composing && !event.nativeEvent.isComposing && query.trim() !== search) submitSearch(query.trim()); }} />{query ? <button type="button" className="text-button" aria-label="清除搜索" onClick={() => changeSearch('')}>×</button> : null}</label>
         <button type="button" className={`icon-button ${loading ? 'is-refreshing' : ''}`} title={loading ? '正在刷新价格' : '刷新价格'} aria-label={loading ? '正在刷新价格' : '刷新价格'} aria-busy={loading} onClick={refreshCatalog}><span className="refresh-icon" aria-hidden="true">↻</span></button>
         </div>
         <div className="catalog-toolbar" role="group" aria-label="平台与排序">

@@ -55,6 +55,15 @@ function Distribution({ title, rows = [], labels = {}, showVisitors = false }) {
   </section>;
 }
 
+function SearchRanking({ title, rows = [] }) {
+  return <section className="analytics-panel" aria-label={title}><h2>{title} <small>TOP 20</small></h2>
+    {rows.length ? <div className="analytics-table-scroll"><table><thead><tr><th>搜索词</th><th>搜索次数</th><th>访客数</th><th>零结果次数</th><th>零结果率</th></tr></thead><tbody>
+      {rows.map(row => <tr key={row.term}><td>{row.term}</td><td>{number(row.count)}</td><td>{number(row.visitors)}</td><td>{number(row.empty)}</td><td>{(100 * row.empty / row.count).toFixed(1)}%</td></tr>)}
+    </tbody></table></div> : <p className="analytics-muted">所选时段暂无记录</p>}
+    <p className="analytics-footnote">仅统计首页主动搜索，按当时筛选条件判断是否有结果。已过滤疑似敏感内容。</p>
+  </section>;
+}
+
 function UsageRankings({ actions = [], visitors = [] }) {
   const [sort, setSort] = useState('count');
   const ranked = [...actions].sort((a, b) => (b[sort] || 0) - (a[sort] || 0) || b.count - a.count || a.key.localeCompare(b.key));
@@ -182,6 +191,10 @@ export default function VisitorAnalytics() {
         <TrendChart rows={data.trend} />
         <ChannelComparison rows={data.channels} />
         <UsageRankings actions={data.actions} visitors={data.visitorRanking} />
+        <div className="analytics-rankings">
+          <SearchRanking title="热门搜索词" rows={data.searchTerms} />
+          <SearchRanking title="零结果搜索词" rows={data.emptySearchTerms} />
+        </div>
         <div className="analytics-distributions"><Distribution title="页面访问分布" rows={data.pages} labels={ANALYTICS_PAGES} /><Distribution title="设备分布" rows={data.devices} labels={ANALYTICS_DEVICES} /><Distribution title="浏览器分布" rows={data.browsers} labels={ANALYTICS_BROWSERS} /><Distribution title="访问来源" rows={data.sources} labels={ANALYTICS_SOURCES} /></div>
         {data.reference && <ReferenceUsage data={data.reference} labels={referenceLabels} />}
         <section aria-label="IP 归属地统计" className="analytics-geography"><h2>IP 归属地统计</h2><p className="analytics-geography-note">按页面访问次数统计；各维度展示前 9 项，其余合并为“其他”。已有 IP 的失败记录可由近期成功缓存补充；仍无法解析、内网或未记录 IP 的归属地计入“未知”。</p><div className="analytics-distributions"><Distribution title="国家 / 地区分布" rows={data.countries} /><Distribution title="省份分布" rows={data.regions} /><Distribution title="城市分布" rows={data.cities} /><Distribution title="运营商分布" rows={data.isps} /></div></section>

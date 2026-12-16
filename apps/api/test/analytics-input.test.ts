@@ -7,6 +7,16 @@ export const collection = {
   visitId: '11111111-1111-4111-8111-111111111111', visitorId: '22222222-2222-4222-8222-222222222222', sessionId: '33333333-3333-4333-8333-333333333333',
   page: 'catalog', device: 'desktop', browser: 'chrome', source: 'direct', activeMs: 0, actions: [],
 };
+test('catalog search context requires a bounded safe term and an actual outcome', () => {
+  const parse = (search: unknown, name = 'search') => parseCollection({ ...collection, actions: [{ id: collection.visitId, name, search }] });
+  const search = { term: '反重力 2.0', empty: false };
+  assert.deepEqual(parse(search).actions[0]?.search, search);
+  for (const term of ['', '   ', 'x'.repeat(65), 'a@b.com', 'a.com', 'https://private.example', 'sk-testsecret', '138 0000 0000', '验证码 123456', 'a\nkey', '1.2.3.4']) {
+    assert.throws(() => parse({ term, empty: true }));
+  }
+  for (const invalid of [null, { term: 'test' }, { ...search, empty: 0 }, { ...search, extra: 'raw' }]) assert.throws(() => parse(invalid));
+  assert.throws(() => parse(search, 'filter'));
+});
 test('standard product events accept canonical int64 IDs without unrelated metadata', () => {
   for (const name of ['product_view', 'product_detail', 'outbound', 'assistant_quote_detail', 'assistant_outbound']) {
     for (const standardProductId of ['1', '9007199254740993', '9223372036854775807']) {
