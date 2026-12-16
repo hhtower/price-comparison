@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { membershipKindLabel } from '@price-comparison/catalog/membership-policy';
+import { isGoogleMailKind, membershipKindLabel } from '@price-comparison/catalog/membership-policy';
 import { requestJson } from '../api.js';
 import ModalDialog from './ModalDialog.jsx';
 import './membership-feature-editor.css';
@@ -103,7 +103,7 @@ export default function MembershipFeatureEditor({ productId, onClose, onSaved })
         <p className="membership-editor-product">{context.name}</p>
         <p>标准商品：{context.standardProduct.name} · 当前特性：{membershipKindLabel(context.membershipKind ?? 'unclassified')}</p>
         <fieldset disabled={busy || stale}>
-          <label>会员特性<select value={kind} required onChange={e => edit(() => setKind(e.target.value))}>
+          <label>{isGoogleMailKind(context.membershipKind) ? '邮箱特性' : '会员特性'}<select value={kind} required onChange={e => edit(() => setKind(e.target.value))}>
             <option value="" disabled>请选择</option>
             {context.allowedKinds.map(value => <option key={value} value={value}>{membershipKindLabel(value)}</option>)}
           </select></label>

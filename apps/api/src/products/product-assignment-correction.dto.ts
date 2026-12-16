@@ -1,6 +1,6 @@
 import { Type } from 'class-transformer';
 import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsIn, IsObject, IsString, Matches, MaxLength, ValidateIf, ValidateNested } from 'class-validator';
-import { MEMBERSHIP_KINDS, type MembershipKind } from '@price-comparison/catalog/membership-policy';
+import { CATALOG_FEATURE_KINDS, type CatalogFeatureKind } from '@price-comparison/catalog/membership-policy';
 
 class HistoricalAssignmentEvidenceDto {
   @IsString() @Matches(/\S/u) @MaxLength(2000)
@@ -38,8 +38,8 @@ export class ProductAssignmentCorrectionDto {
   reason!: string;
 
   @ValidateIf((_, value) => value !== undefined)
-  @IsIn(MEMBERSHIP_KINDS)
-  membershipKind?: MembershipKind;
+  @IsIn(CATALOG_FEATURE_KINDS)
+  membershipKind?: CatalogFeatureKind;
 
   @ValidateIf((object, value) => object.membershipKind !== undefined || value !== undefined)
   @IsArray() @ArrayNotEmpty() @ArrayMaxSize(3)

@@ -208,6 +208,18 @@ for (const raw of [
   assert.equal(policy.identityEvidenceConflict({ family: 'generic', product: 'unknown offering', tier: 'standard' }, evidence, format), null);
 });
 
+for (const format of ['raw', 'text'] as const) test('Antigravity accounts are distinct from mailbox use cases: ' + format, () => {
+  const mailbox = { family: 'google', product: 'email', tier: 'standard' };
+  for (const name of ['Antigravity 资格普号 2FA', '谷歌反重力成品号', 'Gmail 已过反重力验证 带RT', '包反重力首登',
+    'Google 账号 已实测可登 Antigravity', '已完成反重力二次验证的谷歌账号']) {
+    assert.ok(policy.explicitIdentityConflict(mailbox, { name }, format), name);
+  }
+  for (const name of ['个人 Gmail 可用于 Antigravity', '不包反重力首登', '反重力已封的老邮箱', '谷歌邮箱 制造反重力普号优选',
+    'Gmail 不保证反重力首登', '普通邮箱 可用于反重力 不带RT', '普通邮箱可注册反重力账号']) {
+    assert.equal(policy.explicitIdentityConflict(mailbox, { name }, format), null, name);
+  }
+});
+
 for (const format of ['raw', 'text'] as const) test('Gmail registration never makes a delivered GPT account a mailbox: ' + format, () => {
   const mailbox = { family: 'google', product: 'email', tier: 'standard' };
   for (const [name, body] of [

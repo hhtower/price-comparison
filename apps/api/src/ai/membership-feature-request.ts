@@ -90,6 +90,10 @@ function project(value: unknown): unknown {
 export function encodeMembershipFeatureInput(input: TagExtractionInput) {
   const standardIdentity = membershipFeatureIdentity(input);
   const allowedKinds = membershipFeatureKinds(input);
+  return { id: input.id, name: input.name, standardIdentity, allowedKinds, lines: featureEvidenceLines(input) };
+}
+
+export function featureEvidenceLines(input: TagExtractionInput) {
   input = projectTagInput(input);
   const lines: Array<{ n: number; path: string; text: string }> = [{ n: 0, path: 'name', text: input.name }];
   function visit(value: unknown, path: string) {
@@ -102,7 +106,7 @@ export function encodeMembershipFeatureInput(input: TagExtractionInput) {
   for (const key of ['spec', 'sourceData', 'evidence', 'description', 'details', 'warranty', 'originalText'] as const) {
     if (input[key] !== undefined) visit(project(input[key]), key);
   }
-  return { id: input.id, name: input.name, standardIdentity, allowedKinds, lines };
+  return lines;
 }
 
 export function membershipFeatureIdentity(input: TagExtractionInput) {

@@ -11,6 +11,9 @@ import { jsonb, type JsonValue, type DatabaseSchema } from '../src/database/type
 import { CatalogRepository } from '../src/catalog/catalog.repository.js';
 import { CatalogService, normalizeCatalogQuery } from '../src/catalog/catalog.service.js';
 import { CatalogController } from '../src/catalog/catalog.controller.js';
+import { AdminRepository } from '../src/admin/admin.repository.js';
+import { ProductsRepository } from '../src/products/products.repository.js';
+import { buildCanonicalStandardKey } from '../src/standardization/canonical-key.js';
 import { publishNextCatalogChange } from '../src/catalog/catalog-projection.js';
 import { recordCandidateCatalogChanges } from '../src/catalog/catalog-version.repository.js';
 import { createCache } from '../src/cache/cache.js';
@@ -998,5 +1001,32 @@ describe('membership catalog features share standard identities', { skip: !proce
     assert.equal((await service.getCatalog({ ...query, q: '人机' })).offerTotal, 1);
     assert.equal((await service.getPriceHistory(target!.id, undefined, 'CNY', { membershipKind: 'gmail_code' }))?.points.length, 1);
     assert.equal((await service.getPriceHistory(target!.id, undefined, 'CNY', { membershipKind: 'gmail_personal' }))?.points.length, 0);
+    const identity = { family: 'google', product: 'email', tier: 'standard' };
+    const targetId = BigInt(target!.id);
+    await db.updateTable('standard_products').set({ standard_key: buildCanonicalStandardKey(identity) }).where('id', '=', targetId).execute();
+    const editor = new ProductsRepository(db);
+    const management = new AdminRepository(db);
+    const productId = BigInt(offers.at(-1)!.productId);
+    const context = await editor.membershipEditContext(productId);
+    assert.equal(context.membershipKind, 'gmail_code');
+    assert.deepEqual(context.allowedKinds, ['gmail_enterprise', 'gmail_challenge', 'gmail_appeal', 'gmail_code', 'gmail_personal']);
+    const request = { mode: 'preview' as const, membershipKind: 'gmail_personal' as const, reason: '原文明确交付个人邮箱',
+      membershipEvidence: [{ path: 'name', quote: '个人邮箱' }] };
+    await assert.rejects(editor.assignStandardProduct(productId, targetId, undefined, false, { ...request, membershipKind: 'account' }));
+    const preview = await editor.assignStandardProduct(productId, targetId, undefined, false, request);
+    assert.ok(preview?.mode === 'preview');
+    const apply = { ...request, mode: 'apply' as const, fingerprint: preview.fingerprint };
+    await editor.assignStandardProduct(productId, targetId, undefined, false, apply);
+    await assert.rejects(editor.assignStandardProduct(productId, targetId, undefined, false, apply));
+    assert.equal((await editor.membershipEditContext(productId)).membershipKind, 'gmail_personal');
+    const row = (await management.listProducts({ standardProductId: targetId })).items.find(item => item.id === productId)!;
+    assert.equal(row.google_mail_kind, 'gmail_personal');
+    assert.equal(row.is_ai_membership, false);
+    assert.equal(row.membership_features, null);
+    while (await publishNextCatalogChange(db)) {}
+    assert.equal((await service.getCatalog({ ...query, q: '仅收码' })).offerTotal, 1);
+    assert.equal((await service.getPriceHistory(target!.id, undefined, 'CNY', { membershipKind: 'gmail_personal' }))?.points.length, 1);
+    await db.updateTable('products').set({ name: '企业邮箱', content_version: sql`content_version + 1` }).where('id', '=', productId).execute();
+    assert.equal((await editor.membershipEditContext(productId)).membershipKind, 'gmail_enterprise');
   });
 });

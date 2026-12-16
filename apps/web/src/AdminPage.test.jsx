@@ -92,11 +92,14 @@ describe('AdminPage', () => {
       { id: '2', name: '普通报价', standardProductName: '普通服务', isAiMembership: false, membershipFeatures: null },
       { id: '3', name: 'ChatGPT Plus 成品号', standardProductName: 'ChatGPT Plus', membershipFeatures: null },
       { id: '4', name: '名称含 AI 的非会员', standardProductName: 'ChatGPT Plus', isAiMembership: false, membershipFeatures: null },
+      { id: '5', name: '企业邮箱报价', standardProductName: 'Google邮箱', isAiMembership: false, googleMailKind: 'gmail_enterprise' },
     ] : []))));
     render(<AdminPage initialAuthenticated />);
     await userEvent.click(await screen.findByRole('button', { name: '商品管理' }));
     expect((await screen.findByText('已验证会员报价')).closest('tr')).toHaveTextContent('会员判定：未分类');
     expect(screen.getByRole('button', { name: '编辑特性 已验证会员报价' })).toBeInTheDocument();
+    expect(screen.getByText('企业邮箱报价').closest('tr')).toHaveTextContent('邮箱特性：企业');
+    expect(screen.getByRole('button', { name: '编辑特性 企业邮箱报价' })).toBeInTheDocument();
     for (const name of ['普通报价', 'ChatGPT Plus 成品号', '名称含 AI 的非会员']) {
       expect(screen.getByText(name).closest('tr')).not.toHaveTextContent('会员判定');
       expect(screen.queryByRole('button', { name: `编辑特性 ${name}` })).not.toBeInTheDocument();

@@ -1,5 +1,5 @@
 import { sql, type RawBuilder } from 'kysely';
-import type { CatalogFeatureKind, MembershipKind } from '@price-comparison/catalog/membership-policy';
+import { GOOGLE_MAIL_KINDS, type CatalogFeatureKind, type GoogleMailKind, type MembershipKind } from '@price-comparison/catalog/membership-policy';
 
 export function googleMailStandard(alias: string) {
   const standard = sql.table(alias);
@@ -13,9 +13,19 @@ export function groupedStandard(alias: string) {
     or ${googleMailStandard(alias)})`;
 }
 
-export function catalogFeature(standard: string, membership: RawBuilder<MembershipKind | null>, productId = sql`r.product_id`) {
-  return sql<CatalogFeatureKind | null>`case when ${googleMailStandard(standard)} then (
-    select case when exists (
+export function catalogFeature(standard: string, membership: RawBuilder<MembershipKind | null>, productId = sql`r.product_id`, standardId = sql`r.standard_product_id`) {
+  return sql<CatalogFeatureKind | null>`case when ${googleMailStandard(standard)} then ${googleMailFeature(productId, standardId)} else ${membership} end`;
+}
+
+export function googleMailFeature(productId: RawBuilder<unknown>, standardId: RawBuilder<unknown>) {
+  return sql<GoogleMailKind>`(
+    select coalesce((select case when decision.action = 'assign' and decision.evidence_known
+        and decision.standard_product_id = ${standardId}
+        and decision.content_version = mail.content_version and decision.content_fingerprint = mail.content_fingerprint
+        and decision.target_snapshot->>'googleMailKind' = any(${GOOGLE_MAIL_KINDS}::text[])
+        then decision.target_snapshot->>'googleMailKind' end
+      from product_standardization_decisions decision where decision.product_id = mail.id order by decision.id desc limit 1),
+    case when exists (
       select 1 from product_standardization_decisions decision join standard_products previous
         on previous.id = decision.previous_standard_product_id
       where decision.product_id = mail.id and decision.content_version = mail.content_version
@@ -28,9 +38,9 @@ export function catalogFeature(standard: string, membership: RawBuilder<Membersh
     when title ~ '人机(号|邮箱|验证)|(^|[（(【 ·|])人机($|[）)】 ·|])|一定人机|需要?过人机|首登需要设备扫码'
       then 'gmail_challenge'
     when title ~* '(?<!非)企业|Google[ ]*Workspace' then 'gmail_enterprise'
-    else 'gmail_personal' end
+    else 'gmail_personal' end)
     from products mail cross join lateral (select regexp_replace(concat_ws(' ', mail.name, mail.spec),
       '(无需|不需|不用|免|无|非|假|已过)(要)?(自行)?(过)?(人机|申[诉述])', '', 'g') as title) evidence
     where mail.id = ${productId}
-  ) else ${membership} end`;
+  )`;
 }

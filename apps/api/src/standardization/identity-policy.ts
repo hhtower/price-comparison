@@ -2,7 +2,7 @@ import { canonicalizeMatchText } from './fingerprint.js';
 import { EXPLICIT_SALE, saleEvidenceView } from './sale-evidence.js';
 import { visibleEvidenceText } from './evidence-text.js';
 
-export const IDENTITY_POLICY_VERSION = 'catalog-identity-20261215-v37';
+export const IDENTITY_POLICY_VERSION = 'catalog-identity-20261216-v38';
 
 export interface Identity { family: string; product: string; tier: string }
 
@@ -704,9 +704,21 @@ export function explicitIdentityConflict(input: Identity, evidence: Record<strin
   return null;
 }
 
+function sellsAntigravityAccount(title: string, evidence: Record<string, unknown>): boolean {
+  const name = title.replace(/anti[ -]?gravity/gu, '反重力').replace(/\s+/gu, '');
+  if (!name.includes('反重力') || /(?:不包|不保|不保证|不支持|不含|制造|适合做|可用于|可注册)反重力|反重力(?:已封|被封|不可用)|大概率/u.test(name)) return false;
+  return /反重力(?:资格已过验|资格号|(?:资格|验证|已验证|过验)?(?:普号|普通号|白号|成品|账号)|free老?号|rt[-_]?(?:2fa)?普号|app登录成品)/u.test(name)
+    || /反重力.{0,10}资格普号|包反重力(?:首登|直登|导入)|(?:已过|可用)反重力谷歌普邮|已完成反重力二次验证|已实测可登反重力/u.test(name)
+    || /gemini反重力邮箱|反重力.{0,12}个人邮箱.*反重力可用|反重力.*(?:已过验证-|获取|提出|(?<!不)带)rt|(?<!不)带rt.*反重力|rt导入反重力/u.test(name)
+    || evidenceStrings(evidence).some(value => /本品为\s*(?:Antigravity\s*)?反重力资格普号|仅保证\s*(?:antigravity|反重力)使用|反重力功能正常开通/iu.test(value));
+}
+
 function titleIdentityConstraint(identity: Identity, evidence: Record<string, unknown>, format: 'raw' | 'text'): string | null {
   const rawTitle = typeof evidence.name === 'string' ? (format === 'raw' ? visibleEvidenceText(evidence.name) : evidence.name) : '';
   const title = rawTitle.normalize('NFKC').toLowerCase();
+  if (identity.family === 'google' && identity.product === 'email' && sellsAntigravityAccount(title, evidence)) {
+    return 'The offer sells an Antigravity account or verified access';
+  }
   if (identity.family === 'google' && identity.product === 'email'
     && /成品|账密|账号|账户|2fa/u.test(title)
     && evidenceStrings(evidence).some(value => /(?:不带|不提供|不含)邮箱使用权/u.test(value))) {

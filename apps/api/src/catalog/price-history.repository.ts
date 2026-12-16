@@ -38,7 +38,7 @@ export class PriceHistoryRepository {
     const endDate = new Date(end).toISOString().slice(0, 10);
     const startDate = new Date(end - 29 * 86400000).toISOString().slice(0, 10);
     const ai = sql<boolean>`is_ai_membership(sp.canonical_family, sp.canonical_product, sp.canonical_tier)`;
-    const kind = catalogFeature('sp', catalogMembershipKind(ai), sql`p.id`);
+    const kind = catalogFeature('sp', catalogMembershipKind(ai), sql`p.id`, sql`sp.id`);
     const membershipScope = scope.membershipKinds?.length
       ? sql`and ${groupedStandard('sp')} and coalesce(${kind}, 'unclassified') = any(${scope.membershipKinds}::text[])
         ${scope.membershipKinds.includes('unclassified') ? sql`and (${kind} is not null or ${failedMembershipFeatures()})` : sql``}`

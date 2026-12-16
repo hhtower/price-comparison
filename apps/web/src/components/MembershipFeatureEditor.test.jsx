@@ -36,6 +36,23 @@ function setup({ response = preview, failApply = false, editorContext = context 
   render(<MembershipFeatureEditor productId="7" onSaved={onSaved} onClose={onClose} />);
   return { writes, onSaved, onClose };
 }
+test('Google邮箱仅展示五类邮箱特性，修改需预览确认', async () => {
+  const { writes, onSaved } = setup({ editorContext: { ...context, name: '个人邮箱', membershipKind: 'gmail_code',
+    standardProduct: { id: '4094', name: 'Google邮箱' }, evidence: [{ path: 'name', text: '个人邮箱' }],
+    allowedKinds: membershipGroupKinds({ family: 'google', product: 'email', tier: 'standard' }) } });
+  const select = await screen.findByLabelText('邮箱特性');
+  expect(select).toHaveValue('gmail_code');
+  expect([...select.options].filter(option => !option.disabled).map(option => option.text))
+    .toEqual(['企业', '人机', '需申诉', '仅收码', '个人']);
+  await userEvent.selectOptions(select, 'gmail_personal');
+  await userEvent.type(screen.getByLabelText('修改理由'), '交付个人邮箱');
+  await userEvent.click(screen.getByRole('button', { name: '预览修改' }));
+  await userEvent.click(await screen.findByRole('button', { name: '确认保存' }));
+  await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(writes.map(({ body }) => [body.correction.mode, body.correction.membershipKind]))
+    .toEqual([['preview', 'gmail_personal'], ['apply', 'gmail_personal']]);
+});
+
 async function edit() {
   await screen.findByLabelText('会员特性');
   await userEvent.selectOptions(screen.getByLabelText('会员特性'), 'team_non_rotating');

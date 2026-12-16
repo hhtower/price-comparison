@@ -58,6 +58,7 @@ interface ProductResponse {
   readonly sourceData: JsonValue;
   readonly membershipFeatures: ReturnType<typeof readCurrentMembershipFeatures>;
   readonly isAiMembership: boolean;
+  readonly googleMailKind?: AdminProductRow['google_mail_kind'];
   readonly normalizedKey: string;
   readonly url: string;
   readonly imageUrl: string | null;
@@ -416,6 +417,7 @@ function toProductResponse(row: AdminProductRow): ProductResponse {
     sourceData: row.source_data,
     membershipFeatures: row.is_ai_membership === true ? readCurrentMembershipFeatures(row.membership_features, row) : null,
     isAiMembership: row.is_ai_membership === true,
+    ...(row.google_mail_kind ? { googleMailKind: row.google_mail_kind } : {}),
     normalizedKey: row.normalized_key,
     url: row.url,
     imageUrl: row.image_url,

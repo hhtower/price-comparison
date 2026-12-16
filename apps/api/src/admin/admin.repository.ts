@@ -5,6 +5,8 @@ import { validateProductTags } from '../products/product-tags.js';
 import { jsonb } from '../database/types.js';
 import { canonicalProductDisplayName, CATALOG_DISPLAY_SEARCH_LABELS } from '@price-comparison/catalog/catalog-display';
 import { advanceAdminDisplayRevision } from './membership-tag-edit.js';
+import { googleMailFeature, googleMailStandard } from '../catalog/google-mail.js';
+import type { GoogleMailKind } from '@price-comparison/catalog/membership-policy';
 import { recordManualDecisions } from '../standardization/decision-history.js';
 import { publicationEvidenceConflict } from '../standardization/publication-evidence.js';
 import { productProcessingState, productProcessingReason, productProcessingResults, productProcessingSummary, productStandardizationOutcome, hasPublishedAssignment,
@@ -26,6 +28,10 @@ import {
 } from '../common/pagination.js';
 
 export type ShopListStatus = 'active' | 'disabled' | 'deleted';
+const publishedGoogleMailKind = sql<GoogleMailKind | null>`(select ${googleMailFeature(sql`products.id`, sql`sp.id`)}
+  from standard_product_members m join standard_products sp on sp.id=m.standard_product_id
+  where m.product_id=products.id and m.publication_state='published' and not sp.hidden
+    and sp.verification_state='verified' and sp.merged_into_id is null and ${googleMailStandard('sp')})`;
 const publishedAiMembership = sql<boolean>`exists(select 1 from standard_product_members m join standard_products sp on sp.id=m.standard_product_id
   where m.product_id=products.id and m.publication_state='published'
     and sp.verification_state='verified' and sp.merged_into_id is null
@@ -119,6 +125,7 @@ export interface AdminProductRow {
   readonly standardization_revision: bigint;
   readonly membership_features: JsonValue | null;
   readonly is_ai_membership?: boolean;
+  readonly google_mail_kind?: GoogleMailKind | null;
   readonly normalized_key: string;
   readonly url: string;
   readonly image_url: string | null;
@@ -338,6 +345,7 @@ export class AdminRepository {
         'feature_shop.protocol as shop_protocol', 'feature_shop.platform as shop_platform',
         sql<string | null>`(select sp.name from standard_product_members m join standard_products sp on sp.id = m.standard_product_id where m.product_id = products.id limit 1)`.as('standard_product_name'),
         publishedAiMembership.as('is_ai_membership'),
+        publishedGoogleMailKind.as('google_mail_kind'),
         sql<JsonValue>`coalesce((select jsonb_agg(jsonb_build_object('name', t.name, 'value', t.value) order by t.name, t.value) from product_tags t where t.product_id = products.id), '[]'::jsonb)`.as('tags'),
         sql<string | null>`(select o.price from offers o where o.product_id = products.id order by o.captured_at desc, o.id desc limit 1)`.as('latest_price'),
         sql<string | null>`(select o.currency from offers o where o.product_id = products.id order by o.captured_at desc, o.id desc limit 1)`.as('latest_currency'),
@@ -623,6 +631,7 @@ export class AdminRepository {
         'shops.url as shop_url', 'shops.protocol as shop_protocol', 'shops.platform as shop_platform',
         'products.content_version', 'products.content_fingerprint', 'products.standardization_revision', 'products.membership_features',
         publishedAiMembership.as('is_ai_membership'),
+        publishedGoogleMailKind.as('google_mail_kind'),
         sql<string | null>`(select sp.name from standard_product_members m join standard_products sp on sp.id = m.standard_product_id where m.product_id = products.id limit 1)`.as('standard_product_name'),
         sql<JsonValue>`coalesce((select jsonb_agg(jsonb_build_object('name', t.name, 'value', t.value) order by t.name, t.value) from product_tags t where t.product_id = products.id), '[]'::jsonb)`.as('tags'),
         sql<string | null>`(select o.price from offers o where o.product_id = products.id order by o.captured_at desc, o.id desc limit 1)`.as('latest_price'),

@@ -1109,7 +1109,8 @@ function ProductManagement({ setMessage }) {
                         <div className="tag-chips">{product.membershipFeatures.tags.map(tag => <span key={JSON.stringify(tag)} className="tag-chip">{tag.name}：{purchaseTagLabel(tag) || (typeof tag.value === 'string' ? tag.value : tagValueKey(tag.value))}</span>)}</div>
                         {(product.membershipFeatures.evidence ?? []).map((fact, index) => <p key={index}>{conflictSource(fact.path)}：「{fact.quote}」</p>)}
                       </details> : product.isAiMembership === true ? <p>会员判定：未分类</p> : null}
-                      {product.isAiMembership === true && !product.deletedAt ? <button type="button"
+                      {product.googleMailKind ? <p>邮箱特性：{membershipKindLabel(product.googleMailKind)}</p> : null}
+                      {(product.isAiMembership === true || product.googleMailKind) && !product.deletedAt ? <button type="button"
                         className="quiet-button" aria-label={`编辑特性 ${product.name}`}
                         onClick={() => setMembershipEditor(product.id)}>编辑特性</button> : null}
                     </td>
@@ -1253,7 +1254,7 @@ function ProductManagement({ setMessage }) {
         onClose={() => setMembershipEditor(null)} onSaved={() => {
           setMembershipEditor(null);
           setProductReload(n => n + 1);
-          setMessage('会员特性已保存');
+          setMessage('商品特性已保存');
         }} /> : null}
 
       <ModalDialog className="management-dialog" open={Boolean(tagEditor)} onClose={() => setTagEditor(null)} aria-labelledby="tag-editor-title">

@@ -1,4 +1,5 @@
 import { sql, type Kysely, type Selectable } from 'kysely';
+import type { GoogleMailKind } from '@price-comparison/catalog/membership-policy';
 import { jsonb, type DatabaseSchema, type JsonValue, type ManualStandardizationAction, type ProductStandardizationDecisionTable, type ProductTable } from '../database/types.js';
 import { normalizeProductEvidence, productContentFingerprint } from './fingerprint.js';
 import { sanitizeEvidenceText } from './service-evidence.js';
@@ -158,6 +159,7 @@ export async function suppressManualDecisionTrigger(database: Kysely<DatabaseSch
 
 export async function recordManualDecisions(database: Kysely<DatabaseSchema>, productIds: readonly bigint[], decision: {
   action: ManualStandardizationAction; standardProductId: bigint | null; reason: string; allowEvidenceConflict?: boolean;
+  googleMailKind?: GoogleMailKind;
 }): Promise<void> {
   if (!productIds.length) return;
   const ids = [...new Set(productIds)].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
@@ -177,7 +179,8 @@ export async function recordManualDecisions(database: Kysely<DatabaseSchema>, pr
   const target = decision.standardProductId === null ? undefined : await database.selectFrom('standard_products')
     .select(['canonical_family', 'canonical_product', 'canonical_tier', 'standard_key', 'service_evidence']).where('id', '=', decision.standardProductId).executeTakeFirstOrThrow();
   const targetSnapshot = target ? { family: target.canonical_family, product: target.canonical_product, tier: target.canonical_tier,
-    standardKey: target.standard_key, serviceEvidence: target.service_evidence } : null;
+    standardKey: target.standard_key, serviceEvidence: target.service_evidence,
+    ...(decision.googleMailKind ? { googleMailKind: decision.googleMailKind } : {}) } : null;
   const reason = sanitizeEvidenceText(decision.reason).replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0, 2000);
   if (!reason) throw new Error('Manual decisions require a reason');
   const evidenceById = new Map(products.map(product => [product.id, normalizeProductEvidence({ name: product.name, spec: product.spec, sourceCategory: product.source_category, sourceData: product.source_data })]));

@@ -15,9 +15,10 @@ import { IDENTITY_POLICY_VERSION, identityEvidenceConflict, isValidCatalogIdenti
 import { normalizeSpec, withoutSpecAliases } from './product-spec.js';
 import type { ProductAssignmentCorrectionDto } from './product-assignment-correction.dto.js';
 import { applyAssignmentCorrection, prepareAssignmentCorrection, membershipCorrectionPayload, assignmentContextFingerprint } from './product-assignment-correction.js';
-import { isAiMembership, membershipGroupKinds } from '@price-comparison/catalog/membership-policy';
+import { isAiMembership, isGoogleMail, membershipGroupKinds } from '@price-comparison/catalog/membership-policy';
+import { googleMailFeature } from '../catalog/google-mail.js';
 import { readCurrentMembershipFeatures } from '../standardization/membership-classification.js';
-import { encodeMembershipFeatureInput } from '../ai/membership-feature-request.js';
+import { featureEvidenceLines } from '../ai/membership-feature-request.js';
 import { validateTagCitations } from '../ai/standardization-evidence.js';
 import {
   productContentFingerprint,
@@ -234,22 +235,25 @@ export class ProductsRepository {
       const target = member && await tx.selectFrom('standard_products').selectAll().where('id', '=', member.standard_product_id).executeTakeFirst();
       const identity = { family: target?.canonical_family ?? '', product: target?.canonical_product ?? '', tier: target?.canonical_tier ?? '' };
       if (!member || !target || member.publication_state !== 'published' || target.verification_state !== 'verified'
-        || target.hidden || target.merged_into_id || !isAiMembership(identity)) {
-        throw new DomainConflictError('MEMBERSHIP_EDIT_UNAVAILABLE', '请先将商品绑定到已发布的 AI 会员标准商品');
+        || target.hidden || target.merged_into_id || (!isAiMembership(identity) && !isGoogleMail(identity))) {
+        throw new DomainConflictError('MEMBERSHIP_EDIT_UNAVAILABLE', '请先将商品绑定到已发布的 AI 会员或 Google邮箱标准商品');
       }
       const source = await tx.selectFrom('shops').select(['id', 'url', 'protocol', 'platform', 'enabled', 'deleted_at'])
         .where('id', '=', product.shop_id).executeTakeFirstOrThrow();
       const payload = membershipCorrectionPayload(product);
-      const evidence = encodeMembershipFeatureInput({ ...payload, standardIdentity: identity }).lines.filter(line => {
+      const evidence = featureEvidenceLines(payload).filter(line => {
         if (!line.text.trim() || line.path.length > 250) return false;
         try { validateTagCitations([{ path: line.path, quote: line.text }], payload); return true; }
         catch { return false; }
       }).map(({ path, text }) => ({ path, text }));
+      const membershipKind = isGoogleMail(identity)
+        ? (await tx.selectNoFrom(googleMailFeature(sql`${id}`, sql`${target.id}`).as('kind')).executeTakeFirstOrThrow()).kind
+        : readCurrentMembershipFeatures(product.membership_features, { ...product,
+          shop_url: source.url, shop_protocol: source.protocol, shop_platform: source.platform }, identity)?.decision.kind ?? null;
       return {
         productId: String(id), name: product.name,
         standardProduct: { id: String(target.id), name: target.name },
-        membershipKind: readCurrentMembershipFeatures(product.membership_features, { ...product,
-          shop_url: source.url, shop_protocol: source.protocol, shop_platform: source.platform }, identity)?.decision.kind ?? null,
+        membershipKind,
         allowedKinds: membershipGroupKinds(identity).filter(kind => kind !== 'unclassified'),
         version: { contentVersion: String(product.content_version), fingerprint: product.content_fingerprint, revision: String(product.standardization_revision) },
         contextFingerprint: assignmentContextFingerprint({ product, source, member, target }),
@@ -440,7 +444,8 @@ export class ProductsRepository {
         .where('product_id', '=', productId)
         .where('publication_state', '=', 'published')
         .executeTakeFirst();
-      await recordManualDecisions(transaction, [productId], { action: standardProductId === null ? 'unbind' : 'assign', standardProductId, reason: correction?.reason ?? reason, allowEvidenceConflict: confirmEvidenceConflict });
+      await recordManualDecisions(transaction, [productId], { action: standardProductId === null ? 'unbind' : 'assign', standardProductId,
+        reason: correction?.reason ?? reason, allowEvidenceConflict: confirmEvidenceConflict, googleMailKind: prepared?.googleMailKind });
       await transaction.deleteFrom('standard_product_members').where('product_id', '=', productId).execute();
       if (standardProductId !== null) {
         await transaction.insertInto('standard_product_members').values({ standard_product_id: standardProductId, product_id: productId, publication_state: 'published', assignment_source: 'human' }).execute();

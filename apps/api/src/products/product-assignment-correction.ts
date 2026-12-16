@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { sql, type Kysely, type Selectable } from 'kysely';
-import { isAiMembership, membershipGroupKinds } from '@price-comparison/catalog/membership-policy';
+import { isAiMembership, isGoogleMail, isGoogleMailKind, membershipGroupKinds, type GoogleMailKind } from '@price-comparison/catalog/membership-policy';
 import { DomainConflictError, DomainValidationError } from '../common/errors.js';
 import { parsePositiveBigint } from '../common/pagination.js';
 import { jsonb, type DatabaseSchema, type JsonValue, type ProductTable, type StandardProductTable } from '../database/types.js';
@@ -90,37 +90,44 @@ export async function prepareAssignmentCorrection(
   }
   const source = { ...product, shop_url: shop.url, shop_protocol: shop.protocol, shop_platform: shop.platform };
   let features: JsonValue | undefined;
+  let googleMailKind: GoogleMailKind | undefined;
   if (correction.membershipKind !== undefined) {
     const evidence = correction.membershipEvidence;
     if (!Array.isArray(evidence) || !evidence.length || evidence.length > 3) {
-      throw new DomainValidationError('INVALID_CORRECTION_MEMBERSHIP_EVIDENCE', '会员种类纠正需要当前商品的审核引文');
+      throw new DomainValidationError('INVALID_CORRECTION_MEMBERSHIP_EVIDENCE', '特性纠正需要当前商品的审核引文');
     }
     try {
       validateTagCitations(evidence, membershipCorrectionPayload(product));
     } catch {
-      throw new DomainValidationError('INVALID_CORRECTION_MEMBERSHIP_EVIDENCE', '会员审核引文必须来自当前商品原文');
+      throw new DomainValidationError('INVALID_CORRECTION_MEMBERSHIP_EVIDENCE', '特性审核引文必须来自当前商品原文');
     }
     const identity = { family: standard.canonical_family ?? '', product: standard.canonical_product ?? '', tier: standard.canonical_tier ?? '' };
     if (standard.verification_state !== 'verified' || standard.hidden || standard.merged_into_id
-      || !isValidCatalogIdentity(identity) || !isAiMembership(identity)
+      || !isValidCatalogIdentity(identity) || (!isAiMembership(identity) && !isGoogleMail(identity))
       || standard.standard_key !== buildCanonicalStandardKey(identity)
       || !membershipGroupKinds(identity).includes(correction.membershipKind)) {
-      throw new DomainValidationError('CORRECTION_MEMBERSHIP_TARGET_INVALID', '会员种类只能用于有效的 AI 订阅身份');
+      throw new DomainValidationError('CORRECTION_MEMBERSHIP_TARGET_INVALID', '所选特性不适用于当前标准商品');
     }
-    const current = readCurrentMembershipFeatures(product.membership_features, source);
-    const next = buildMembershipFeatures([], { ...source, standardization_revision: product.standardization_revision + 1n }, [], correction.membershipKind);
-    const updated = { ...(current ?? next), decision: next.decision, revision: next.revision,
-      evidence: [...(current?.evidence ?? []).filter(item => item.name !== 'membership_kind'),
-        ...evidence.map(citation => ({ name: 'membership_kind', value: correction.membershipKind!, ...citation }))] };
-    delete updated.topUpPolicyVersion;
-    if (next.topUpPolicyVersion) updated.topUpPolicyVersion = next.topUpPolicyVersion;
-    delete updated.teamSubscriptionPolicyVersion;
-    if (next.teamSubscriptionPolicyVersion) updated.teamSubscriptionPolicyVersion = next.teamSubscriptionPolicyVersion;
-    features = snapshot(updated);
+    const kind = correction.membershipKind;
+    if (isGoogleMailKind(kind)) {
+      googleMailKind = kind;
+    } else {
+      const current = readCurrentMembershipFeatures(product.membership_features, source);
+      const next = buildMembershipFeatures([], { ...source, standardization_revision: product.standardization_revision + 1n }, [], kind);
+      const updated = { ...(current ?? next), decision: next.decision, revision: next.revision,
+        evidence: [...(current?.evidence ?? []).filter(item => item.name !== 'membership_kind'),
+          ...evidence.map(citation => ({ name: 'membership_kind', value: kind, ...citation }))] };
+      delete updated.topUpPolicyVersion;
+      if (next.topUpPolicyVersion) updated.topUpPolicyVersion = next.topUpPolicyVersion;
+      delete updated.teamSubscriptionPolicyVersion;
+      if (next.teamSubscriptionPolicyVersion) updated.teamSubscriptionPolicyVersion = next.teamSubscriptionPolicyVersion;
+      features = snapshot(updated);
+    }
   }
   const before = snapshot({ product, source: shop, member: member ?? null, target: standard, tags, history });
   const changes = snapshot({
     standardProductId: standard.id, membershipKind: correction.membershipKind ?? null,
+    ...(googleMailKind ? { membershipEvidence: correction.membershipEvidence } : {}),
     membershipFeatures: features ?? null, revision: String(product.standardization_revision + 1n),
     history: [...selected].sort((a, b) => BigInt(a.id) < BigInt(b.id) ? -1 : 1),
     reason: correction.reason, confirmEvidenceConflict,
@@ -129,7 +136,7 @@ export async function prepareAssignmentCorrection(
   if (applying && fingerprint !== correction.fingerprint) {
     throw new DomainConflictError('ASSIGNMENT_CORRECTION_STALE', '预览状态或纠正范围已变化，请重新审核');
   }
-  return { fingerprint, before, changes, features, historyIds,
+  return { fingerprint, before, changes, features, googleMailKind, historyIds,
     contextFingerprint: assignmentContextFingerprint({ product, source: shop, member: member ?? null, target: standard }) };
 }
 
