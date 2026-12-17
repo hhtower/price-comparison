@@ -2,7 +2,7 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import { sql, type Kysely } from 'kysely';
 import { DATABASE } from '../database/database.providers.js';
 import type { DatabaseSchema } from '../database/types.js';
-import { CATALOG_QUOTE_POLICY, defaultQuotePolicy, verifiedCheckout, verifiedTotal, type QuotePolicy } from './quote-policy.js';
+import { CATALOG_QUOTE_POLICY, checkoutKey, defaultQuotePolicy, verifiedCheckout, verifiedTotal, type QuotePolicy } from './quote-policy.js';
 import { newcomerMembershipKinds, type MembershipGroup } from '@price-comparison/catalog/membership-policy';
 import { catalogMembershipKind, failedMembershipFeatures } from '../standardization/membership-classification.js';
 import { catalogFeature, groupedStandard } from './google-mail.js';
@@ -10,7 +10,7 @@ import { tagConditions } from './tag-conditions.js';
 import type { CatalogQuery } from './catalog.repository.js';
 import { searchWords, standardSearchText, wordCondition } from './offer-search.js';
 
-export interface PriceHistoryScope extends Partial<Pick<CatalogQuery, 'tags' | 'quantity' | 'shopId' | 'search' | 'priceMin' | 'priceMax'>> {
+export interface PriceHistoryScope extends Partial<Pick<CatalogQuery, 'tags' | 'quantity' | 'checkoutKey' | 'shopId' | 'search' | 'priceMin' | 'priceMax'>> {
   readonly googleMail?: boolean;
   readonly membershipKinds?: readonly MembershipGroup[];
   readonly newcomer?: boolean;
@@ -67,6 +67,7 @@ export class PriceHistoryRepository {
         from catalog_read_offers r join eligible_products current_product on current_product.id = r.product_id
         where r.standard_product_id = ${standardProductId}::bigint and r.currency = ${currency}
           and ${verifiedCheckout(scope.quantity, sql`${now}::timestamptz`)}
+          ${scope.checkoutKey ? sql`and ${checkoutKey()} = ${scope.checkoutKey}` : sql``}
           ${scope.priceMin ? sql`and r.settlement_price >= ${scope.priceMin}::numeric` : sql``}
           ${scope.priceMax ? sql`and r.settlement_price <= ${scope.priceMax}::numeric` : sql``}
           ${sql.join(words.map(word => sql`and ${wordCondition(word, sql`current_product.identity_text`, sql`r.product_name`, sql`current_product.shop_text`)}`), sql` `)}

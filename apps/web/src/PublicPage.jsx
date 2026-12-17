@@ -560,6 +560,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
       priceMin: params.get('priceMin') || '', priceMax: params.get('priceMax') || '',
       currency: params.get('currency') || 'CNY',
       quantity: params.get('quantity') || '',
+      checkoutKey: params.get('checkoutKey'),
       shopId: params.get('shopId') || '',
       page: publicPageNumber(params.getAll('page')) ?? 1,
       kind: params.get('detailKind') === 'shops' ? 'shops' : 'offers', offerSort: ['price', 'priceDesc', 'updated', 'sales'].includes(params.get('offerSort')) ? params.get('offerSort') : 'price' };
@@ -607,6 +608,8 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
       if (values[name] !== '') params.set(name, values[name]);
     }
     params.set('currency', values.currency);
+    if (values.checkoutKey) params.set('checkoutKey', values.checkoutKey);
+    else params.delete('checkoutKey');
     params.delete('shopId');
     if (state.shopId) params.set('shopId', state.shopId);
     return params;
@@ -681,7 +684,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
     restoreScroll.current = null;
     if (standalone) window.scrollTo(0, queryScrollTop());
     else if (scrollElement) scrollElement.scrollTop = 0;
-    setState(current => ({ ...current, scrollTop: 0, page: 1, ...patch }));
+    setState(current => ({ ...current, checkoutKey: patch.offerSort ? current.checkoutKey : null, scrollTop: 0, page: 1, ...patch }));
   };
   useEffect(() => {
     if (keyword.trim() === state.keyword) return undefined;
@@ -742,8 +745,9 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   return <Container {...(standalone ? {} : { open: true, onClose })} className={standalone ? 'product-page-details' : 'catalog-detail-dialog'} aria-labelledby="catalog-detail-title">
     <Controls {...(standalone ? { className: 'product-detail-controls', id: 'catalog-quotes' } : {})}>
     {standalone ? <header className="product-page-heading"><a className="product-back-link" href={window.history.state?.catalogUrl || '/'} onClick={returnToCatalog}>返回商品列表</a><div className="product-page-title"><div className="product-page-category"><span className="platform-pill">{displayPlatform(detail.item.platform)}</span><span className="product-page-kind">{detail.item.kind}</span></div><h1><PlatformIcon platform={detail.item.platform} /><span>{title}</span></h1></div><span className="official-reference-slot" ref={referenceRef} /></header> : null}
+    {state.checkoutKey && <button type="button" className="product-back-link" onClick={() => update({ checkoutKey: null })}>仅看相同规格和支付方式 ×</button>}
     {standalone && ProductMarket && !state.invalidFilters && !state.newcomer && !state.membershipKinds.length && !state.keyword && !state.shopId && !state.priceMin && !state.priceMax &&
-      <ProductMarket standardProductId={String(detail.item.id)} quantity={Number(state.quantity || 1)} currency={state.currency} tags={state.tags} />}
+      <ProductMarket standardProductId={String(detail.item.id)} quantity={Number(state.quantity || 1)} currency={state.currency} tags={state.tags} checkoutKey={state.checkoutKey} />}
     {state.invalidFilters && <p role="alert">部分筛选条件已失效，请重新选择。</p>}
     <header className="dialog-header"><div>{state.shopId ? <button type="button" className="text-button" onClick={() => navigate(shopListState.current || { shopId: '', shopName: '', kind: 'shops' })}>← 返回商铺列表</button> : null}<h2 id="catalog-detail-title">{standalone ? label : title + ' · ' + label}{state.shopName ? ` · ${state.shopName}` : ''}</h2><p><MembershipHint kind={fixedMembershipKind} />{loading ? '…' : total} {countUnit}</p></div><div className="detail-header-actions">{comparison.length ? <button type="button" className="text-button" onClick={onOpenComparison}>对比（{comparison.length}）</button> : null}{standalone ? <div className="detail-kind-tabs" role="group" aria-label="报价视图"><button type="button" aria-pressed={!isShops} onClick={() => navigate({ kind: 'offers', shopId: '', shopName: '' })}>全部报价</button><button type="button" aria-pressed={isShops} onClick={() => navigate({ kind: 'shops', shopId: '', shopName: '' })}>按商铺</button></div> : <button type="button" aria-label={`关闭${label}详情`} onClick={onClose}>×</button>}</div></header>
     <div className="detail-query-panel" ref={toolbar} onKeyDown={event => {
@@ -774,7 +778,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
     {standalone ? <div className="product-purchase-note"><span>先核对规格与期限，再比较价格；最终以商家结算页为准。</span><PurchaseGuide /></div> : null}
     <div className="detail-scroll" ref={setScrollElement}>
       {state.quantity ? <button type="button" className="text-button" onClick={() => update({ quantity: '' })}>仅看按{state.quantity}件实测的报价和走势 ×</button> : null}
-      <PriceHistory key={`${detail.item.id}:${state.currency}`} standardProductId={detail.item.id} currency={state.currency} quantity={state.quantity}
+      <PriceHistory key={`${detail.item.id}:${state.currency}`} standardProductId={detail.item.id} currency={state.currency} quantity={state.quantity} checkoutKey={state.checkoutKey}
         shopId={state.shopId} keyword={state.keyword} priceMin={state.priceMin} priceMax={state.priceMax}
         tags={state.tags} membershipKinds={state.membershipKinds} newcomer={state.newcomer} />
       {loading ? <p role="status" className="detail-loading">正在加载{label}…</p> : error ? <div role="alert" className="catalog-error"><span>报价加载失败，请重试</span><button type="button" onClick={() => detailQuery.refetch()}>重试</button></div> : !visible.length ? <p className="detail-empty">没有匹配的{label}</p> : standalone || scrollElement ? <Virtuoso key={url} useWindowScroll={standalone} customScrollParent={standalone ? undefined : scrollElement} data={rows} computeItemKey={(_index, row) => isShops ? row[0].key : offerIdentity(row[0])} increaseViewportBy={CATALOG_OVERSCAN} totalListHeightChanged={onHeightChanged} endReached={loadNextPage} itemContent={(index, row) => <div className={isShops ? 'product-shop-row' : 'product-offer-row'}>{row.map((entry, column) => renderEntry(entry, index * columns + column))}</div>} /> : null}

@@ -487,6 +487,27 @@ describe('catalog SQL read model', () => {
     assert.deepEqual(await recorded(), [{ purchase_tags: expected }]);
   });
 
+  test('checkout links keep payment, specification and tags fixed when cheaper alternatives arrive', async () => {
+    const source = await addSku(shopOne, '独享', '29');
+    const other = await addSku(shopOne, '独享卡付', '18');
+    await database.updateTable('products').set({ spec: '独享' }).where('id', '=', other).execute();
+    await database.updateTable('offers').set({ settlement_payment_method: 'card' }).where('product_id', '=', other).execute();
+    await addSku(shopOne, '共享', '8');
+    await publishChanges();
+    const checkoutKey = (await sql<{ key: string }>`select encode(sha256(convert_to(
+      jsonb_build_array('独享'::text, '[]'::jsonb, null, 'alipay'::text)::text, 'UTF8')), 'hex') as key`.execute(database)).rows[0]!.key;
+    const query = { standardProductId: String(standardOne), quantity: '1', checkoutKey };
+    const service = new CatalogService(repository, createCache());
+    const page = await service.getCatalog(query);
+    assert.equal(page.offerTotal, 1);
+    assert.equal(page.items[0]?.minPrice, '29.00');
+    assert.equal(page.items[0]?.offers[0]?.productId, String(source));
+    assert.throws(() => normalizeCatalogQuery({ ...query, checkoutKey: 'bad' }), { code: 'INVALID_FILTER' });
+    assert.throws(() => normalizeCatalogQuery({ ...query, quantity: undefined }), { code: 'INVALID_FILTER' });
+    await database.updateTable('products').set({ spec: '共享' }).where('id', '=', source).execute();
+    assert.equal((await repository.search(normalizeCatalogQuery(query))).offerTotal, 0);
+  });
+
   test('only published, visible identities enter keyword and client searches', async () => {
     await database.updateTable('products').set({ name: '支持 CPA' }).where('id', '=', productOne).execute();
     async function assertVisible(expected: boolean) {

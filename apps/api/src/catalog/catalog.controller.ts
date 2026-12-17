@@ -12,6 +12,7 @@ function catalogFilters(query: Record<string, unknown>): CatalogQueryInput {
     shopId: query.shopId,
     priceMin: query.priceMin,
     quantity: query.quantity,
+    checkoutKey: query.checkoutKey,
     priceMax: query.priceMax,
     currency: query.currency,
     offerSort: query.offerSort,

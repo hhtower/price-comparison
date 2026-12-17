@@ -111,6 +111,21 @@ test('aggregate history keeps shop, literal keyword and price range in sync with
   expect(Object.fromEntries(params)).toMatchObject({ shopId: '7', q: '云盘', priceMin: '5', priceMax: '20' });
 });
 
+test('removing the checkout filter expands both quotes and history without changing quantity', async () => {
+  const checkoutKey = 'a'.repeat(64);
+  window.history.replaceState({}, '', `/products/42?quantity=1&checkoutKey=${checkoutKey}`);
+  const calls = mockApi();
+  await renderWithOffers();
+  const latest = path => calls.filter(url => url.pathname.endsWith(path)).at(-1)?.searchParams;
+  await waitFor(() => expect(latest('/price-history')?.get('checkoutKey')).toBe(checkoutKey));
+  expect(latest('/catalog').get('checkoutKey')).toBe(checkoutKey);
+  fireEvent.click(screen.getByRole('button', { name: /仅看相同规格/ }));
+  await waitFor(() => expect(latest('/catalog').has('checkoutKey')).toBe(false));
+  expect(latest('/price-history').has('checkoutKey')).toBe(false);
+  expect(latest('/catalog').get('quantity')).toBe('1');
+  expect(window.location.search).not.toContain('checkoutKey');
+});
+
 test('product link keeps the selected quantity across quotes and daily minima until reset', async () => {
   window.history.replaceState({}, '', '/products/42?quantity=1');
   const calls = mockApi();

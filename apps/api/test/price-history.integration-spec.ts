@@ -74,6 +74,8 @@ test('quantity history follows the current minimum across shops only for matchin
     settlement_verified_at: new Date('2026-10-14T11:00:00Z') }).where('id', '=', competitor.id).execute();
   const prices = async () => (await history.get(String(standard), undefined, 'CNY', { quantity: 1 })).points.map(point => point.price);
   assert.deepEqual(await prices(), ['8.00', '10.30']);
+  const pinned = await history.get(String(standard), undefined, 'CNY', { quantity: 1, checkoutKey: '0'.repeat(64) });
+  assert.deepEqual(pinned.points, []);
   for (const mismatch of [sql`spec = '共享'`, sql`spec = ''`, sql`payment_method = 'Card'`, sql`content_version = content_version + 1`,
     sql`purchase_tags = null`, sql`purchase_tags = '[{"name":"duration","value":365}]'::jsonb`, sql`total_amount = null`]) {
     const transaction = await db.startTransaction().execute();

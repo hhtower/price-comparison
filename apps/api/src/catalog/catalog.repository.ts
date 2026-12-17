@@ -7,7 +7,7 @@ import type { DatabaseSchema } from '../database/types.js';
 import { type ShopRatingDetails } from '../shops/shop-rating.js';
 import { CATALOG_PLATFORMS, groupCatalogPlatforms, normalizeCatalogPlatform } from '@price-comparison/catalog/platform-groups';
 import { catalogPlatformGroup } from './catalog-order.js';
-import { CATALOG_QUOTE_POLICY, checkoutTotal, defaultQuotePolicy, verifiedCheckout, type QuotePolicy } from './quote-policy.js';
+import { CATALOG_QUOTE_POLICY, checkoutKey, checkoutTotal, defaultQuotePolicy, verifiedCheckout, type QuotePolicy } from './quote-policy.js';
 import { sanitizeOfferName, standardProductDisplayName, standardProductKind } from '@price-comparison/catalog/catalog-display';
 import { searchWords, standardSearchText, wordCondition } from './offer-search.js';
 import { catalogIdentityNames } from '@price-comparison/catalog/catalog-search';
@@ -62,6 +62,7 @@ export interface CatalogQuery {
   readonly shopId?: string;
   readonly priceMin?: string;
   readonly quantity?: number;
+  readonly checkoutKey?: string;
   readonly priceMax?: string;
   readonly currency?: string;
   readonly offerSort?: CatalogOfferSort;
@@ -162,7 +163,7 @@ export interface CatalogPage {
 }
 
 export type CatalogFacetsQuery = Pick<CatalogQuery, 'platform' | 'search' | 'searchOffers' | 'clients' | 'tags' | 'newcomer' | 'membershipKinds' | 'membershipSearch'
-  | 'standardProductId' | 'shopQuery' | 'shopId' | 'priceMin' | 'priceMax' | 'currency' | 'quantity'>;
+  | 'standardProductId' | 'shopQuery' | 'shopId' | 'priceMin' | 'priceMax' | 'currency' | 'quantity' | 'checkoutKey'>;
 export interface CatalogFacets { readonly nextExpiryAt?: string | null; readonly tagFacets: readonly (Pick<CatalogTag, 'name' | 'value'> & { readonly priority: number })[] }
 
 interface CatalogResult {
@@ -454,6 +455,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
     where search_text like lower(${`%${input.shopQuery.replace(/[\\%_]/gu, '\\$&')}%`}))`);
   if (input.priceMin !== undefined) conditions.push(sql`${price} >= ${input.priceMin}::numeric`);
   if (input.quantity !== undefined) conditions.push(verifiedCheckout(input.quantity));
+  if (input.checkoutKey) conditions.push(sql`${checkoutKey()} = ${input.checkoutKey}`);
   if (input.priceMax !== undefined) conditions.push(sql`${price} <= ${input.priceMax}::numeric`);
   const currency = input.currency ?? 'CNY';
   if (currency) conditions.push(sql`r.currency = ${currency}`);

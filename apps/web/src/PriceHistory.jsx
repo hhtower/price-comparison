@@ -47,11 +47,12 @@ function HistoryChart({ points, currency, individual, startDate, endDate }) {
   </svg>;
 }
 
-export default function PriceHistory({ standardProductId, productId, currency = 'CNY', quantity, shopId, keyword, priceMin, priceMax, tags = [], membershipKinds = [], newcomer = false }) {
+export default function PriceHistory({ standardProductId, productId, currency = 'CNY', quantity, checkoutKey, shopId, keyword, priceMin, priceMax, tags = [], membershipKinds = [], newcomer = false }) {
   const [open, setOpen] = useState(!productId);
   const id = useId();
   const params = new URLSearchParams({ currency, ...(productId ? { productId } : {}) });
   if (quantity) params.set('quantity', String(quantity));
+  if (checkoutKey) params.set('checkoutKey', checkoutKey);
   if (shopId) params.set('shopId', shopId);
   if (keyword) params.set('q', keyword);
   if (priceMin) params.set('priceMin', priceMin);

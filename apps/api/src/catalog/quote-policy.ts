@@ -1,4 +1,13 @@
 import { sql } from 'kysely';
+import { MEMBERSHIP_POLICY_VERSION } from '@price-comparison/catalog/membership-policy';
+
+export function checkoutKey(row: 'r' | 'winners' = 'r', kind = sql`(select kind from catalog_membership_kinds
+  where product_id = r.product_id and policy_version = ${MEMBERSHIP_POLICY_VERSION})`) {
+  const offer = sql.table(row);
+  return sql`case when btrim(${offer}.product_spec) <> '' and ${offer}.tags is not null then
+    encode(sha256(convert_to(jsonb_build_array(${offer}.product_spec, ${offer}.tags, ${kind},
+      ${offer}.settlement_payment_method)::text, 'UTF8')), 'hex') end`;
+}
 
 export const checkoutTotal = sql`case when r.settlement_kind = 'verified' and r.settlement_quantity > 1 then (
   select case when o.captured_at = r.captured_at and o.currency = r.currency
