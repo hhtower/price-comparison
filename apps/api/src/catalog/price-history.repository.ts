@@ -2,16 +2,15 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import { sql, type Kysely } from 'kysely';
 import { DATABASE } from '../database/database.providers.js';
 import type { DatabaseSchema } from '../database/types.js';
-import { CATALOG_QUOTE_POLICY, defaultQuotePolicy, type QuotePolicy } from './quote-policy.js';
+import { CATALOG_QUOTE_POLICY, defaultQuotePolicy, verifiedCheckout, verifiedTotal, type QuotePolicy } from './quote-policy.js';
 import { newcomerMembershipKinds, type MembershipGroup } from '@price-comparison/catalog/membership-policy';
 import { catalogMembershipKind, failedMembershipFeatures } from '../standardization/membership-classification.js';
 import { catalogFeature, groupedStandard } from './google-mail.js';
 import { tagConditions } from './tag-conditions.js';
-import type { CatalogTag } from './catalog.repository.js';
+import type { CatalogQuery } from './catalog.repository.js';
+import { searchWords, standardSearchText, wordCondition } from './offer-search.js';
 
-export interface PriceHistoryScope {
-  readonly tags?: readonly CatalogTag[];
-  readonly quantity?: number;
+export interface PriceHistoryScope extends Partial<Pick<CatalogQuery, 'tags' | 'quantity' | 'shopId' | 'search' | 'priceMin' | 'priceMax'>> {
   readonly googleMail?: boolean;
   readonly membershipKinds?: readonly MembershipGroup[];
   readonly newcomer?: boolean;
@@ -43,6 +42,7 @@ export class PriceHistoryRepository {
     const startDate = new Date(end - 29 * 86400000).toISOString().slice(0, 10);
     const ai = sql<boolean>`is_ai_membership(sp.canonical_family, sp.canonical_product, sp.canonical_tier)`;
     const kind = catalogFeature('sp', catalogMembershipKind(ai), sql`p.id`, sql`sp.id`);
+    const words = searchWords(scope.search ?? '');
     const membershipScope = scope.membershipKinds?.length
       ? sql`and ${groupedStandard('sp')} and coalesce(${kind}, 'unclassified') = any(${scope.membershipKinds}::text[])
         ${scope.membershipKinds.includes('unclassified') ? sql`and (${kind} is not null or ${failedMembershipFeatures()})` : sql``}`
@@ -51,6 +51,8 @@ export class PriceHistoryRepository {
     const result = await sql<Omit<PriceHistoryPoint, 'verifiedAt'> & { verifiedAt: Date }>`
       with eligible_products as materialized (
         select p.id, p.excluded_content_version
+          ${scope.quantity ? sql`, p.name, p.spec, p.content_version, ${kind} as kind` : sql``}
+          ${words.length ? sql`, ${standardSearchText} as identity_text, lower(normalize(sh.name, NFKC)) as shop_text` : sql``}
         from products p
         join shops sh on sh.id = p.shop_id and sh.enabled and sh.deleted_at is null
         join standard_product_members m on m.product_id = p.id and m.publication_state = 'published'
@@ -58,21 +60,41 @@ export class PriceHistoryRepository {
           and sp.verification_state = 'verified' and sp.merged_into_id is null
         where m.standard_product_id = ${standardProductId}::bigint and p.deleted_at is null
           ${membershipScope}
+          ${scope.shopId ? sql`and p.shop_id = ${scope.shopId}::bigint` : sql``}
           ${productId ? sql`and p.id = ${productId}::bigint` : sql``}
-      ), winners as (
+      )${scope.quantity ? sql`, current_minimum as materialized (
+        select r.product_spec, r.tags, r.settlement_payment_method, current_product.kind, ${verifiedTotal(scope.quantity)} as total
+        from catalog_read_offers r join eligible_products current_product on current_product.id = r.product_id
+        where r.standard_product_id = ${standardProductId}::bigint and r.currency = ${currency}
+          and ${verifiedCheckout(scope.quantity, sql`${now}::timestamptz`)}
+          ${scope.priceMin ? sql`and r.settlement_price >= ${scope.priceMin}::numeric` : sql``}
+          ${scope.priceMax ? sql`and r.settlement_price <= ${scope.priceMax}::numeric` : sql``}
+          ${sql.join(words.map(word => sql`and ${wordCondition(word, sql`current_product.identity_text`, sql`r.product_name`, sql`current_product.shop_text`)}`), sql` `)}
+          and current_product.content_version is distinct from current_product.excluded_content_version
+          ${scope.tags?.length ? sql`and ${sql.join(tagConditions(scope.tags, sql`r.tags`).map(tag => tag.condition), sql` and `)}` : sql``}
+        order by total, r.product_id limit 1
+      )` : sql``}, winners as (
         select ${startDate}::date + d.n as day, winner.id
         from generate_series(0, 29) as d(n)
         cross join lateral (
           select h.id
           from offer_price_history h
+          ${scope.quantity || words.length ? sql`join eligible_products current_product on current_product.id = h.product_id` : sql``}
+          ${scope.quantity ? sql`and current_product.content_version = h.content_version and current_product.name = h.name and current_product.spec = h.spec
+            join current_minimum minimum on minimum.total is not null and minimum.product_spec = h.spec and btrim(h.spec) <> ''
+              and minimum.kind is not distinct from current_product.kind and minimum.tags = h.purchase_tags
+              and minimum.settlement_payment_method = h.payment_method` : sql``}
           where h.standard_product_id = ${scope.googleMail ? sql`any(array(
             select ${standardProductId}::bigint union all select id from standard_products
             where merged_into_id = ${standardProductId}::bigint and canonical_family = 'google'
               and canonical_product = 'gmail_code_service' and canonical_tier = 'standard'))` : sql`${standardProductId}::bigint`}
             and h.currency = ${currency}
             and h.settlement_kind = 'verified'
-            ${scope.quantity !== undefined ? sql`and h.quantity = ${scope.quantity}` : sql``}
-            ${scope.tags?.length ? sql`and ${sql.join(tagConditions(scope.tags, sql`h.purchase_tags`).map(tag => tag.condition), sql` and `)}` : sql``}
+            ${scope.priceMin ? sql`and h.price >= ${scope.priceMin}::numeric` : sql``}
+            ${scope.priceMax ? sql`and h.price <= ${scope.priceMax}::numeric` : sql``}
+            ${sql.join(words.map(word => sql`and ${wordCondition(word, sql`current_product.identity_text`, sql`h.name`, sql`current_product.shop_text`)}`), sql` `)}
+            ${scope.quantity ? sql`and h.quantity = ${scope.quantity} and h.total_amount is not null`
+              : scope.tags?.length ? sql`and ${sql.join(tagConditions(scope.tags, sql`h.purchase_tags`).map(tag => tag.condition), sql` and `)}` : sql``}
             and (h.product_id, h.content_version) not in (
               select id, excluded_content_version from eligible_products where excluded_content_version is not null)
             ${productId ? sql`and h.product_id = ${productId}::bigint
@@ -80,8 +102,8 @@ export class PriceHistoryRepository {
               and h.verified_at < ((${startDate}::date + d.n + 1)::timestamp at time zone 'Asia/Shanghai')`
               : sql`and (h.verified_at at time zone 'Asia/Shanghai')::date = ${startDate}::date + d.n`}
             and h.verified_at <= ${now}::timestamptz
-            and (h.product_id + 0) = any(array(select id from eligible_products))
-          order by h.price, h.verified_at desc, (h.product_id + 0), h.id desc
+            ${scope.quantity || words.length ? sql`` : sql`and (h.product_id + 0) = any(array(select id from eligible_products))`}
+          order by ${scope.quantity ? sql`h.total_amount` : sql`h.price`}, h.verified_at desc, (h.product_id + 0), h.id desc
           limit 1
         ) winner
       )

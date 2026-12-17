@@ -7,8 +7,9 @@ import type { DatabaseSchema } from '../database/types.js';
 import { type ShopRatingDetails } from '../shops/shop-rating.js';
 import { CATALOG_PLATFORMS, groupCatalogPlatforms, normalizeCatalogPlatform } from '@price-comparison/catalog/platform-groups';
 import { catalogPlatformGroup } from './catalog-order.js';
-import { CATALOG_QUOTE_POLICY, defaultQuotePolicy, type QuotePolicy } from './quote-policy.js';
-import { CATALOG_DISPLAY_SEARCH_LABELS, sanitizeOfferName, standardProductDisplayName, standardProductKind } from '@price-comparison/catalog/catalog-display';
+import { CATALOG_QUOTE_POLICY, checkoutTotal, defaultQuotePolicy, verifiedCheckout, type QuotePolicy } from './quote-policy.js';
+import { sanitizeOfferName, standardProductDisplayName, standardProductKind } from '@price-comparison/catalog/catalog-display';
+import { searchWords, standardSearchText, wordCondition } from './offer-search.js';
 import { catalogIdentityNames } from '@price-comparison/catalog/catalog-search';
 import { PriceHistoryRepository, type PriceHistoryScope } from './price-history.repository.js';
 import { catalogFeature, googleMailStandard, groupedStandard } from './google-mail.js';
@@ -178,11 +179,6 @@ interface CatalogResult {
 const MAX_PAGE_SIZE = 100;
 const DEFAULT_PAGE_SIZE = 20;
 const PURCHASE_TAG_NAMES = Object.keys(PRODUCT_TAG_RULES);
-const PRODUCT_SEARCH_LABELS = JSON.stringify(CATALOG_DISPLAY_SEARCH_LABELS.products);
-const FAMILY_SEARCH_LABELS = JSON.stringify(CATALOG_DISPLAY_SEARCH_LABELS.families);
-const TIER_SEARCH_LABELS = JSON.stringify(CATALOG_DISPLAY_SEARCH_LABELS.tiers);
-const IDENTITY_SEARCH_LABELS = JSON.stringify(CATALOG_DISPLAY_SEARCH_LABELS.identities);
-const TIER_TERM_SEARCH_LABELS = JSON.stringify(CATALOG_DISPLAY_SEARCH_LABELS.tierTerms);
 const supportTag = sql`${JSON.stringify([ANTIGRAVITY_SUPPORT])}::jsonb`;
 const geminiPlans = sql`select id from standard_products where canonical_family = 'google' and canonical_product = 'gemini'
   and canonical_tier in ('plus', 'pro', 'ultra_5x', 'ultra_20x')`;
@@ -204,15 +200,6 @@ function offerPriceText(alias: string): RawBuilder<string | null> {
   const offer = sql.table(alias);
   return sql<string | null>`(case when ${offer}.settlement_quantity = 1 then round(${offer}.price, 2) else ${offer}.price end)::text`;
 }
-
-const checkoutTotal = sql`case when r.settlement_kind = 'verified' and r.settlement_quantity > 1 then (
-  select case when o.captured_at = r.captured_at and o.currency = r.currency
-    and o.settlement_kind = 'verified' and o.settlement_verified_at = r.settlement_verified_at
-    and o.settlement_quantity = r.settlement_quantity and o.settlement_price = r.settlement_price
-    and o.settlement_payment_method = r.settlement_payment_method then o.settlement_total_amount::text end
-  from offers o where o.product_id = r.product_id
-  order by o.captured_at desc, o.id desc limit 1
-) end`;
 
 const merchantMinimum = sql`(select source_data->'merchantMinimum' from products where id = r.product_id)`;
 
@@ -363,7 +350,7 @@ export class CatalogRepository {
       case when ${verified} and ${settlementVerified}
         then to_char(r.settlement_verified_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') end as "priceVerifiedAt",
       case when ${verified} then r.settlement_quantity else 1 end as "settlementQuantity",
-      ${checkoutTotal} as "settlementTotalAmount",
+      (${checkoutTotal})::text as "settlementTotalAmount",
       ${merchantMinimum} as "merchantMinimum",
       case when ${verified} then r.settlement_payment_method else '支付价（预估：售价）' end as "paymentMethod",
       to_char(r.captured_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "capturedAt",
@@ -454,7 +441,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
     null::timestamptz as price_expires_at, null::timestamptz as inventory_expires_at,
     case when ${verified} then r.settlement_payment_method else '支付价（预估：售价）' end as payment_method,
     case when ${verified} then r.settlement_quantity else 1 end as settlement_quantity,
-    ${checkoutTotal} as settlement_total_amount, ${merchantMinimum} as merchant_minimum`;
+    (${checkoutTotal})::text as settlement_total_amount, ${merchantMinimum} as merchant_minimum`;
   const selectedQuote = (id: RawBuilder<unknown>) => sql`
     select r.product_id, r.standard_product_id, r.shop_id, r.captured_at,
       case when ${verified} then r.settlement_price else r.listed_price end as price,
@@ -474,9 +461,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
   if (input.shopQuery) conditions.push(sql`r.shop_id in (select shop_id from catalog_shops
     where search_text like lower(${`%${input.shopQuery.replace(/[\\%_]/gu, '\\$&')}%`}))`);
   if (input.priceMin !== undefined) conditions.push(sql`${price} >= ${input.priceMin}::numeric`);
-  if (input.quantity !== undefined) conditions.push(sql`${verified} and ${settlementVerified} and r.settlement_quantity = ${input.quantity}
-    and r.captured_at <= now() and r.settlement_verified_at <= now()
-    and (r.stock_quantity is null or r.stock_quantity >= ${input.quantity})`);
+  if (input.quantity !== undefined) conditions.push(verifiedCheckout(input.quantity));
   if (input.priceMax !== undefined) conditions.push(sql`${price} <= ${input.priceMax}::numeric`);
   const currency = input.currency ?? 'CNY';
   if (currency) conditions.push(sql`r.currency = ${currency}`);
@@ -507,32 +492,19 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
   const platformCondition = !requestedPlatform ? sql`true` : sql`e.standard_product_id in (
     select sp.id from catalog_standards sp where ${isGroup
     ? sql`sp.platform_group = ${requestedPlatform}` : sql`lower(btrim(sp.platform)) = ${requestedPlatform}`})`;
-  const searchWords = (text: string) => [...new Set(text.normalize('NFKC').trim().split(/[\s/]+/u).filter(Boolean))];
   const words = searchWords(input.search ?? '');
-  const standardSearchText = words.length ? sql`lower(normalize(concat_ws(' ', sp.name, sp.platform,
-    sp.canonical_family, sp.canonical_product, sp.canonical_tier,
-    ${PRODUCT_SEARCH_LABELS}::jsonb ->> lower(btrim(sp.canonical_product)),
-    ${FAMILY_SEARCH_LABELS}::jsonb ->> lower(btrim(sp.canonical_family)),
-    ${IDENTITY_SEARCH_LABELS}::jsonb ->> concat_ws('/', lower(btrim(sp.canonical_family)), lower(btrim(sp.canonical_product)), lower(btrim(sp.canonical_tier))),
-    coalesce(${TIER_SEARCH_LABELS}::jsonb ->> lower(btrim(sp.canonical_tier)),
-      (select string_agg(coalesce(${TIER_TERM_SEARCH_LABELS}::jsonb ->> term, term), ' ' order by ordinal)
-        from regexp_split_to_table(lower(btrim(sp.canonical_tier)), '[_[:space:]]+')
-          with ordinality as tier_terms(term, ordinal))),
-    array_to_string(sp.aliases, ' ')), NFKC))` : sql`null::text`;
-  const wordCondition = (word: string) => {
-    const term = `%${word.replace(/[\\%_]/gu, '\\$&')}%`;
-    const identity = sql`cs.search_text like lower(${term})`;
-    return scopedSearch ? sql`(${identity} or lower(normalize(r.product_name, NFKC)) like lower(${term}) or sh.search_text like lower(${term}))` : identity;
-  };
+  const matchWord = (word: string) => scopedSearch
+    ? wordCondition(word, sql`cs.search_text`, sql`r.product_name`, sql`sh.search_text`)
+    : wordCondition(word, sql`cs.search_text`);
   const standardWords = !scopedSearch && !input.membershipSearch ? words : [];
   const aiSearch = input.membershipSearch?.terms.reduce((text, term) => text.replaceAll(term, ''), input.search ?? '')
     .replace(/\(\s*\)/gu, '');
   if (aiSearch !== undefined && aiSearch !== (input.search ?? '')) {
     const aiWords = searchWords(aiSearch);
     conditions.push(sql`(
-      (${ai} and ${aiWords.length ? sql.join(aiWords.map(wordCondition), sql` and `) : sql`true`})
-      or (not (${ai}) and ${words.length ? sql.join(words.map(wordCondition), sql` and `) : sql`true`}))`);
-  } else if (!standardWords.length) conditions.push(...words.map(wordCondition));
+      (${ai} and ${aiWords.length ? sql.join(aiWords.map(matchWord), sql` and `) : sql`true`})
+      or (not (${ai}) and ${words.length ? sql.join(words.map(matchWord), sql` and `) : sql`true`}))`);
+  } else if (!standardWords.length) conditions.push(...words.map(matchWord));
   const tags = tagConditions(input.tags, sql`r.tags`, supportsAntigravity);
   const matchedPrices = pricesOnly && tags.length > 0;
   const filters = tags.length ? sql.join(tags.map(({ condition }) => condition), sql` and `) : sql`true`;
@@ -700,7 +672,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
   }
   const eligibleCte = sql`catalog_groups as materialized (
       select sp.id, sp.name, sp.platform, sp.sort_order, sp.canonical_family, sp.canonical_product, sp.canonical_tier,
-        ${platformGroup} as platform_group, ${standardSearchText} as search_text
+        ${platformGroup} as platform_group, ${words.length ? standardSearchText : sql`null::text`} as search_text
       from standard_products sp
       where sp.hidden = false and sp.merged_into_id is null and sp.verification_state = 'verified'
         ${input.standardProductId ? sql`and sp.id = ${input.standardProductId}::bigint` : sql``}
@@ -709,7 +681,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
         cs.canonical_family, cs.canonical_product, cs.canonical_tier,
         ${groupedStandard('cs')} as is_ai_membership
       from catalog_groups cs
-      ${standardWords.length ? sql`where ${sql.join(standardWords.map(wordCondition), sql` and `)}` : sql``}
+      ${standardWords.length ? sql`where ${sql.join(standardWords.map(matchWord), sql` and `)}` : sql``}
     ), catalog_shops as ${scopedSearch ? sql`not materialized` : sql`materialized`} (
       select sh.id as shop_id,
         ${scopedSearch || input.shopQuery ? sql`lower(normalize(sh.name, NFKC))` : sql`null::text`} as search_text

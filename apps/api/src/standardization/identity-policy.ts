@@ -409,9 +409,8 @@ function codexCreditDeclaration(name: string): Identity | null {
 
 function assessUnifiedGrok(evidence: Record<string, unknown>): ProductEvidenceAssessment | undefined {
   const title = evidenceText({ name: evidence.name, spec: evidence.spec });
-  const grokPlan = /(?<![a-z])(?:gro(?:[.\s_/-]*k)?|gr0k)\s*(plus|premium|super|ultra)(?![a-z])/gu;
-  const grok = [...title.matchAll(grokPlan)].length > 0
-    || /^\s*(?:gro(?:[.\s_/-]*k)?|gr0k)\s*[/／]/u.test(title);
+  const grokPlan = /(?<![a-z])grok\s*(plus|premium|super|ultra)(?![a-z])/gu;
+  const grok = [...title.matchAll(grokPlan)].length > 0 || /^\s*grok\s*[/／]/u.test(title);
   const unified = /新版|新套餐|统一订阅|三合一|四合一/u.test(title);
   if ((!grok && !unified) || NON_ACCOUNT.test(title) || /镜像|安装服务|资格|工具|旧版|老版|heavy|supergrok|premium\s*(?:\+|plus)|(?<![a-z])(?:mirror|installation|tools?)(?![a-z])/u.test(title)) return undefined;
   const tiersIn = (value: string) => new Set([...value.matchAll(/(?<![a-z])(?:plus|premium|super|ultra)(?![a-z])/gu)].map(match => match[0]));
@@ -433,7 +432,7 @@ function assessUnifiedGrok(evidence: Record<string, unknown>): ProductEvidenceAs
   if ([title, ...clauses.filter(clause => EXPLICIT_SALE.test(clause))]
     .some(clause => Object.values(BRAND_MARKERS).some(pattern => pattern.test(clause))))
     return ambiguous('The unified subscription conflicts with another sold account brand', ['conflicting_brands']);
-  if (clauses.some(clause => (EXPLICIT_SALE.test(clause) || /^\s*(?:gro|gr0k)/u.test(clause))
+  if (clauses.map(expandPlanAliases).some(clause => (EXPLICIT_SALE.test(clause) || /^\s*grok/u.test(clause))
     && [...clause.matchAll(grokPlan)].some(match => match[1] !== tier)))
     return ambiguous('The selected unified plan conflicts with explicit delivery', ['conflicting_plans']);
   return { kind: 'account', identity: { family: 'xai', product: 'grok', tier }, rules: ['explicit_unified_grok_plan'] };
@@ -551,7 +550,7 @@ export function assessProductEvidence(evidence: Record<string, unknown>, format:
       return ambiguous('The IP title conflicts with the explicitly delivered product', ['conflicting_sale_objects']);
     return { kind: 'other', rules: ['non_account_product'] };
   }
-  if (/(?<![a-z])(?:gro(?:[.\s]*k)?|gr0k)(?![a-z])/u.test(title)) {
+  if (/(?<![a-z])grok(?![a-z])/u.test(title)) {
     if (Object.values(BRAND_MARKERS).some(pattern => pattern.test(text))) return ambiguous('Conflicting explicit account brands', ['conflicting_brands']);
     if (/普号|普通(?:账号|账户|帐号|帐户)|未订阅|(?<![a-z])free(?![a-z])/u.test(title)) {
       const source = evidence.sourceData && typeof evidence.sourceData === 'object' ? evidence.sourceData as Record<string, unknown> : {};

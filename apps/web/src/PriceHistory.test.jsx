@@ -62,6 +62,7 @@ test('restricts the daily minimum to the selected verified quantity', async () =
   mount({ quantity: 1, tags: [tag] });
   await screen.findByRole('table');
   expect(fetcher.mock.calls[0][0]).toContain('quantity=1');
+  expect(screen.getByText(/按当前最低价的规格和支付方式比较，每次购买 1 件/)).toBeInTheDocument();
   expect(fetcher.mock.calls[0][0]).toContain(`tag=${encodeURIComponent(tag)}`);
 });
 

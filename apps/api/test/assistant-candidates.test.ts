@@ -40,16 +40,18 @@ test('rejects missing or malformed prices and bulk offers without changing needs
   assert.deepEqual(needs, before);
 });
 
-test('reference quotes remain eligible regardless of verification, inventory or expiry status', () => {
+test('only in-stock verified single checkouts can be recommended', () => {
   for (const offer of [
     { priceStatus: undefined }, { priceStatus: 'estimated' }, { priceStatus: 'expired' },
     { priceStatus: 'unverified' }, { stale: true }, { inStock: false },
-    { priceExpiresAt: null }, { inventoryExpiresAt: undefined },
+    { stockQuantity: 0 }, { merchantMinimum: 5 }, { capturedAt: '2099-01-01T00:00:00Z' },
+    { priceVerifiedAt: '2099-01-01T00:00:00Z' },
     { inventoryExpiresAt: now.toISOString() }, { priceExpiresAt: now.toISOString() },
     { priceExpiresAt: '2020-01-01T00:00:00Z' },
   ] satisfies Partial<CatalogOffer>[]) {
-    assert.equal(selectCandidates([fixture('1', offer)], needs, now).length, 1, JSON.stringify(offer));
+    assert.deepEqual(selectCandidates([fixture('1', offer)], needs, now), [], JSON.stringify(offer));
   }
+  assert.equal(selectCandidates([fixture('1', { priceExpiresAt: null, inventoryExpiresAt: undefined })], needs, now).length, 1);
 });
 
 test('hard tags and budget must hold on the same offer', () => {

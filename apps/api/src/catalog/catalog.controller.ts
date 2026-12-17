@@ -56,6 +56,7 @@ export class CatalogController {
 
   @Get('products/:id/price-history')
   async getPriceHistory(@Param('id') id: string, @Query() query: Record<string, unknown>) {
+    if (query.q !== undefined && typeof query.q !== 'string') throw new DomainValidationError('INVALID_SEARCH', '搜索内容无效');
     const history = await this.service.getPriceHistory(id, query.productId, query.currency, catalogFilters(query));
     if (!history) throw new NotFoundException('商品不存在');
     return history;

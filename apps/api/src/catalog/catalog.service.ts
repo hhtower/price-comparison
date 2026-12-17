@@ -203,13 +203,18 @@ export class CatalogService {
   }
 
   async getPriceHistory(id: string, productId?: unknown, currency?: unknown,
-    scope: Pick<CatalogQueryInput, 'membershipKind' | 'membershipKinds' | 'newcomer' | 'quantity' | 'tag'> = {}) {
+    scope: Pick<CatalogQueryInput, 'membershipKind' | 'membershipKinds' | 'newcomer' | 'quantity' | 'tag' | 'shopId' | 'priceMin' | 'priceMax' | 'q'> = {}) {
     const query = normalizeCatalogQuery({ standardProductId: id, currency, quantity: scope.quantity, tag: scope.tag,
+      shopId: scope.shopId, priceMin: scope.priceMin, priceMax: scope.priceMax, q: scope.q, searchMode: 'literal',
       membershipKind: scope.membershipKind, membershipKinds: scope.membershipKinds, newcomer: scope.newcomer });
     const source = normalizeCatalogQuery({ standardProductId: productId });
     const product = await this.repository.publicProduct(id);
     if (!product || product.mergedIntoId) return null;
     return this.repository.priceHistory(id, source.standardProductId, query.currency ?? 'CNY', {
+      ...(query.shopId ? { shopId: query.shopId } : {}),
+      ...(query.search ? { search: query.search } : {}),
+      ...(query.priceMin ? { priceMin: query.priceMin } : {}),
+      ...(query.priceMax ? { priceMax: query.priceMax } : {}),
       ...(isGoogleMail(product.identity) ? { googleMail: true } : {}),
       ...(query.tags.length ? { tags: query.tags } : {}),
       ...(query.quantity ? { quantity: query.quantity } : {}),

@@ -1,3 +1,26 @@
+import { sql } from 'kysely';
+
+export const checkoutTotal = sql`case when r.settlement_kind = 'verified' and r.settlement_quantity > 1 then (
+  select case when o.captured_at = r.captured_at and o.currency = r.currency
+    and o.settlement_kind = 'verified' and o.settlement_verified_at = r.settlement_verified_at
+    and o.settlement_quantity = r.settlement_quantity and o.settlement_price = r.settlement_price
+    and o.settlement_payment_method = r.settlement_payment_method then o.settlement_total_amount end
+  from offers o where o.product_id = r.product_id
+  order by o.captured_at desc, o.id desc limit 1
+) end`;
+
+export function verifiedTotal(quantity: number) {
+  return quantity === 1 ? sql`r.settlement_price` : checkoutTotal;
+}
+
+export function verifiedCheckout(quantity: number, now = sql`now()`) {
+  return sql`r.available and r.settlement_kind = 'verified' and r.settlement_quantity = ${quantity}
+    and r.settlement_price >= 0 and r.settlement_price < 'Infinity'::numeric
+    and nullif(btrim(r.settlement_payment_method), '') is not null
+    and r.captured_at <= ${now} and r.settlement_verified_at <= ${now}
+    and (r.stock_quantity is null or r.stock_quantity >= ${quantity})`;
+}
+
 export const CATALOG_QUOTE_POLICY = Symbol('CATALOG_QUOTE_POLICY');
 export interface QuotePolicy { readonly now: () => number; readonly ttlMs: number }
 export function defaultQuotePolicy(environment: NodeJS.ProcessEnv = process.env): QuotePolicy {

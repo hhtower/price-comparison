@@ -172,7 +172,7 @@ export async function readAssistantData(
         : `${summaryWindow}每日最低价：${first.date} ${price(first)}；${last.date} ${price(last)}。`;
       return [fact('价格历史', `${window}共有 ${points.length} 天的每日最低已核验结算单价记录。`
         + `最早记录 ${observation(first)}；最近记录 ${observation(last)}。`
-        + '缺测日期不补值；记录可能来自不同商家、规格及期限，不代表同一报价连续涨跌，不按件或按月折算。'
+        + '按当前最低价的规格、已记录的期限等购买条件和支付方式比较。缺测日期不补值。记录可能来自不同商家，不代表同一报价连续涨跌，不按件或按月折算。'
         + '会员类别依据当前分类；仅包含当前仍公开关联商品的历史，非全市场历史价格。',
       summary, path), ...historyContext];
     }

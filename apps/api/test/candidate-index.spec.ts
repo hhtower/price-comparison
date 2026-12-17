@@ -15,8 +15,8 @@ test('changing only an approved definition updates the candidate snapshot', () =
 
 test('Grok inventory evidence prioritizes its canonical account over mirrors and source JSON keys', () => {
   assert.equal(typeof batching.buildCandidateSearchQuery, 'function');
-  const query = batching.buildCandidateSearchQuery({ id: '1', name: 'gro普号(库存)', spec: '',
-    sourceData: { category: { id: 100, name: 'gro' }, user: { nickname: 'software' },
+  const query = batching.buildCandidateSearchQuery({ id: '1', name: 'Grok普号(库存)', spec: '',
+    sourceData: { category: { id: 100, name: 'Grok' }, user: { nickname: 'software' },
       evidence: '清库存，有一些可用build，有的只能console和web' } });
   assert.doesNotMatch(query.text, /sourceData|nickname|software|100/);
   const target = { id: '999', family: 'xai', product: 'grok', tier: 'free', aliases: [] };
@@ -26,7 +26,7 @@ test('Grok inventory evidence prioritizes its canonical account over mirrors and
   const result = index.search(query);
   assert.equal(result.candidates[0]?.id, target.id);
   assert.ok(result.candidates[0]?.routes.includes('canonical'));
-  assert.equal(batching.buildCandidateSearchQuery({ name: 'gro普号 / SuperGrok会员' }).canonicalKey, undefined);
+  assert.equal(batching.buildCandidateSearchQuery({ name: 'Grok普号 / SuperGrok会员' }).canonicalKey, undefined);
 });
 
 const documents: CandidateDocument[] = [

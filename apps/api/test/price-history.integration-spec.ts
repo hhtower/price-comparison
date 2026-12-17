@@ -63,10 +63,80 @@ async function quote(id = product, price = '10.30', at = '2026-10-13T12:00:00Z',
 }
 async function points(productId?: string, currency = 'CNY') { return (await history.get(String(standard), productId, currency)).points; }
 
+test('quantity history follows the current minimum across shops only for matching checkout evidence', async () => {
+  const other = await addProduct('另一家月付');
+  const secondShop = await db.insertInto('shops').values({ name: '商铺乙', platform: 'test', url: 'https://other.invalid' }).returning('id').executeTakeFirstOrThrow();
+  await db.updateTable('products').set({ shop_id: secondShop.id }).where('id', '=', other).execute();
+  await db.updateTable('products').set({ spec: '独享' }).execute();
+  const original = await quote(product, '10.30', '2026-10-14T11:00:00Z');
+  const competitor = await quote(other, '8.00');
+  await db.updateTable('offers').set({ settlement_price: '12.00', settlement_total_amount: '12.00',
+    settlement_verified_at: new Date('2026-10-14T11:00:00Z') }).where('id', '=', competitor.id).execute();
+  const prices = async () => (await history.get(String(standard), undefined, 'CNY', { quantity: 1 })).points.map(point => point.price);
+  assert.deepEqual(await prices(), ['8.00', '10.30']);
+  for (const mismatch of [sql`spec = '共享'`, sql`spec = ''`, sql`payment_method = 'Card'`, sql`content_version = content_version + 1`,
+    sql`purchase_tags = null`, sql`purchase_tags = '[{"name":"duration","value":365}]'::jsonb`, sql`total_amount = null`]) {
+    const transaction = await db.startTransaction().execute();
+    try {
+      await sql`update offer_price_history set ${mismatch} where product_id = ${other}`.execute(transaction);
+      const scoped = new PriceHistoryRepository(transaction, { now: () => now, ttlMs: 8100000 });
+      assert.deepEqual((await scoped.get(String(standard), undefined, 'CNY', { quantity: 1 })).points.map(point => point.price), ['10.30']);
+    } finally {
+      await transaction.rollback().execute();
+    }
+  }
+  await db.updateTable('offers').set({ settlement_payment_method: 'Card', settlement_verified_at: new Date(now) }).where('id', '=', original.id).execute();
+  assert.deepEqual(await prices(), ['10.30']);
+  assert.deepEqual((await points()).map(point => point.price), ['8.00', '10.30']);
+});
+
+test('quantity history selects the current minimum after tag filtering and leaves unknown specifications blank', async () => {
+  const monthly = { name: 'duration', value: 30 };
+  await db.updateTable('products').set({ spec: '月付' }).execute();
+  await db.insertInto('product_tags').values({ product_id: product, name: monthly.name, value: jsonb(monthly.value) }).execute();
+  await quote(product, '10.30', '2026-10-14T11:00:00Z');
+  await quote(await addProduct('无规格'), '1.00', '2026-10-14T11:00:00Z');
+  const controller = new CatalogController(new CatalogService(new CatalogRepository(db, { now: () => now, ttlMs: 8100000 }), {} as never));
+  const selected = await controller.getPriceHistory(String(standard), { quantity: '1', tag: JSON.stringify(monthly) });
+  assert.deepEqual(selected.points.map(point => point.price), ['10.30']);
+  assert.deepEqual((await controller.getPriceHistory(String(standard), { quantity: '1' })).points, []);
+});
+
+test('history applies the detail shop, literal keywords and unit price range before choosing minima', async () => {
+  const otherShop = await db.insertInto('shops').values({ name: '商铺乙', platform: 'test', url: 'https://detail.invalid' }).returning('id').executeTakeFirstOrThrow();
+  const other = await addProduct('独享 100%');
+  await db.updateTable('products').set({ shop_id: otherShop.id, spec: '长期' }).where('id', '=', other).execute();
+  await db.updateTable('products').set({ spec: '基础' }).where('id', '=', product).execute();
+  await quote(product, '5.00');
+  const offer = await quote(other, '6.00', '2026-10-12T12:00:00Z');
+  await db.updateTable('offers').set({ settlement_price: '12.00', settlement_total_amount: '12.00',
+    settlement_verified_at: new Date('2026-10-13T12:00:00Z') }).where('id', '=', offer.id).execute();
+  const controller = new CatalogController(new CatalogService(new CatalogRepository(db, { now: () => now, ttlMs: 8100000 }), {} as never));
+  const prices = async (filters: Record<string, unknown>) => (await controller.getPriceHistory(String(standard), filters)).points.map(point => point.price);
+  assert.deepEqual(await prices({ shopId: String(otherShop.id) }), ['6.00', '12.00']);
+  assert.deepEqual(await prices({ q: '测试会员 商铺乙 100%', quantity: '1' }), ['6.00', '12.00']);
+  assert.deepEqual(await prices({ q: '独享', shopId: String(shop) }), []);
+  assert.deepEqual(await prices({ q: '_', quantity: '1' }), []);
+  assert.deepEqual(await prices({ priceMin: '10', priceMax: '12', quantity: '1' }), ['12.00']);
+  assert.deepEqual(await prices({ priceMin: '6', priceMax: '10' }), ['6.00']);
+  for (const invalid of [{ shopId: '0' }, { priceMin: '20', priceMax: '10' }, { q: ['ignored'] }]) {
+    await assert.rejects(() => prices(invalid), { name: 'DomainValidationError' });
+  }
+});
+
+test('bulk history uses the verified checkout and retains its precise unit price', async () => {
+  await db.updateTable('products').set({ spec: '独享' }).execute();
+  await quote(product, '2.002', '2026-10-14T11:00:00Z', 'CNY', 5, '10.01');
+  const prices = async () => (await history.get(String(standard), undefined, 'CNY', { quantity: 5 })).points.map(point => point.price);
+  assert.deepEqual(await prices(), ['2.002']);
+  await db.updateTable('offers').set({ stock_quantity: 4 }).execute();
+  assert.deepEqual(await prices(), []);
+});
+
 test('daily minima use only purchase conditions recorded at checkout', async () => {
   const controller = new CatalogController(new CatalogService(new CatalogRepository(db, { now: () => now, ttlMs: 8100000 }), {} as never));
   const prices = async (days: number) => (await controller.getPriceHistory(String(standard), {
-    quantity: '1', tag: JSON.stringify({ name: 'duration', value: days }),
+    tag: JSON.stringify({ name: 'duration', value: days }),
   })).points.map(point => point.price);
   await quote(await addProduct('未知周期'), '1.00');
   const conflict = await addProduct('周期不明确');
@@ -147,6 +217,7 @@ test('records inserts and re-verifications atomically without treating cached re
 });
 
 test('returns observed daily minima in Shanghai time and keeps quantities, versions and currencies separate', async () => {
+  await db.updateTable('products').set({ spec: '独享' }).where('id', '=', product).execute();
   const offer = await quote(product, '10.30', '2026-10-12T15:59:59Z');
   await db.updateTable('offers').set({ settlement_price: '9.00', settlement_total_amount: '9.00', settlement_verified_at: new Date('2026-10-12T16:00:00Z') }).where('id', '=', offer.id).execute();
   const second = await addProduct('5件会员');
@@ -154,6 +225,8 @@ test('returns observed daily minima in Shanghai time and keeps quantities, versi
   await db.updateTable('offers').set({ settlement_quantity: 5, settlement_total_amount: '10.01', settlement_verified_at: new Date('2026-10-13T12:01:00Z') }).where('product_id', '=', second).execute();
   const dollars = await addProduct('美元会员');
   await quote(dollars, '0.50', '2026-10-14T10:00:00Z', 'USD');
+  const original = await history.get(String(standard), undefined, 'CNY', { quantity: 1 });
+  assert.equal(original.points.find(point => point.date === '2026-10-13')?.price, '9.00');
   await db.updateTable('products').set({ content_version: 2n, name: '新版会员' }).where('id', '=', product).execute();
   await db.updateTable('offers').set({ settlement_price: '8.00', settlement_total_amount: '8.00', settlement_verified_at: new Date('2026-10-14T10:00:00Z') }).where('id', '=', offer.id).execute();
   const daily = await points();
@@ -166,7 +239,7 @@ test('returns observed daily minima in Shanghai time and keeps quantities, versi
   assert.deepEqual(daily.map(p => [p.date, p.price]), [['2026-10-12', '10.30'], ['2026-10-13', '2.002'], ['2026-10-14', '8.00']]);
   assert.equal(daily[1]!.quantity, 5);
   const single = await history.get(String(standard), undefined, 'CNY', { quantity: 1 });
-  assert.equal(single.points.find(point => point.date === '2026-10-13')?.price, '9.00');
+  assert.deepEqual(single.points.map(point => [point.date, point.price]), [['2026-10-14', '8.00']]);
   assert.ok(single.points.every(point => point.quantity === 1));
   assert.equal(daily[1]!.name, '5件会员');
   const own = await points(String(product));

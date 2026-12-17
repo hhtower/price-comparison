@@ -47,11 +47,15 @@ function HistoryChart({ points, currency, individual, startDate, endDate }) {
   </svg>;
 }
 
-export default function PriceHistory({ standardProductId, productId, currency = 'CNY', quantity, tags = [], membershipKinds = [], newcomer = false }) {
+export default function PriceHistory({ standardProductId, productId, currency = 'CNY', quantity, shopId, keyword, priceMin, priceMax, tags = [], membershipKinds = [], newcomer = false }) {
   const [open, setOpen] = useState(!productId);
   const id = useId();
   const params = new URLSearchParams({ currency, ...(productId ? { productId } : {}) });
   if (quantity) params.set('quantity', String(quantity));
+  if (shopId) params.set('shopId', shopId);
+  if (keyword) params.set('q', keyword);
+  if (priceMin) params.set('priceMin', priceMin);
+  if (priceMax) params.set('priceMax', priceMax);
   for (const tag of tags) params.append('tag', tag);
   for (const kind of membershipKinds) params.append('membershipKind', kind);
   params.set('newcomer', String(newcomer && !membershipKinds.length));
@@ -69,7 +73,8 @@ export default function PriceHistory({ standardProductId, productId, currency = 
     </button>
     {open ? <div id={id} className="price-history-content">
       {query.isPending ? <p role="status">正在加载价格历史…</p> : query.isError ? <div role="alert">价格历史加载失败 <button type="button" className="text-button" onClick={() => query.refetch()}>重试</button></div>
-        : !points.length ? <p>近30天暂无已记录的结算价格，后续核验后会逐步积累。</p> : <>
+        : !points.length ? <p>{quantity ? '近30天暂无同条件的已核验价格。' : '近30天暂无已记录的结算价格，后续核验后会逐步积累。'}</p> : <>
+          {quantity ? <p>按当前最低价的规格和支付方式比较，每次购买 {quantity} 件。缺少核验记录的日期留空。</p> : null}
           <div className="price-history-summary"><span>记录内最低 <strong>{formatMoney(Math.min(...points.map(point => Number(point.price))), currency)}</strong></span><span>{points.length} 天有记录 · {currency}</span></div>
           <HistoryChart points={points} currency={currency} individual={individual} startDate={query.data.startDate} endDate={query.data.endDate} />
           <details className="price-history-records"><summary>查看每日记录</summary><div className="price-history-table"><table aria-label="每日价格记录">

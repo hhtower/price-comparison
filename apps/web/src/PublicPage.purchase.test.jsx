@@ -102,6 +102,15 @@ test('keeps history off the homepage and offers both aggregate and individual hi
   expect(await within(screen.getByRole('region', { name: '商家报价价格历史' })).findByText(/暂无已记录的结算价格/)).toBeInTheDocument();
 });
 
+test('aggregate history keeps shop, literal keyword and price range in sync with the detail query', async () => {
+  window.history.replaceState({}, '', '/products/42?shopId=7&q=云盘&priceMin=5&priceMax=20');
+  const calls = mockApi();
+  await renderWithOffers();
+  await waitFor(() => expect(calls.some(url => url.pathname.endsWith('/price-history'))).toBe(true));
+  const params = calls.find(url => url.pathname.endsWith('/price-history')).searchParams;
+  expect(Object.fromEntries(params)).toMatchObject({ shopId: '7', q: '云盘', priceMin: '5', priceMax: '20' });
+});
+
 test('product link keeps the selected quantity across quotes and daily minima until reset', async () => {
   window.history.replaceState({}, '', '/products/42?quantity=1');
   const calls = mockApi();

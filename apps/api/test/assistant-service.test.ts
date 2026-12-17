@@ -2916,25 +2916,20 @@ test('recommendation retains the requested product snapshot if the catalog chang
   assert.equal(state.generationCalls, 2);
 });
 
-test('expired reference quotes are returned without an additional catalog read', async () => {
+test('expired references cannot be sent for recommendation', async () => {
   const fixture = shoppingFixture();
   fixture.offer.priceStatus = 'expired';
   fixture.offer.priceExpiresAt = new Date(quoteNow.getTime() - 1).toISOString();
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => {
-      return { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] }, selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }] };
-    },
   ], '请推荐', fixture.needs, fixture.catalog);
   await state.run();
-  assert.equal(state.generationCalls, 2);
-  assert.equal(state.saved?.kind, 'recommendation');
-  assert.equal(state.saved?.cards.length, 1);
+  assert.equal(state.saved?.kind, 'no_match');
+  assert.equal(state.saved?.cards.length, 0);
 });
 
-test('reference quotes with no expiry retain their captured price and time', async () => {
+test('verified quotes with no expiry retain their captured price and time', async () => {
   const fixture = shoppingFixture();
-  fixture.offer.priceStatus = 'estimated';
   fixture.offer.priceExpiresAt = null;
   fixture.offer.inventoryExpiresAt = null;
   const state = harness([

@@ -115,7 +115,11 @@ export function selectCandidates(candidates: AssistantCandidate[], needs: Shoppi
     const price = money(offer.price);
     if (standardProduct.mergedIntoId || price === undefined
       || !/^[A-Z]{3}$/u.test(offer.currency)
-      || offer.settlementQuantity !== 1
+      || offer.settlementQuantity !== 1 || (offer.merchantMinimum ?? 1) > 1
+      || offer.priceStatus !== 'verified' || !offer.inStock || offer.stale || (offer.stockQuantity ?? 1) < 1
+      || !(Date.parse(offer.capturedAt) <= now.getTime())
+      || (offer.priceVerifiedAt != null && !(Date.parse(offer.priceVerifiedAt) <= now.getTime()))
+      || [offer.priceExpiresAt, offer.inventoryExpiresAt].some(expiry => expiry != null && !(Date.parse(expiry) > now.getTime()))
       // Bulk labels carry no payable quantity; required packs must never masquerade as a single item.
       || offer.tags.some(tag => tag.name === 'bulk_purchase' && tag.value !== 'supported')
       || !matchesMembership(candidate, needs)

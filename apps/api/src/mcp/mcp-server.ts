@@ -108,7 +108,7 @@ function createServer(catalog: CatalogService): McpServerInstance {
     };
   }));
   server.registerTool('get_price_history', {
-    description: `Get 30 days of verified daily price snapshots for a public product, optionally restricted to a source productId or membershipKinds. History is grouped using each SKU's current feature; AI memberships without a valid classification use the unclassified group. Currency defaults to CNY. Daily minima may represent different offers within the selected scope. ${snapshotWarning}`,
+    description: `Get 30 days of verified daily unit prices, optionally restricted to a source productId or membershipKinds. With quantity, match the current minimum's specification, checkout tags, current category and payment method. Missing evidence leaves gaps. Without quantity, daily minima can span different purchase conditions. Categories use current features, with unclassified for unknown AI memberships. Currency defaults to CNY. ${snapshotWarning}`,
     annotations,
     inputSchema: z.strictObject({ standardProductId: id, productId: id.optional(), currency: currency.default('CNY'),
       membershipKinds: filters.membershipKinds, newcomer: filters.newcomer, quantity: filters.quantity, tags: filters.tags }),

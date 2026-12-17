@@ -446,14 +446,14 @@ test('Grok account platform aliases converge without absorbing X social accounts
   assert.notEqual(buildCanonicalStandardKey({ ...expected, tier: 'super' }), buildCanonicalStandardKey(expected));
 });
 
-test('Grok free evidence resolves abbreviations but keeps ambiguous or different products separate', () => {
-  for (const name of ['gro普号(库存)', 'Grok 普号', 'gr0k 普通账号', 'gro普号（新号）']) {
+test('Grok free evidence requires the explicit product name', () => {
+  for (const name of ['Grok 普号', 'Grok 普通账号']) {
     assert.deepEqual(policy.assessProductEvidence({ name, spec: '', evidence: '清库存，有一些可用build，有的只能console和web' }).identity,
       { family: 'xai', product: 'grok', tier: 'free' }, name);
   }
   assert.deepEqual(policy.assessProductEvidence({ name: 'X Premium 账号' }).identity,
     { family: 'x', product: 'premium_membership', tier: 'premium' });
-  for (const name of ['Grok API credits', 'Grok 网页镜像 普号', 'gro普号 / SuperGrok 会员', 'ChatGPT Grok 普号', 'Grok 接码服务', 'Grok 普号教程']) {
+  for (const name of ['Gro 普号', 'Gr0k 普通账号', 'Gro Plus 会员', 'Grok API credits', 'Grok 网页镜像 普号', 'Grok普号 / SuperGrok 会员', 'ChatGPT Grok 普号', 'Grok 接码服务', 'Grok 普号教程']) {
     assert.equal(policy.assessProductEvidence({ name }).identity, undefined, name);
   }
 });
@@ -461,8 +461,8 @@ test('Grok free evidence resolves abbreviations but keeps ambiguous or different
 test('Grok title hints cannot override conflicting selected plans or subscription descriptions', () => {
   for (const evidence of [
     { sourceData: { tier: 'super' } }, { spec: 'plan: SuperGrok' }, { sourceData: { evidence: '实际交付 SuperGrok 会员' } },
-  ]) assert.equal(policy.assessProductEvidence({ name: 'gro普号(库存)', ...evidence }).identity, undefined);
-  assert.deepEqual(policy.assessProductEvidence({ name: 'gro普号(库存)', sourceData: { category: { name: 'gro直充/super/free' } } }).identity,
+  ]) assert.equal(policy.assessProductEvidence({ name: 'Grok普号(库存)', ...evidence }).identity, undefined);
+  assert.deepEqual(policy.assessProductEvidence({ name: 'Grok普号(库存)', sourceData: { category: { name: 'Grok直充/super/free' } } }).identity,
     { family: 'xai', product: 'grok', tier: 'free' });
 });
 

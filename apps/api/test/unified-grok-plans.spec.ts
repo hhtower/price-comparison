@@ -110,7 +110,7 @@ test('legacy names, menu ambiguity, gifts and prices cannot establish a unified 
     { name: 'Grok Plus', sourceData: { evidence: '实际仅交付ChatGPT Plus账号' } },
     { name: 'X Premium 会员 附赠 Grok' },
     { name: 'X Premium会员含Grok权益' },
-    { name: 'Gro Plus 1x 1个月', sourceData: { evidence: 'Gro Premium 8刀正规充值' } },
+    { name: 'Grok Plus 1x 1个月', sourceData: { evidence: 'Grok Premium 8刀正规充值' } },
     { name: 'Grok Premium 15x 新版会员' },
     { name: 'Grok Premium 15x 新版会员', spec: '1个月' },
     { name: 'Grok Super Heavy 新版会员' },

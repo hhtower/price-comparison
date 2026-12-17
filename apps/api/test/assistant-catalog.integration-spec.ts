@@ -204,7 +204,7 @@ describe('assistant public identity and real offers', { skip: !process.env.TEST_
   test('real catalog offers never combine one price with another SKU duration', async () => {
     const { identity, standard, shop, source } = await fixture('offers');
     const covered = await database.insertInto('products').values({
-      shop_id: shop.id, external_id: 'covered', name: 'Covered fictional source', spec: '',
+      shop_id: shop.id, external_id: 'covered', name: 'Covered fictional source', spec: 'monthly', content_changed_at: now,
       url: 'https://offers.invalid/covered', normalized_key: 'covered',
     }).returning('id').executeTakeFirstOrThrow();
     await database.insertInto('standard_product_members').values({
@@ -235,9 +235,15 @@ describe('assistant public identity and real offers', { skip: !process.env.TEST_
       standardProduct, offer, capabilityEvidence: [],
     })), needs, now), []);
     assert.deepEqual(needs, before);
-    assert.equal(selectCandidates(detail.entries.map(offer => ({
+    const [recommended] = selectCandidates(detail.entries.map(offer => ({
       standardProduct, offer, capabilityEvidence: [],
-    })), { ...needs, budget: { ...needs.budget, amount: '20.00' } }, now)[0]?.offer.productId, String(covered.id));
+    })), { ...needs, budget: { ...needs.budget, amount: '20.00' } }, now);
+    assert.equal(recommended?.offer.productId, String(covered.id));
+    const page = await service.getCatalog({ standardProductId: standardProduct.id, currency: 'CNY', quantity: 1, tags: needs.requiredTags });
+    const history = await service.getPriceHistory(standardProduct.id, undefined, 'CNY', { quantity: 1, tag: needs.requiredTags });
+    assert.equal(page.items[0]?.minPrice, '20.00');
+    assert.equal(recommended.offer.price, page.items[0].minPrice);
+    assert.deepEqual(history?.points.map(point => [point.productId, point.price]), [[recommended.offer.productId, recommended.offer.price]]);
   });
 
   test('JSONB tags keep numeric days and same-name OR while settlement evidence prevents false single-item bulk quotes', async () => {

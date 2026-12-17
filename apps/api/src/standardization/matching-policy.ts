@@ -2,7 +2,7 @@ import type { buildCanonicalStandardKey } from './canonical-key.js';
 import type { CandidateSearchQuery } from './candidate-index.js';
 import type { assessProductEvidence } from './identity-policy.js';
 
-export const policyVersion = 'public-20261217-v2';
+export const policyVersion = 'public-20261217-v3';
 
 export function expandPlanAliases(title: string): string {
   return title.replace(/(?<!升级\s*)(?<![a-z])gpt[\s\-–·]*(?=(?:free|go|plus|pro|team|business|premium)(?![a-z]))/giu, 'ChatGPT ');
