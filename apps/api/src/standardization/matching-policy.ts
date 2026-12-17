@@ -2,7 +2,7 @@ import type { buildCanonicalStandardKey } from './canonical-key.js';
 import type { CandidateSearchQuery } from './candidate-index.js';
 import type { assessProductEvidence } from './identity-policy.js';
 
-export const policyVersion = 'public-20261217-v6';
+export const policyVersion = 'public-20261217-v7';
 
 export const CREDIT_DELIVERY = /官方充值|代充|充值/gu;
 export const DISCOUNT_PURCHASE = /(?:开通|购买)[^,，。;；\n]{0,30}$/u;
@@ -10,6 +10,7 @@ export const tutorialSubjectHint: (value: string, fallback: boolean) => string |
 
 export const adjustPlanQuotas: (multipliers: Set<string>, context:
   | { amount: string | undefined }
+  | { claudePremium: true }
   | { selectedTeamText: string; sources: () => string[]; quotaMultipliers: (text: string) => Set<string> }
 ) => Set<string> = multipliers => multipliers;
 

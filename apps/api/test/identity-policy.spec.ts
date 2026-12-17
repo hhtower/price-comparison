@@ -61,8 +61,7 @@ for (const format of ['raw', 'text'] as const) test('reviewed Team offers keep m
   for (const [name, evidence, family, product, tier] of [
     ['ChatGPT Team 5x真首车 |22:00踢|2fa-G邮箱|质保空间不炸', '格式：账号密码2FA。质保下单后1小时，空间失效不售后。', 'openai', 'chatgpt', 'team_5x'],
     ['ChatGPT 非轮转不踢人|Team 5x|谷歌邮箱|发账密+2FA登录|质保1h', '发货为GPT账号，不能用谷歌授权登录。', 'openai', 'chatgpt', 'team_5x'],
-    ['Claude 6.25X【质保订阅】封号不保 席位成品号',
-      'Claude Team成品高级席位，额度是Pro的6.25倍。交付的是成品号，不是拉买家自己的账号。', 'anthropic', 'claude', 'team_5x'],
+    ['Claude Team 5x 高级席位账号', '交付高级席位账号。', 'anthropic', 'claude', 'team_5x'],
   ]) {
     const raw = { id: 'reviewed-team', name: name!, spec: '', sourceData: { evidence: evidence! } };
     const input = format === 'raw' ? raw : buildExtractionPayload(raw);
@@ -81,6 +80,7 @@ test('quota context never erases a sold owner account, conflicting seat tier or 
     { name: 'Team 2x 席位', sourceData: { evidence: '不参加2x用量活动。' } },
     { name: 'Team 5x首车用 Gmail 邮箱', sourceData: { evidence: '仅出售邮箱账号，不提供任何Team订阅。' } },
     { name: 'Claude Max 6.25X账号' },
+    { name: 'Claude Team 高级席位 6.25X账号' },
     { name: 'Claude 6.25X账号', sourceData: { evidence: '没有说明套餐类型。' } },
   ]) for (const format of ['raw', 'text'] as const) {
     const input = format === 'raw' ? raw : buildExtractionPayload({ id: 'quota-counterexample', spec: '', ...raw });

@@ -3,7 +3,7 @@ import { canonicalizeMatchText } from './fingerprint.js';
 import { EXPLICIT_SALE, saleEvidenceView } from './sale-evidence.js';
 import { visibleEvidenceText } from './evidence-text.js';
 
-export const IDENTITY_POLICY_VERSION = 'catalog-identity-20261217-v42';
+export const IDENTITY_POLICY_VERSION = 'catalog-identity-20261217-v43';
 
 export interface Identity { family: string; product: string; tier: string }
 
@@ -576,7 +576,7 @@ export function assessProductEvidence(evidence: Record<string, unknown>, format:
   if (products[0] === 'chatgpt' && /(?<![a-z])premium(?![a-z])/u.test(planText)) plans.add('team');
   if (/普号|普通(?:账号|账户|帐号|帐户)|未订阅|未开通(?:订阅|会员)|免费(?:版|账号|账户)/u.test(planText)) plans.add('free');
   if (dollarTiers.size && !plans.size) plans.add('pro');
-  const shortTeamTitle = /^(?:【自营】|\[自营\])?\s*(?:team|business)\s*(?:premium|(?:\d+(?:\.\d+)?|\.\d+)\s*(?:x|倍))?$/u.test(canonicalizeMatchText(evidence.name));
+  const shortTeamTitle = /^(?:team|business)\s*(?:premium|(?:\d+(?:\.\d+)?|\.\d+)\s*(?:x|倍))?$/u.test(canonicalizeMatchText(evidence.name));
   const accountContext = accountCredentials || ACCOUNT.test(text) || shortTeamTitle || (ACCOUNT_PRODUCT.test(text) && products.length === 1 && plans.size > 0);
   if (!accountContext) return { kind: 'other', rules: [] };
 
@@ -617,10 +617,10 @@ export function assessProductEvidence(evidence: Record<string, unknown>, format:
   const chatgptPro = product === 'chatgpt' && tier === 'pro';
   if (chatgptPro) multipliers = adjustPlanQuotas(multipliers, { amount: dollarTier });
   if (chatgptTeam) multipliers = adjustPlanQuotas(multipliers, { selectedTeamText, sources: () => evidenceStrings(evidence), quotaMultipliers });
+  if (product === 'claude' && teamPremium) multipliers = adjustPlanQuotas(multipliers, { claudePremium: true });
   const multiplierTiers = new Set([...multipliers].map(multiplier => CHATGPT_PRO_MULTIPLIERS[multiplier]));
   const chatgptTeamMultiplier = chatgptTeam && multipliers.size > 0 && [...multipliers].every(multiplier => ['5', '10'].includes(multiplier));
-  const claudeTeamMultiplier = product === 'claude' && teamPremium && multipliers.size > 0
-    && [...multipliers].every(multiplier => ['5', '6.25'].includes(multiplier));
+  const claudeTeamMultiplier = product === 'claude' && teamPremium && multipliers.size === 1 && multipliers.has('5');
   if (multipliers.size > 1 && !chatgptTeamMultiplier && !claudeTeamMultiplier && (!chatgptPro || multiplierTiers.size > 1)) return ambiguous('Multiple quota multipliers are offered without a selected plan', [...rules, 'conflicting_multipliers']);
   const multiplier = [...multipliers][0];
   const chatgptMultiplierTier = chatgptPro ? CHATGPT_PRO_MULTIPLIERS[multiplier ?? ''] : undefined;
