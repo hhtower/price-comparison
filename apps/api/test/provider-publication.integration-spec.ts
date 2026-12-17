@@ -53,6 +53,9 @@ test('generic API products require an actual provider and SMS API delivery is no
 
 test('provider addresses preserve case-sensitive paths and tenant values', () => {
   assert.equal(isModelApiRelayEvidence({ name: '全模型通用额度', sourceData: { apiEndpoint: 'https://relay.invalid/v1' } }), true);
+  assert.equal(isModelApiRelayEvidence({ name: 'Team 账号', sourceData: {
+    evidence: '实际交付模型 API 充值额度', apiEndpoint: 'https://relay.invalid/v1',
+  } }), true);
   assert.equal(isModelApiRelayEvidence({ name: 'Codex 短信 API 接码服务', sourceData: { apiEndpoint: 'https://sms.invalid/v1' } }), false);
   const evidence = (endpoint: string) => ({ endpoints: [endpoint], brands: ['Relay'] });
   assert.equal(serviceProviderCompatible(evidence('https://relay.invalid/A'), evidence('https://relay.invalid/a')), false);

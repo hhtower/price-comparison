@@ -15,8 +15,12 @@ function serviceSaleTitle(input: ProductEvidenceInput): string {
   return canonicalizeMatchText(`${sale.name ?? ''} ${sale.spec ?? ''}`);
 }
 function isNonRelaySaleObject(input: ProductEvidenceInput): boolean {
-  if (!isExcludedApiRelay({ name: input.name, spec: input.spec, sourceData: input.sourceData })
-    && assessProductEvidence({ name: input.name, spec: input.spec, sourceData: input.sourceData }).kind === 'account') return true;
+  const evidence = { name: input.name, spec: input.spec, sourceData: input.sourceData };
+  if (!isExcludedApiRelay(evidence)) {
+    const sale = assessProductEvidence(evidence);
+    if (sale.kind === 'account' || (sale.rules.includes('no_default_brand_evidence')
+      && /成品|账密|账号|账户|席位/u.test(serviceSaleTitle(input)))) return true;
+  }
   return /接[码马]|短信|邮箱|邮件|教程|教学|(?<![a-z])(?:sms|gmail|icloud|outlook|hotmail|email|tutorial|pdf)(?![a-z])/u.test(serviceSaleTitle(input));
 }
 export function isModelApiRelayEvidence(input: ProductEvidenceInput): boolean {

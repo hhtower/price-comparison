@@ -646,11 +646,13 @@ test('guide is static and complete before JavaScript, with canonical navigation'
   for (const selector of ['#guide-checklist', '.guide-comparison', '#guide-fields', '#guide-2fa']) {
     assert.equal(document.querySelector(selector)!.closest('details'), document.getElementById('guide-more'));
   }
-  assert.equal(document.querySelectorAll('.guide-field-list > div').length, 8);
+  assert.equal(document.querySelectorAll('.guide-field-list > div').length, 9);
   assert.equal(document.querySelectorAll('details[open]').length, 0);
   assert.equal(document.getElementById('guide-scenarios')!.tagName, 'H2');
   assert.ok(document.getElementById('duration')!.closest('details')!.querySelector('summary'));
   assert.equal(document.getElementById('access_channel')!.closest('details'),
+    document.getElementById('supported_client')!.closest('details'));
+  assert.equal(document.getElementById('supported_feature')!.closest('details'),
     document.getElementById('supported_client')!.closest('details'));
   assert.equal(document.getElementById('delivery'), null);
   const { PURCHASE_GUIDE_FIELDS, PURCHASE_GUIDE_CONTENT } = await import('@price-comparison/catalog/purchase-guide-content');
