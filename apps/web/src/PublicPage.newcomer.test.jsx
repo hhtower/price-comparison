@@ -73,15 +73,18 @@ test('the newcomer switch remembers its mode and carries it into facets, preview
     && url.searchParams.get('newcomer') === 'true')).toBe(true));
 });
 
-test('Antigravity search keeps the support filter when opening Gemini quotes', async () => {
-  window.history.replaceState({}, '', '/?q=Anti%20Gravity');
-  const requests = mockCatalog({ name: 'Gemini Pro', platform: 'google', identity: { family: 'google', product: 'gemini', tier: 'pro' } });
+test.each([
+  ['Anti Gravity', 'Gemini Pro', 'antigravity'], ['Codex', '开发套餐', 'codex'],
+  ['Codex', 'Codex 手机接码', null], ['支持 Codex', 'Codex 手机接码', 'codex'],
+])('opening %s on %s keeps only the required support filter', async (query, name, client) => {
+  window.history.replaceState({}, '', `/?q=${encodeURIComponent(query)}`);
+  const requests = mockCatalog({ name });
   mount();
   fireEvent.click(await screen.findByRole('button', { name: '1 条报价' }));
   await waitFor(() => {
     const params = requests.find(url => url.searchParams.has('detailKind'))?.searchParams;
     expect(params?.get('q')).toBe('');
-    expect(params?.getAll('tag').map(JSON.parse)).toEqual([{ name: 'supported_client', value: 'antigravity' }]);
+    expect(params?.getAll('tag').map(JSON.parse)).toEqual(client ? [{ name: 'supported_client', value: client }] : []);
   });
 });
 

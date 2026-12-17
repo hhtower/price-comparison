@@ -5,8 +5,15 @@ export type { DurationValue, TagValue } from './tag-value.js';
 
 export interface PurchaseTag { name: string; value: TagValue; count?: number }
 export interface ParsedCatalogSearch { text: string; tags: PurchaseTag[] }
-export const ANTIGRAVITY_SUPPORT = { name: 'supported_client', value: 'antigravity' } as const;
-export const ANTIGRAVITY_SUPPORT_PATTERN = /(?<!不)支持\s*(?:反重力|anti[\s-]*gravity)(?![a-z])/giu;
+export const supportedClients = [
+  { value: 'codex', label: 'Codex' }, { value: 'sub2api', label: 'Sub2API' }, { value: 'cpa', label: 'CPA' },
+  { value: 'antigravity', label: '反重力', aliases: ['Anti Gravity', 'Anti-Gravity'] },
+].map(({ value, label, aliases = [] }) => {
+  const terms = [...new Set([value, label.toLowerCase(), ...aliases.map(alias => alias.toLowerCase())])];
+  const pattern = terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&').replaceAll(' ', '\\s+')).join('|');
+  return { value, label, terms, support: new RegExp(`(?<!不|未|无|非|不要|排除)支持\\s*(?:${pattern})(?![a-z0-9])`, 'giu'),
+    keyword: new RegExp(`(?<!\\S)(?:${pattern})(?!\\S)`, 'giu') };
+});
 export interface PurchaseAttributeDefinition { name: string; label: string; quick: boolean; values: Array<{ value: TagValue; label: string }> }
 export const PURCHASE_ATTRIBUTE_DEFINITIONS: PurchaseAttributeDefinition[] = [
   { name: 'sms_verification', label: '接码状态', quick: true, values: [{ value: 'verified', label: '已接码' }, { value: 'unverified', label: '未接码' }] },
@@ -22,7 +29,7 @@ export const PURCHASE_ATTRIBUTE_DEFINITIONS: PurchaseAttributeDefinition[] = [
     { value: 'web', label: '网页' }, { value: 'api', label: 'API' }, { value: 'reverse_proxy', label: '反向代理' },
     { value: 'mirror', label: '镜像站' }, { value: 'imap', label: 'IMAP' }, { value: 'pop3', label: 'POP3' }, { value: 'graph', label: 'Microsoft Graph' },
   ] },
-  { name: 'supported_client', label: '支持工具', quick: true, values: [{ value: 'codex', label: 'Codex' }, { value: 'sub2api', label: 'Sub2API' }, { value: 'cpa', label: 'CPA' }, { value: ANTIGRAVITY_SUPPORT.value, label: '反重力' }] },
+  { name: 'supported_client', label: '支持工具', quick: true, values: supportedClients },
   { name: 'subscription_override', label: '覆盖现有订阅', quick: true, values: [{ value: '无', label: '不可覆盖订阅' }] },
   { name: 'bulk_purchase', label: '批量购买', quick: true, values: [
     { value: 'supported', label: '支持批量购买' }, { value: 'required', label: '需批量购买' }, { value: 'bundle', label: '打包出售' },
@@ -78,12 +85,19 @@ export function parseCatalogSearch(input: string): ParsedCatalogSearch {
     try { add({ name: 'duration', value: durationToDays(Number(amount), unit) }); return ' '; }
     catch { return match; }
   });
-  text = text.replace(ANTIGRAVITY_SUPPORT_PATTERN, () => { add(ANTIGRAVITY_SUPPORT); return ' '; });
+  for (const client of supportedClients) {
+    text = text.replace(client.support, () => { add({ name: 'supported_client', value: client.value }); return ' '; });
+  }
   return { text: text.replace(/\s+/gu, ' ').trim(), tags };
 }
 
 export function parseOfferSearch(input: string) {
-  const { text, tags } = parseCatalogSearch(input);
-  const remaining = text.replace(/反重力|(?<![a-z])anti[\s-]*gravity(?![a-z])/gu, ' ');
-  return { text: remaining.replace(/\s+/gu, ' ').trim(), tags, antigravity: remaining !== text };
+  let { text, tags } = parseCatalogSearch(input);
+  const clients: string[] = [];
+  for (const client of supportedClients) {
+    const remaining = text.replace(client.keyword, ' ');
+    if (remaining !== text) clients.push(client.value);
+    text = remaining;
+  }
+  return { text: text.replace(/\s+/gu, ' ').trim(), tags, clients };
 }

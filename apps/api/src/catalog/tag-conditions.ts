@@ -1,8 +1,8 @@
 import { sql, type RawBuilder } from 'kysely';
-import { ANTIGRAVITY_SUPPORT, minimumDaysDimension } from '@price-comparison/catalog/purchase-attributes';
+import { minimumDaysDimension } from '@price-comparison/catalog/purchase-attributes';
 import type { CatalogTag } from './catalog.repository.js';
 
-export function tagConditions(tags: readonly CatalogTag[], column: RawBuilder<unknown>, supportsAntigravity?: RawBuilder<unknown>): { name: string; condition: RawBuilder<unknown> }[] {
+export function tagConditions(tags: readonly CatalogTag[], column: RawBuilder<unknown>): { name: string; condition: RawBuilder<unknown> }[] {
   const dimensions = new Map<string, CatalogTag[]>();
   for (const tag of tags) dimensions.set(tag.name, [...(dimensions.get(tag.name) ?? []), tag]);
   return [...dimensions].map(([name, values]) => {
@@ -10,8 +10,7 @@ export function tagConditions(tags: readonly CatalogTag[], column: RawBuilder<un
     if (name === 'duration') return { name, condition: sql`(${column} @> '[{"name":"duration"}]'::jsonb and not exists (
       select 1 from jsonb_array_elements(${column}) period where period->>'name' = 'duration'
         and not (${JSON.stringify(values)}::jsonb @> jsonb_build_array(period))))` };
-    if (!dimension) return { name, condition: sql`(${sql.join(values.map(tag => supportsAntigravity && tag.name === ANTIGRAVITY_SUPPORT.name && tag.value === ANTIGRAVITY_SUPPORT.value
-      ? supportsAntigravity : sql`${column} @> ${JSON.stringify([tag])}::jsonb`), sql` or `)})` };
+    if (!dimension) return { name, condition: sql`(${sql.join(values.map(tag => sql`${column} @> ${JSON.stringify([tag])}::jsonb`), sql` or `)})` };
     const minimum = Math.max(...values.map(tag => Number(tag.value)));
     const days = dimension === 'duration' ? sql`case
       when jsonb_typeof(t->'value') = 'number' then (t->>'value')::numeric

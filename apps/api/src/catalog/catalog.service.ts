@@ -114,7 +114,7 @@ export function normalizeCatalogQuery(input: CatalogQueryInput, identity?: Publi
   const negatedMembership = membershipNegation.test(search);
   const mail = input.searchMode === 'literal' ? undefined : googleMailSearch(search, identity);
   const parsed = input.searchMode === 'literal' || negatedMembership
-    ? { text: search, tags: [], antigravity: false } : parseOfferSearch(search);
+    ? { text: search, tags: [], clients: [] } : parseOfferSearch(search);
   const tagsInput = input.tags ?? input.tag;
   const supplied = Array.isArray(tagsInput) ? tagsInput : tagsInput ? [tagsInput] : [];
   if (supplied.length > 50) throw new DomainValidationError('INVALID_FILTER', '筛选条件不能超过50项');
@@ -161,7 +161,7 @@ export function normalizeCatalogQuery(input: CatalogQueryInput, identity?: Publi
     ...(hasDetail ? { detailKind: input.detailKind as 'offers' | 'shops', detailPage, detailPageSize } : {}),
     ...(input.platform?.trim() ? { platform: normalizeCatalogPlatform(input.platform) } : {}),
     ...((mail?.text ?? parsed.text) ? { search: mail?.text ?? parsed.text } : {}),
-    ...(parsed.antigravity ? { antigravity: true } : {}),
+    ...(parsed.clients.length ? { clients: parsed.clients } : {}),
     ...(parsed.text && standardProductId && input.searchMode === 'literal' ? { searchOffers: true } : {}),
     tags: uniqueTags,
     ...(input.newcomer === true || input.newcomer === 'true' ? { newcomer: true } : {}),

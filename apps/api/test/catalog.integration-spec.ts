@@ -20,6 +20,7 @@ import { mergeShopObservation, summarizeProductSales } from '../src/shops/shop-r
 import { up as upgradeShopSalesRating, down as downgradeShopSalesRating } from '../src/database/migrations/073_shop_product_sales_rating_20261203.js';
 import { publishNextCatalogChange } from '../src/catalog/catalog-projection.js';
 import { up as addAntigravityAccount } from '../src/database/migrations/084_antigravity_account_20261216.js';
+import { up as projectClients, down as restoreClients } from '../src/database/migrations/087_client_evidence_20261217.js';
 import { buildCanonicalStandardKey } from '../src/standardization/canonical-key.js';
 import { TEXT_REVIEW_VERSION } from '../src/shops/shop-text-review.js';
 import { AdminRepository } from '../src/admin/admin.repository.js';
@@ -445,6 +446,66 @@ describe('catalog SQL read model', () => {
     assert.deepEqual(detailOffers(detail.items[0]!).map(offer => offer.productId), [String(productOne)]);
     await database.updateTable('products').set({ spec: '不保证反重力' }).where('id', '=', productOne).execute();
     assert.equal((await repository.search({ tags: [tag], limit: 20 })).offerTotal, 0);
+  });
+
+  test('client evidence follows individual offers across unrelated products and updates', async () => {
+    const service = new CatalogService(repository, createCache());
+    const tag = { name: 'supported_client', value: 'codex' };
+    const positive = await addSku(shopOne, '支持 Codex', '9');
+    const reviewed = await addSku(shopOne, '套餐甲', '8', [tag]);
+    for (const name of ['Codex', '支持 Codex 教程', '支持 CodexPro', '可能支持 Codex', '不支持 Codex']) {
+      await addSku(shopOne, name, '1');
+    }
+    await addSku(shopOne, 'Codex 不可用', '1', [tag]);
+    await publishChanges();
+    for (const query of [{ q: '支持 Codex' }, { q: 'Codex' }, { tag }]) {
+      const page = await service.getCatalog(query);
+      assert.equal(page.offerTotal, 2);
+      assert.equal(page.items[0]!.minPrice, '8.00');
+    }
+    await database.updateTable('products').set({ spec: '不保证支持 Codex' }).where('id', '=', reviewed).execute();
+    const detail = await repository.search({ tags: [tag], limit: 20 });
+    assert.equal(detail.offerTotal, 1);
+    assert.equal(detail.items[0]!.offers[0]!.productId, String(positive));
+  });
+
+  test('rebuilding client evidence preserves reviewed tags and recorded purchase conditions', async () => {
+    const custom = { name: 'supported_client', value: 'star.canvas+' };
+    const source = await addSku(shopOne, '支持 Sub2API，不支持 star.canvas+', '9', [custom]);
+    const tags = async () => (await database.selectFrom('catalog_product_facts').select('tags')
+      .where('product_id', '=', source).executeTakeFirstOrThrow()).tags;
+    const recorded = async () => (await sql`select purchase_tags from offer_price_history where product_id = ${source}`.execute(database)).rows;
+    const expected = [{ name: 'supported_client', value: 'sub2api' }];
+    assert.deepEqual(await tags(), expected);
+    assert.deepEqual(await recorded(), [{ purchase_tags: expected }]);
+    await restoreClients(database);
+    assert.deepEqual(await tags(), [custom]);
+    await projectClients(database);
+    assert.deepEqual(await tags(), expected);
+    await database.updateTable('products').set({ name: '不支持 starXcanvas+', spec: '' }).where('id', '=', source).execute();
+    assert.deepEqual(await tags(), [custom]);
+    assert.deepEqual(await recorded(), [{ purchase_tags: expected }]);
+  });
+
+  test('only published, visible identities enter keyword and client searches', async () => {
+    await database.updateTable('products').set({ name: '支持 CPA' }).where('id', '=', productOne).execute();
+    async function assertVisible(expected: boolean) {
+      await publishChanges();
+      const service = new CatalogService(repository, createCache());
+      for (const q of ['Widget One', 'CPA', '支持 CPA']) {
+        const page = await service.getCatalog({ q });
+        assert.deepEqual(page.items.map(item => item.id), expected ? [String(standardOne)] : [], q);
+      }
+      assert.equal((await service.getProducts()).items.some(item => item.id === String(standardOne)), expected);
+    }
+    await assertVisible(true);
+    await database.updateTable('standard_product_members').set({ publication_state: 'provisional' }).where('standard_product_id', '=', standardOne).execute();
+    await assertVisible(false);
+    await database.updateTable('standard_product_members').set({ publication_state: 'published' }).where('standard_product_id', '=', standardOne).execute();
+    await database.updateTable('standard_products').set({ hidden: true }).where('id', '=', standardOne).execute();
+    await assertVisible(false);
+    await database.updateTable('standard_products').set({ merged_into_id: standardTwo }).where('id', '=', standardOne).execute();
+    await assertVisible(false);
   });
 
   test('current and legacy plan searches share the existing products and offers', async () => {

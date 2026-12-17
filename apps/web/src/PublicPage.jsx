@@ -10,7 +10,7 @@ import { usePageAnalytics } from './usePageAnalytics.js';
 import { trackUsage } from './analytics.js';
 import { keepPreviousData, QueryClient, QueryClientProvider, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CATALOG_PLATFORMS, groupCatalogPlatforms, normalizeCatalogPlatform } from '@price-comparison/catalog/platform-groups';
-import { ANTIGRAVITY_SUPPORT, ANTIGRAVITY_SUPPORT_PATTERN, MAX_DURATION_DAYS, minimumDaysDimension, normalizeCatalogFilter, parseCatalogSearch, parseOfferSearch, tagValueKey } from '@price-comparison/catalog/purchase-attributes';
+import { supportedClients, MAX_DURATION_DAYS, minimumDaysDimension, normalizeCatalogFilter, parseCatalogSearch, parseOfferSearch, tagValueKey } from '@price-comparison/catalog/purchase-attributes';
 import { PURCHASE_GUIDE_FIELDS } from '@price-comparison/catalog/purchase-guide-content';
 import { FilterRow, SearchFilterRow } from './components/PurchaseFilterRow.jsx';
 import { standardProductDisplayName } from '@price-comparison/catalog/catalog-display';
@@ -251,7 +251,7 @@ function searchIntentTags(query) {
 
 function removeSearchIntent(query, tag) {
   const expressions = {
-    supported_client: { antigravity: ANTIGRAVITY_SUPPORT_PATTERN },
+    supported_client: supportedClients.find(client => client.value === tag.value)?.support,
     sms_verification: { verified: /已接码|已接马|verified[ \t]+sms|sms[ \t]+verified/iu, unverified: /未接码|未接马|unverified[ \t]+sms|sms[ \t]+unverified/iu },
     subscription_override: /不可覆盖(?:现有)?订阅|不覆盖(?:现有)?订阅/iu,
     duration: /[0-9]+(?:[.][0-9]+)?\s*(?:分钟|小时|个月|月|年|天|日|周|minutes?|hours?|days?|weeks?|months?|years?)/giu,
@@ -532,7 +532,12 @@ function readDetailSearch(params, item) {
   const parsed = literal ? { text: query, tags: [] } : parseOfferSearch(membership.text);
   const explicitNames = new Set([...tags].map(key => JSON.parse(key).name));
   const inferred = parsed.tags.filter(tag => !explicitNames.has(tag.name));
-  if (parsed.antigravity && item.identity?.product === 'gemini' && item.identity.tier !== 'tutorial') inferred.push(ANTIGRAVITY_SUPPORT);
+  const identity = [item.name, item.identity?.product, ...(item.aliases ?? [])].join(' ').normalize('NFKC').toLowerCase();
+  for (const client of supportedClients) {
+    if (parsed.clients?.includes(client.value) && !client.terms.some(term => identity.includes(term))) {
+      inferred.push({ name: 'supported_client', value: client.value });
+    }
+  }
   return { keyword: [parsed.text, params.get('shopQuery')].filter(Boolean).join(' ').slice(0, 500),
     tags: [...new Set([...tags, ...inferred.map(tagKey)])], invalidFilters,
     offerSort: ['price', 'priceDesc', 'updated', 'sales'].includes(params.get('offerSort')) ? params.get('offerSort') : 'price',
