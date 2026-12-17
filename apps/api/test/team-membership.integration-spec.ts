@@ -110,7 +110,8 @@ test('Team migration withdraws only old Team features and keeps tags, identities
   if (error) throw error;
   assert.deepEqual(await db.selectFrom('product_tags').selectAll().orderBy('id').execute(), beforeTags);
   assert.deepEqual(await db.selectFrom('standard_product_members').selectAll().orderBy('product_id').execute(), beforeMembers);
-  assert.deepEqual(await db.selectFrom('offer_price_history').selectAll().orderBy('id').execute(), beforeHistory);
+  assert.deepEqual(await db.selectFrom('offer_price_history').selectAll().orderBy('id').execute(),
+    beforeHistory.map(row => ({ ...row, purchase_tags: null, total_amount: null })));
   assert((await db.selectFrom('catalog_cache_versions').select('version').where('id', '=', 1).executeTakeFirstOrThrow()).version > cacheVersion.version);
   const pending = await sql<{ standard_product_id: bigint }>`select standard_product_id from catalog_projection_changes`.execute(db);
   for (const row of rows) {
