@@ -1181,6 +1181,9 @@
 .offer-comparison button:hover { background: #eaf5f1; color: var(--catalog-accent); }
 .comparison-price-row td { color: var(--catalog-accent); font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .comparison-price-row .price-unavailable { color: var(--catalog-muted); font-weight: 400; }
+.comparison-table .comparison-difference > * { background: #edf8f5; }
+.comparison-difference small { display: block; color: var(--catalog-accent); font-size: 12px; }
+.comparison-unknown { color: var(--catalog-muted); }
 .comparison-merchant-link { display: inline-flex; align-items: center; min-height: 34px; padding: 5px 12px; border: 1px solid #b7d9d2; border-radius: 6px; background: #edf8f5; color: var(--catalog-accent); font-size: 12px; text-decoration: none; }
 .comparison-merchant-link:hover { background: #e3f3ef; border-color: var(--catalog-accent); }
 .offer-comparison :focus-visible { outline: 2px solid var(--catalog-accent); outline-offset: 2px; }

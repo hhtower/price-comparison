@@ -4,13 +4,13 @@ import type { Identity } from '../../src/standardization/identity-policy.js';
 // Synthetic sale assertions; no merchant URLs, credentials or contact information.
 export const identityGuardRegressions: Array<{ input: ExtractionInput; identity: Identity }> = [
   ...[
-    ['team-json-sub2', 'Team 5X 成品JSON', '已开通Team 5X成品账号，仅支持Sub2API。', 'team_5x'],
-    ['team-10x-sub2', 'Team 10X 成品JSON', '已开通Team 10X成品账号，仅支持Sub2API。', 'team_5x'],
-    ['team-premium-sub2', 'Business Premium 成品账号', '交付Business Premium账号，JSON发货，仅支持Sub2API。', 'team_5x'],
+    ['team-json-sub2', 'ChatGPT Team 5X 成品JSON', '已开通Team 5X成品账号，仅支持Sub2API。', 'team_5x'],
+    ['team-10x-sub2', 'ChatGPT Team 10X 成品JSON', '已开通Team 10X成品账号，仅支持Sub2API。', 'team_5x'],
+    ['team-premium-sub2', 'ChatGPT Business Premium 成品账号', '交付Business Premium账号，JSON发货，仅支持Sub2API。', 'team_5x'],
     ['team-rt-sub2', 'G Team 子号Token', '实时验活的ChatGPT Team子号，含RT。CPA JSON和sub2api JSON交付。', 'team'],
-    ['team-negated-5x', 'Team标准席位', '提供标准席位，也不是5Xteam。', 'team'],
-    ['team-usage-comparison', 'Team标准席位', '交付Team账号，额度是Plus的1.25倍。', 'team'],
-    ['team-registered-mail', 'Team 5X Gmail邮箱', '本商品为Team 5X成品账号，Gmail注册，交付账密2FA。', 'team_5x'],
+    ['team-negated-5x', 'ChatGPT Team标准席位', '提供标准席位，也不是5Xteam。', 'team'],
+    ['team-usage-comparison', 'ChatGPT Team标准席位', '交付Team账号，额度是Plus的1.25倍。', 'team'],
+    ['team-registered-mail', 'ChatGPT Team 5X Gmail邮箱', '本商品为Team 5X成品账号，Gmail注册，交付账密2FA。', 'team_5x'],
   ].map(([id, name, evidence, tier]) => ({ input: { id: id!, name: name!, spec: '', sourceData: { evidence: evidence! } },
     identity: { family: 'openai', product: 'chatgpt', tier: tier! } })),
   {

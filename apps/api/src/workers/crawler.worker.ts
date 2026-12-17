@@ -75,6 +75,7 @@ export function failClosedHandler(): Promise<void> {
 }
 
 export interface CrawlerHandlerDeps {
+  readonly checkResponse?: (protocol: string, target: URL, response: Response) => Promise<void>;
   readonly publicFetchFactory?: typeof createQualityFetch;
   readonly publicProxyUrl?: string;
   readonly shops?: Pick<ShopsRepository, 'markFetchSucceeded' | 'markFetchFailed'>;
@@ -115,9 +116,13 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
         });
         const client = publicClient;
         fetchImpl = async (url, options = {}) => {
-          if (new URL(url).origin !== new URL(shop.url).origin && !(['prism', 'acg-faka', 'catalog-json-v1'].includes(adapter.id) && String(url) === FX_URL)) throw new Error('crawler endpoint escaped shop origin');
+          const target = new URL(url);
+          const sameOrigin = target.origin === new URL(shop.url).origin;
+          if (!sameOrigin && !(['prism', 'acg-faka', 'catalog-json-v1'].includes(adapter.id) && String(url) === FX_URL)) throw new Error('crawler endpoint escaped shop origin');
           // The shared transport bounds the actual network/body operation after admission.
-          return client.fetch(url, { ...options, signal: options.signal ? AbortSignal.any([signal, options.signal]) : signal });
+          const response = await client.fetch(url, { ...options, signal: options.signal ? AbortSignal.any([signal, options.signal]) : signal });
+          if (sameOrigin && deps.checkResponse) await deps.checkResponse(adapter.id, target, response);
+          return response;
         };
       }
       if (isSettlement) {
@@ -362,7 +367,7 @@ async function insertOffersInTransaction(transaction: Kysely<DatabaseSchema>, sh
     .where('is_stale', '=', false).execute();
 }
 
-async function main(): Promise<void> {
+export async function startCrawler(checkResponse?: CrawlerHandlerDeps['checkResponse']): Promise<void> {
   const context = await NestFactory.createApplicationContext(AppModule);
   const config = readCrawlerConfig();
   const metrics = context.get(MetricsService);
@@ -380,6 +385,7 @@ async function main(): Promise<void> {
     handler: createCrawlerHandler(context.get(DATABASE), context.get(ProductsRepository), {
       shops: context.get(ShopsRepository),
       targetIntervalMs: config.targetIntervalMs,
+      checkResponse,
       fetchFactory,
       publicProxyUrl: config.proxies[0],
       selfHostedProxyUrl: config.selfHostedProxyUrl,
@@ -410,4 +416,4 @@ async function main(): Promise<void> {
   worker.start();
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) void main();
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) void startCrawler();

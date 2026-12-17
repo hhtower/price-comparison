@@ -409,7 +409,7 @@ function trapDialogFocus(event) {
 const COMPARISON_FACTS = [...TAG_GROUPS.map(group => [group.id, group.label]), ['settlement_quantity', '结算数量']];
 function offerFact(offer, name) {
   const facts = offerConditions(offer, displayPurchaseValue).filter(tag => tag.name === name || name === 'access_channel' && tag.name === 'supported_client');
-  return [...new Set(facts.map(fact => fact.value))].join(' · ');
+  return [...new Set(facts.map(fact => fact.value))].sort().join(' · ');
 }
 
 function offerIdentity(offer, index) {
@@ -496,10 +496,23 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, b
 function OfferComparison({ entries, onRemove, onClose, onOfferDetails }) {
   useCatalogRefresh({ items: [{ offers: entries.map(entry => entry.offer) }] }, NOOP);
   entries = entries.filter(({ offer }) => currentInventory(offer));
+  const conditions = COMPARISON_FACTS.flatMap(([name, label]) => {
+    const values = entries.map(({ offer }) => offerFact(offer, name));
+    const known = new Set(values.filter(Boolean));
+    return known.size ? [{ label, values, differs: known.size > 1 }] : [];
+  }).sort((left, right) => Number(right.differs) - Number(left.differs));
   return <ModalDialog open className="offer-comparison" style={{ '--comparison-columns': entries.length }} aria-labelledby="offer-comparison-title" onClose={onClose}>
     <header className="dialog-header"><h2 id="offer-comparison-title">报价对比</h2><button type="button" aria-label="关闭报价对比" onClick={onClose}>×</button></header>
     <div className="comparison-scroll" tabIndex={0} role="region" aria-label="报价对比表"><div className="comparison-table"><table><thead><tr><th scope="col">报价</th>{entries.map(({ offer, item }) => <th scope="col" key={offerIdentity(offer)}><div className="comparison-offer-heading"><strong>{offer.name || item.name}</strong><button type="button" aria-label={`移除${offer.name || item.name}`} onClick={() => onRemove(offer, item)}>×</button></div></th>)}</tr></thead><tbody>
-      {[['商品', ({ item }) => formatStandardName(item.name)], ['商铺', ({ offer }) => <>{offer.shop}<ShopScore offer={offer} /><ShopBadge offer={offer} /></>], ['价格', ({ offer }) => <OfferPrice offer={offer} />], ...COMPARISON_FACTS.filter(([name]) => entries.some(({ offer }) => offerFact(offer, name))).map(([name, label]) => [label, ({ offer }) => offerFact(offer, name) || '—']), ['规格', ({ offer }) => offer.spec || '—'], ['更新', ({ offer }) => formatRelativeTime(offer.capturedAt)]].map(([label, value]) => <tr key={label} className={label === '价格' ? 'comparison-price-row' : undefined}><th scope="row">{label}</th>{entries.map(entry => <td key={offerIdentity(entry.offer)}>{value(entry)}</td>)}</tr>)}
+      {[['商品', ({ item }) => formatStandardName(item.name)],
+        ['商铺', ({ offer }) => <>{offer.shop}<ShopScore offer={offer} /><ShopBadge offer={offer} /></>],
+        ['价格', ({ offer }) => <OfferPrice offer={offer} />],
+        ...conditions.map(({ label, values, differs }) => [label, (_, index) => values[index] || <span className="comparison-unknown">未说明</span>, differs]),
+        ['规格', ({ offer }) => offer.spec || '未说明'], ['更新', ({ offer }) => formatRelativeTime(offer.capturedAt)],
+      ].map(([label, value, differs]) => <tr key={label} className={label === '价格' ? 'comparison-price-row' : differs ? 'comparison-difference' : undefined}>
+        <th scope="row">{label}{differs && <small>有差异</small>}</th>
+        {entries.map((entry, index) => <td key={offerIdentity(entry.offer)}>{value(entry, index)}</td>)}
+      </tr>)}
       <tr><th scope="row">商品说明</th>{entries.map(({ offer, item }) => <td key={offerIdentity(offer)}><button type="button" onClick={() => onOfferDetails(offer, item)}>商品说明</button></td>)}</tr>
       <tr><th scope="row">购买</th>{entries.map(({ offer, item }) => <td key={offerIdentity(offer)}>{offer.productUrl ? <a className="comparison-merchant-link" href={offer.productUrl} target="_blank" rel="noreferrer" onClick={() => trackUsage('outbound', item.id ? { standardProductId: item.id } : undefined)}>去商家</a> : '—'}</td>)}</tr>
     </tbody></table></div></div>

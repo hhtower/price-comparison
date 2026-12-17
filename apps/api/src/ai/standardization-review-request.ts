@@ -7,7 +7,9 @@ import { projectSemanticEvidence } from './evidence-projection.js';
 import type { JsonValue } from '../database/types.js';
 import { validateStandardizationEvidence } from './standardization-evidence.js';
 
-export const STANDARDIZATION_REVIEW_PROMPT_VERSION = 'standardization-match-review-20261203-v6';
+import { policyVersion } from '../standardization/matching-policy.js';
+
+export const STANDARDIZATION_REVIEW_PROMPT_VERSION = `standardization-match-review-${policyVersion}`;
 
 export function isReviewableStandardizationDecision(item: StandardizationDecision): boolean {
   return item.status === 'classified' || item.reasonCode === 'candidate_unavailable' || item.reasonCode === 'insufficient_source';

@@ -1,3 +1,4 @@
+import { inferProduct } from './matching-policy.js';
 import { canonicalizeMatchText } from './fingerprint.js';
 import { EXPLICIT_SALE, saleEvidenceView } from './sale-evidence.js';
 import { visibleEvidenceText } from './evidence-text.js';
@@ -587,16 +588,13 @@ export function assessProductEvidence(evidence: Record<string, unknown>, format:
   const accountContext = accountCredentials || ACCOUNT.test(text) || shortTeamTitle || (ACCOUNT_PRODUCT.test(text) && products.length === 1 && plans.size > 0);
   if (!accountContext) return { kind: 'other', rules: [] };
 
-  let product = products[0];
+  let product = products.at(0);
   const rules = ['account_subscription'];
   if (!product) {
     const explicitBrand = [evidence.brand, evidence.vendor, evidence.family, source.brand, source.vendor, source.family].some(value => typeof value === 'string' && value.trim());
-    // Ancillary category/marketing text is not an explicit alternative brand.
-    const unrecognizedWords = evidenceText({ name: evidence.name }).replace(/(?<![a-z])(?:free|go|plus|pro|team|business|accounts?|subscriptions?|memberships?|seats?|shared|private|monthly|annual|standard|premium|\d+x)(?![a-z])/gu, '')
-      .replace(/(?<![a-z])(?:gmail|outlook|hotmail|icloud|upi|ios|cdk|json|cc|2fa|pp)(?![a-z])/gu, '').match(/[a-z]{2,}/u);
-    if (explicitBrand || unrecognizedWords || ![...plans].some(plan => ['team', 'plus', 'go', 'pro'].includes(plan))) return { kind: 'other', rules: ['no_default_brand_evidence'] };
-    product = 'chatgpt';
-    rules.push('brandless_account_defaults_chatgpt');
+    product = explicitBrand ? undefined : inferProduct(evidenceText({ name: evidence.name }), plans);
+    if (!product) return { kind: 'other', rules: ['no_default_brand_evidence'] };
+    rules.push(`brandless_account_defaults_${product}`);
   } else rules.push('explicit_brand');
 
   if (plans.size === 0) return ambiguous('Account plan is unspecified', [...rules, 'missing_plan']);

@@ -1,7 +1,8 @@
 import { buildCanonicalStandardKey } from './canonical-key.js';
 import { compactSearchText, extractCharacterNgrams, extractTokenTerms } from './text-features.js';
 import { catalogIdentityNames, catalogNameMatch } from '@price-comparison/catalog/catalog-search';
-import { candidateQuerySupplement } from './candidate-query-supplement.js';
+import { candidateQuerySupplement } from './matching-policy.js';
+import { assessProductEvidence } from './identity-policy.js';
 
 export interface CandidateDocument {
   readonly id: string;
@@ -175,7 +176,7 @@ export function searchCandidateSource<Key>(
   if (query.canonicalKey) for (const key of source.canonical(query.canonicalKey)) add(key, 'canonical');
   for (const key of source.aliases(compactSearchText(query.text))) add(key, 'alias');
   for (const key of primaryAliases) add(key, 'alias');
-  const supplement = candidateQuerySupplement(query);
+  const supplement = candidateQuerySupplement(query, buildCanonicalStandardKey, assessProductEvidence);
   if (supplement) for (const key of source.canonical(supplement)) add(key, 'supplement');
 
   const visited = { tokens: new Set<string>(), ngrams: new Set<string>() };

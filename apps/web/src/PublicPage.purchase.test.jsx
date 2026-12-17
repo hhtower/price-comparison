@@ -13,7 +13,7 @@ const product = { id: '42', name: 'Codex 手机接码', platform: 'openai', kind
 const quote = { productId: '9', shop: '示例店', name: '接码服务', spec: '月付 · 已接码 · 质保30天', price: '12.50', listedPrice: '9.00', currency: 'CNY',
   priceStatus: 'verified', priceVerifiedAt: new Date().toISOString(), priceExpiresAt: new Date(Date.now() + 3600000).toISOString(),
   inventoryExpiresAt: new Date(Date.now() + 3600000).toISOString(), paymentMethod: '支付宝', productUrl: 'https://example.com/buy', tags: [], capturedAt: new Date().toISOString() };
-function mockApi({ status = 200, merged = false, expires = false, inventoryExpiresAt = quote.inventoryExpiresAt, priceStatus = quote.priceStatus, tags = [], membershipKind, settlementQuantity, settlementTotalAmount, paymentMethod = quote.paymentMethod, price = quote.price, listedPrice = quote.listedPrice, facets = [{ name: 'bulk_purchase', value: 'supported' }], products = [product, { id: '43', name: 'Claude Max 20x', platform: 'anthropic', kind: '账号与订阅' }] } = {}) {
+function mockApi({ secondTags, status = 200, merged = false, expires = false, inventoryExpiresAt = quote.inventoryExpiresAt, priceStatus = quote.priceStatus, tags = [], membershipKind, settlementQuantity, settlementTotalAmount, paymentMethod = quote.paymentMethod, price = quote.price, listedPrice = quote.listedPrice, facets = [{ name: 'bulk_purchase', value: 'supported' }], products = [product, { id: '43', name: 'Claude Max 20x', platform: 'anthropic', kind: '账号与订阅' }] } = {}) {
   let reads = 0;
   const calls = [];
   vi.stubGlobal('fetch', vi.fn(async input => {
@@ -26,7 +26,7 @@ function mockApi({ status = 200, merged = false, expires = false, inventoryExpir
       reads++;
       if (url.searchParams.has('detailKind') && url.searchParams.get('standardProductId') !== product.id) return Response.json({ error: 'standardProductId required for detail' }, { status: 400 });
       const offer = expires ? { ...quote, inventoryExpiresAt, priceExpiresAt: new Date(Date.now() + (reads === 1 ? 200 : -1)).toISOString() } : { ...quote, inventoryExpiresAt, priceStatus, tags, membershipKind, settlementQuantity, settlementTotalAmount, price, listedPrice, paymentMethod };
-      return Response.json({ nextExpiryAt: expires && reads === 1 ? offer.priceExpiresAt : offer.inventoryExpiresAt, total: 1, platformFacets: ['openai', 'anthropic'], items: [{ ...product, offers: [offer, { ...quote, inventoryExpiresAt, productId: '10', price: '18.00', listedPrice: '18.00', priceStatus: 'estimated', paymentMethod: '支付价（预估：售价）' }], minPrice: '12.50', productCount: 25, shopCount: 2,
+      return Response.json({ nextExpiryAt: expires && reads === 1 ? offer.priceExpiresAt : offer.inventoryExpiresAt, total: 1, platformFacets: ['openai', 'anthropic'], items: [{ ...product, offers: [offer, { ...quote, inventoryExpiresAt, tags: secondTags, productId: '10', price: '18.00', listedPrice: '18.00', priceStatus: 'estimated', paymentMethod: '支付价（预估：售价）' }], minPrice: '12.50', productCount: 25, shopCount: 2,
         ...(url.searchParams.has('detailKind') ? { detail: { kind: url.searchParams.get('detailKind'), page: Number(url.searchParams.get('detailPage')),
           pageSize: Number(url.searchParams.get('detailPageSize')), entries: [offer], total: 25 } } : {}) }] });
     }
@@ -395,8 +395,22 @@ test.each([
   fireEvent.click(screen.getAllByRole('checkbox', { name: /对比报价/ })[1]);
   fireEvent.click(screen.getByRole('button', { name: '对比（2）' }));
   const comparison = within(screen.getByRole('dialog', { name: '报价对比' }));
-  if (warranty) expect(within(comparison.getByRole('rowheader', { name: label }).closest('tr')).getAllByRole('cell').map(cell => cell.textContent)).toEqual([warranty, '—']);
+  if (warranty) expect(within(comparison.getByRole('rowheader', { name: label }).closest('tr')).getAllByRole('cell').map(cell => cell.textContent)).toEqual([warranty, '未说明']);
   else expect(comparison.queryByRole('rowheader', { name: label })).not.toBeInTheDocument();
+});
+
+test('only evidenced differences are highlighted and are recomputed after removal', async () => {
+  mockApi({ tags: [{ name: 'subscription_warranty', value: '质保 12 天' }],
+    secondTags: [{ name: 'subscription_warranty', value: '质保 30 天' }] });
+  await renderWithOffers();
+  const choices = await screen.findAllByRole('checkbox', { name: /对比报价/ });
+  fireEvent.click(choices[0]);
+  fireEvent.click(choices[1]);
+  fireEvent.click(screen.getByRole('button', { name: '对比（2）' }));
+  const comparison = within(screen.getByRole('dialog', { name: '报价对比' }));
+  expect(comparison.getByRole('rowheader', { name: /订阅保障.*有差异/ })).toBeInTheDocument();
+  fireEvent.click(comparison.getAllByRole('button', { name: /移除/ })[0]);
+  expect(comparison.queryByText('有差异')).not.toBeInTheDocument();
 });
 
 test('retired rapid and warranty-scope facets never appear as selectable conditions', async () => {

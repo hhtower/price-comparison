@@ -12,12 +12,13 @@ import { MEMBERSHIP_POLICY_VERSION } from '@price-comparison/catalog/membership-
 import { MEMBERSHIP_FEATURE_PROMPT_VERSION, MEMBERSHIP_FEATURE_REVIEW_PROMPT_VERSION } from './membership-feature-request.js';
 import { PRODUCT_TEXT_REVIEW_PROMPT_VERSION } from './product-text-review-request.js';
 import { REVIEW_WORKFLOW_VERSION } from './review-workflow.js';
+import { policyVersion } from '../standardization/matching-policy.js';
 
 export const EVIDENCE_PROJECTION_VERSION = 'evidence-task-projections-20261123-v4';
-export const CANDIDATE_RETRIEVAL_VERSION = 'title-priority-retrieval-20261204-v8';
+export const CANDIDATE_RETRIEVAL_VERSION = `title-priority-retrieval-${policyVersion}`;
 export const EVIDENCE_VALIDATION_VERSION = 'title-priority-identity-boundary-20261201-v3';
 export const TAG_VALIDATION_VERSION = 'tag-explicit-warranty-20261117-v5';
-export const STANDARDIZATION_POLICY_VERSION = 'standardization-evidence-review-20261203-v6';
+export const STANDARDIZATION_POLICY_VERSION = `standardization-evidence-review-${policyVersion}`;
 export const STALE_PIPELINE_REASON = '任务使用的处理流程已过期，无法继续执行；已完成结果和请求记录保留，请按当前流程新建任务。';
 export const PIPELINE_VERSIONS = Object.freeze({
   contentFingerprint: 'name-description-spec-20261028-v1',

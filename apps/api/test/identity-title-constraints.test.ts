@@ -57,8 +57,8 @@ test('unitless multiplier shorthand needs plan evidence without becoming a dolla
   const identity = { family: 'openai', product: 'chatgpt', tier: 'pro_5x' };
   for (const format of ['raw', 'text'] as const) {
     const body = { sourceData: { evidence: '兑换后获得Pro 100美元订阅。' } };
-    assert.equal(identityEvidenceConflict(identity, { name: 'IOS渠道Pro10 CDK 官方充值', ...body }, format), null);
-    assert.equal(explicitIdentityConflict(identity, { name: 'IOS渠道Pro10 CDK 官方充值', ...body }, format), null);
+    assert.equal(identityEvidenceConflict(identity, { name: 'ChatGPT IOS渠道Pro10 CDK 官方充值', ...body }, format), null);
+    assert.equal(explicitIdentityConflict(identity, { name: 'ChatGPT IOS渠道Pro10 CDK 官方充值', ...body }, format), null);
     assert.ok(identityEvidenceConflict(identity, { name: 'ChatGPT Pro10账号' }, format));
     for (const name of ['ChatGPT Pro10美元账号', 'ChatGPT Pro $10账号', 'ChatGPT Pro USD 10账号',
       'ChatGPT Pro1000美元账号', 'ChatGPT Pro100/200账号', 'ChatGPT Pro100-200美元账号',

@@ -6,13 +6,10 @@ import { buildModelRequestOptions, readModelRequestOptions, type ModelRequestOpt
 import { OFFER_EVIDENCE_POLICY } from './offer-evidence-policy.js';
 import { projectSemanticEvidence } from './evidence-projection.js';
 
-export const STANDARDIZATION_PROMPT_VERSION = 'standardization-match-prompt-20261203-v6';
-export const SOLD_IDENTITY_EVIDENCE_POLICY = `Determine the sold identity before reading candidate names or the proposal, using this title-first evidence policy:
-1. Identify the title's sold object: subscription/account, mailbox, service, eligibility or tutorial. Separate the sold plan from login credentials, payment providers, comparisons and other parties' benefits. Gmail (including misspellings), Google login mail and GooglePay do not name the subscription brand. A mailbox usable to register a subscription is not an activated subscription.
-2. Apply the omitted-brand convention at the title stage: a subscription/account title naming Plus, Pro, Team, Business or Team Premium without a sold brand defaults to OpenAI ChatGPT. G Plus denotes ChatGPT Plus; it is not an abbreviation for Google AI Plus. Explicit subscription brands (Claude/Anthropic/CC, Gemini/Google AI/谷歌) override this default. Once the title and this convention establish the brand, a lower-priority body/category brand cannot replace it. If the title does not establish a subscription/account sale, use applicable spec and source to resolve the missing facts; do not apply the default to generic services, mailboxes or eligibility.
-3. Identify the purchased plan, assigning each number and comparison to its role. A seat count is not a quota multiplier: a Team owner and invited members are one Team offer, not a Premium tier. Plus in a comparison of Team usage to Plus is the comparison baseline, not another sold plan. Ordinary Team described as twice Plus or 2x does not become Team Premium; Premium needs an explicit Premium/5x/10x plan claim for the purchased item. Owner benefits, speed and promotional boosts do not establish a purchased seat's tier. Preserve genuinely unselected alternatives and unresolved formal-plan conflicts; do not invent a missing Pro/Max/Ultra multiplier.
-4. Only then compare that identity with the allowed definitions. Candidate order, overlapping plan names and a more detailed definition do not supply a source brand. If the established product/plan has no allowed candidate, return candidate_unavailable rather than switching brands. During review independently establish the same identity first, then judge the exact proposal; a real citation or prior proposal is not evidence of the missing brand.
-Cite the decisive current title or applicable source for the sold object and plan. The omitted-brand convention is a catalog interpretation of that source, not an extra source fact to invent or quote.`;
+import { policyVersion, SOLD_IDENTITY_EVIDENCE_POLICY } from '../standardization/matching-policy.js';
+
+export { SOLD_IDENTITY_EVIDENCE_POLICY };
+export const STANDARDIZATION_PROMPT_VERSION = `standardization-match-prompt-${policyVersion}`;
 export interface StandardizationRequest {
   readonly model: string;
   readonly candidates: readonly CandidateDocument[];

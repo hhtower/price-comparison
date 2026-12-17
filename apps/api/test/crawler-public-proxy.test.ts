@@ -3,6 +3,28 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createCrawlerHandler } from '../src/workers/crawler.worker.js';
 
+test('shop response checks see the protected response before parsing and can stop the crawl', async () => {
+  const shop = { id: 1n, url: 'https://custom.example/', protocol: 'public-products-v1', enabled: true, deleted_at: null };
+  const selected = { selectAll: () => selected, where: () => selected, executeTakeFirst: async () => shop,
+    leftJoin: () => selected, distinctOn: () => selected, select: () => selected, orderBy: () => selected, execute: async () => [] };
+  const database = { selectFrom: () => selected, updateTable: () => ({ set: () => selected }),
+    transaction: () => ({ execute: async () => {} }) } as never;
+  const reason = new Error('shop unavailable');
+  const response = new Response('not a product');
+  const handler = createCrawlerHandler(database, {} as never, {
+    fetchFactory: () => globalThis.fetch,
+    publicFetchFactory: async () => ({ fetch: async () => response, close: async () => {}, dial: async () => ({ ok: true, ms: 0 }) }),
+    checkResponse: async (protocol, url, result) => {
+      assert.equal(protocol, shop.protocol);
+      assert.equal(url.origin, new URL(shop.url).origin);
+      assert.equal(result, response);
+      throw reason;
+    },
+  });
+  await assert.rejects(handler({ kind: 'fetch_run', id: 1n, attempts: 1n, claimed_by: 'test',
+    lease_until: new Date(Date.now() + 30000), row: { shop_id: 1n, claim_token: 'test' } }), error => error === reason);
+});
+
 for (const [url, protocol] of [['https://custom.example/', 'public-products-v1'], ['https://ouvg.top/', 'dujiaoka'], ['https://chong.nerver.cc/', 'orion-key'], ['https://douyiner.cn/', 'acg-faka'], ['https://geminipro.vip/', 'emshop'], ['https://catcard.uk/', 'catcard'], ['https://lemon-watermelon.com/', 'acg-faka-v5']]) {
 test(`custom protocol ${protocol} uses the configured proxy and public-address validation on ${url}`, async () => {
   const shop = { id: 1n, url, protocol, enabled: true, deleted_at: null };

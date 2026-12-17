@@ -14,11 +14,11 @@ for (const format of ['raw', 'text'] as const) {
       { family: 'openai', product: 'codex', tier: 'credits' }],
     ['Google长效稳定账户 谷歌账号', '本品为Google账号，不含任何AI订阅。',
       { family: 'google', product: 'email', tier: 'standard' }],
-    ['Plus 20美金档位 月卡', 'Plus卡密充值。用iOS / Google Play订阅过的，等原订阅结束后再充。',
+    ['ChatGPT Plus 20美金档位 月卡', 'Plus卡密充值。用iOS / Google Play订阅过的，等原订阅结束后再充。',
       { family: 'openai', product: 'chatgpt', tier: 'plus' }],
     ['Plus会员月卡', 'Google Pay付款，兑换后获得OpenAI Plus订阅。',
       { family: 'openai', product: 'chatgpt', tier: 'plus' }],
-    ['IOS渠道Pro10 CDK 官方充值', 'G Pro100月卡。兑换后获得Pro 5x订阅，官方价100美元。',
+    ['ChatGPT IOS渠道Pro10 CDK 官方充值', 'G Pro100月卡。兑换后获得Pro 5x订阅，官方价100美元。',
       { family: 'openai', product: 'chatgpt', tier: 'pro_5x' }],
   ] as const) test(`sale roles do not reject reviewed identity: ${name} (${format})`, () => {
     const raw = { id: 'sale-roles', name, spec: '', sourceData: { evidence: body } };
@@ -59,9 +59,9 @@ test('email registration and payment context cannot erase independently sold bra
 
 for (const format of ['raw', 'text'] as const) test('reviewed Team offers keep mailbox credentials and quota roles separate: ' + format, () => {
   for (const [name, evidence, family, product, tier] of [
-    ['Team 5x真首车 |22:00踢|2fa-G邮箱|质保空间不炸', '格式：账号密码2FA。质保下单后1小时，空间失效不售后。', 'openai', 'chatgpt', 'team_5x'],
-    ['非轮转不踢人|Team 5x|谷歌邮箱|发账密+2FA登录|质保1h', '发货为GPT账号，不能用谷歌授权登录。', 'openai', 'chatgpt', 'team_5x'],
-    ['10X 真车头 | 2X Team 单席位(个人账号 / 官方正版车位)质保25天',
+    ['ChatGPT Team 5x真首车 |22:00踢|2fa-G邮箱|质保空间不炸', '格式：账号密码2FA。质保下单后1小时，空间失效不售后。', 'openai', 'chatgpt', 'team_5x'],
+    ['ChatGPT 非轮转不踢人|Team 5x|谷歌邮箱|发账密+2FA登录|质保1h', '发货为GPT账号，不能用谷歌授权登录。', 'openai', 'chatgpt', 'team_5x'],
+    ['10X 真车头 | ChatGPT 2X Team 单席位(个人账号 / 官方正版车位)质保25天',
       '本商品为Team标准席位。2X双倍用量为限时活动；1.5倍速免费升级。提供自己的邮箱加入Team空间，质保25天。', 'openai', 'chatgpt', 'team'],
     ['Claude 6.25X【质保订阅】封号不保 席位成品号',
       'Claude Team成品高级席位，额度是Pro的6.25倍。交付的是成品号，不是拉买家自己的账号。', 'anthropic', 'claude', 'team_5x'],
@@ -128,7 +128,7 @@ for (const format of ['raw', 'text'] as const) test('reviewed quota boundaries p
 
 for (const [label, raw, identity] of [
   ['negated owner delivery',
-    { name: '10X 真车头 | 2X Team 单席位', spec: '',
+    { name: '10X 真车头 | ChatGPT 2X Team 单席位', spec: '',
       sourceData: { evidence: '实际交付的不是车头账号，而是标准单席位。2X用量为限时活动。' } },
     { family: 'openai', product: 'chatgpt', tier: 'team' }],
   ['negated advanced seat selection',
@@ -139,7 +139,7 @@ for (const [label, raw, identity] of [
       sourceData: { evidence: '实际交付Team标准席位账号。' } },
     { family: 'openai', product: 'chatgpt', tier: 'team' }],
   ['negated compound owner delivery',
-    { name: '10X 真车头 | 2X Team 单席位', spec: '',
+    { name: '10X 真车头 | ChatGPT 2X Team 单席位', spec: '',
       sourceData: { evidence: '实际交付的不是车头母号，而是标准单席位。2X用量为限时活动。' } },
     { family: 'openai', product: 'chatgpt', tier: 'team' }],
 ] as const) for (const format of ['raw', 'text'] as const) test(`${label} respects its local scope: ${format}`, () => {
@@ -232,10 +232,10 @@ for (const format of ['raw', 'text'] as const) test('Antigravity accounts are di
 for (const format of ['raw', 'text'] as const) test('Gmail registration never makes a delivered GPT account a mailbox: ' + format, () => {
   const mailbox = { family: 'google', product: 'email', tier: 'standard' };
   for (const [name, body] of [
-    ['gmail非日抛【plus】超稳,质保1天,已接🐎', 'gmail注册，独享未使用过。关于codex的登录教程。'],
+    ['ChatGPT gmail非日抛【plus】超稳,质保1天,已接🐎', 'gmail注册，独享未使用过。关于codex的登录教程。'],
     ['【gmail注册未接马free】AT号,没有接马, 不是谷歌号', '发货账号密码2fa'],
-    ['长效10x team gmail 账密2fa', '空间不死不踢'],
-    ['Gmail 成品 Plus', '质保1个月'],
+    ['ChatGPT 长效10x team gmail 账密2fa', '空间不死不踢'],
+    ['ChatGPT Gmail 成品 Plus', '质保1个月'],
     ['成品未接 账号密码2FA', '商品不带邮箱使用权，默认仅提供账号登录使用'],
   ] as const) {
     const raw = { name, sourceData: { evidence: body } };
@@ -526,9 +526,9 @@ test('ChatGPT Premium official and merchant names normalize to the existing Team
 test('ChatGPT Premium current and legacy evidence resolves in raw and frozen inputs', () => {
   const identity = { family: 'openai', product: 'chatgpt', tier: 'team_5x' };
   for (const name of ['ChatGPT Premium', 'GPT Premium 账号', 'Codex Premium 订阅',
-    'ChatGPT Team Premium 席位', 'ChatGPT Business Premium 账号', 'Team Premium 席位',
-    'team 5x', 'team 10x', 'team10x账号', '10xteam账号', '【自营】Team 10X',
-    'ChatGPT Team 10倍账号', 'Business 10×席位', 'Codex 10x Team 账号',
+    'ChatGPT Team Premium 席位', 'ChatGPT Business Premium 账号', 'ChatGPT Team Premium 席位',
+    'ChatGPT team 5x', 'ChatGPT team 10x', 'ChatGPT team10x账号', 'ChatGPT 10xteam账号', 'ChatGPT 【自营】Team 10X',
+    'ChatGPT Team 10倍账号', 'ChatGPT Business 10×席位', 'Codex 10x Team 账号',
     'ChatGPT Team 10x（原5x）账号', 'ChatGPT Team 5x/10x账号', 'ChatGPT Premium 5x/10x账号']) {
     for (const format of ['raw', 'text'] as const) {
       const raw = { id: 'premium', name, spec: '' };
@@ -767,19 +767,19 @@ test('account evidence recognizes official plans and business aliases', () => {
   for (const [name, expected] of [
     ['Claude普号 普通账户', { family: 'anthropic', product: 'claude', tier: 'free' }],
     ['Gemini Pro 18个月', { family: 'google', product: 'gemini', tier: 'pro' }],
-    ['【自营】Team 5X', { family: 'openai', product: 'chatgpt', tier: 'team_5x' }],
-    ['team 5x', { family: 'openai', product: 'chatgpt', tier: 'team_5x' }],
-    ['team', { family: 'openai', product: 'chatgpt', tier: 'team' }],
+    ['ChatGPT 【自营】Team 5X', { family: 'openai', product: 'chatgpt', tier: 'team_5x' }],
+    ['ChatGPT team 5x', { family: 'openai', product: 'chatgpt', tier: 'team_5x' }],
+    ['ChatGPT team', { family: 'openai', product: 'chatgpt', tier: 'team' }],
     ['codex 5x Team', { family: 'openai', product: 'chatgpt', tier: 'team_5x' }],
     ['OpenAI ChatGPT Plus 账号', { family: 'openai', product: 'chatgpt', tier: 'plus' }],
     ['Codex Pro 5x 订阅账号', { family: 'openai', product: 'chatgpt', tier: 'pro_5x' }],
     ['ChatGPT Pro20x 账号', { family: 'openai', product: 'chatgpt', tier: 'pro_20x' }],
-    ['team5x账号', { family: 'openai', product: 'chatgpt', tier: 'team_5x' }],
-    ['Team 5X 账号', { family: 'openai', product: 'chatgpt', tier: 'team_5x' }],
-    ['5x Team 账号', { family: 'openai', product: 'chatgpt', tier: 'team_5x' }],
-    ['Business 账号', { family: 'openai', product: 'chatgpt', tier: 'team' }],
-    ['plus会员', { family: 'openai', product: 'chatgpt', tier: 'plus' }],
-    ['Go 账号', { family: 'openai', product: 'chatgpt', tier: 'go' }],
+    ['ChatGPT team5x账号', { family: 'openai', product: 'chatgpt', tier: 'team_5x' }],
+    ['ChatGPT Team 5X 账号', { family: 'openai', product: 'chatgpt', tier: 'team_5x' }],
+    ['ChatGPT 5x Team 账号', { family: 'openai', product: 'chatgpt', tier: 'team_5x' }],
+    ['ChatGPT Business 账号', { family: 'openai', product: 'chatgpt', tier: 'team' }],
+    ['ChatGPT plus会员', { family: 'openai', product: 'chatgpt', tier: 'plus' }],
+    ['ChatGPT Go 账号', { family: 'openai', product: 'chatgpt', tier: 'go' }],
     ['Google AI Pro 账号 2TB Google One', { family: 'google', product: 'gemini', tier: 'pro' }],
     ['Gemini Ultra 5x 订阅', { family: 'google', product: 'gemini', tier: 'ultra_5x' }],
     ['Claude Code Max20x账号', { family: 'anthropic', product: 'claude', tier: 'max_20x' }],
@@ -807,7 +807,7 @@ test('standard and premium Team tiers conflict regardless of token order', () =>
 
 test('account evidence preserves ambiguous plans and conflicting brands for review', () => {
   assert.ok(policy);
-  for (const name of ['ChatGPT Pro 账号', 'Pro 账号', 'Claude Max 账号', 'Gemini Ultra 账号', 'ChatGPT Plus/Pro 账号', 'ChatGPT Claude Pro账号', 'ChatGPT Pro 5x/20x 账号']) {
+  for (const name of ['ChatGPT Pro 账号', 'OpenAI Pro 账号', 'Claude Max 账号', 'Gemini Ultra 账号', 'ChatGPT Plus/Pro 账号', 'ChatGPT Claude Pro账号', 'ChatGPT Pro 5x/20x 账号']) {
     const result = policy.assessProductEvidence({ name });
     assert.equal(result.kind, 'ambiguous', name);
     assert.equal(result.identity, undefined, name);
@@ -816,7 +816,7 @@ test('account evidence preserves ambiguous plans and conflicting brands for revi
 });
 
 for (const [name, identity] of [
-  ['Team 20x', { family: 'openai', product: 'chatgpt', tier: 'team' }],
+  ['ChatGPT Team 20x', { family: 'openai', product: 'chatgpt', tier: 'team' }],
   ['ChatGPT Team 20x 账号', { family: 'openai', product: 'chatgpt', tier: 'team' }],
   ['Claude Team 20倍 Premium 账号', { family: 'anthropic', product: 'claude', tier: 'team_5x' }],
   ['ChatGPT Pro 0.5x', { family: 'openai', product: 'chatgpt', tier: 'pro_5x' }],
@@ -828,7 +828,7 @@ for (const [name, identity] of [
 });
 
 test('quota recognition rejects unsupported numeric values without matching a decimal suffix', () => {
-  for (const name of ['Team 0.5x', 'ChatGPT Team 0x', 'ChatGPT Team 1x', 'ChatGPT Team 100x', 'ChatGPT Pro 20.5x', 'Claude Max .5倍', 'ChatGPT Team 5x/20x']) {
+  for (const name of ['ChatGPT Team 0.5x', 'ChatGPT Team 0x', 'ChatGPT Team 1x', 'ChatGPT Team 100x', 'ChatGPT Pro 20.5x', 'Claude Max .5倍', 'ChatGPT Team 5x/20x']) {
     assert.equal(policy.assessProductEvidence({ name }).kind, 'ambiguous', name);
     assert.equal(policy.assessProductEvidence({ name }).identity, undefined, name);
   }
@@ -916,8 +916,7 @@ test('provider names alone do not turn generic products into account subscriptio
   assert.ok(policy.identityEvidenceConflict(generic, { name: 'OpenAI Product 1 Plus' }));
   assert.deepEqual(policy.assessProductEvidence({ name: 'Plus 账号', sourceData: { brand: 'OpenAI' } }).identity,
     { family: 'openai', product: 'chatgpt', tier: 'plus' });
-  assert.deepEqual(policy.assessProductEvidence({ name: 'Team 账号', category: 'Digital subscriptions', sourceData: { description: 'Instant delivery' } }).identity,
-    { family: 'openai', product: 'chatgpt', tier: 'team' });
+  assert.equal(policy.assessProductEvidence({ name: 'Team 账号', category: 'Digital subscriptions', sourceData: { description: 'Instant delivery' } }).identity, undefined);
 });
 
 test('unapproved Codex and Claude Code objects require review', () => {
@@ -981,7 +980,7 @@ for (const [name, evidence, identity] of [
   ['CPT Team团队版管理员号(母号)开子号席位仅需10美金/月', '官方定价:25/月\n提供30天技术支持与质保', { family: 'openai', product: 'chatgpt', tier: 'team' }],
   ['GPlus菲律宾官方卡充|质保一个月订阅|无法覆盖', '商品内容:Plus菲律宾官方卡充|质保一个月订阅|卡密自助充值', { family: 'openai', product: 'chatgpt', tier: 'plus' }],
   ['G codex pro100月卡【直冲自己账号】 正规充值', '设备数量限制:\nPlus:最多同时登录 2 台设备\nPro 5×:最多同时登录 3 台设备\nPro 20×:最多同时登录 5 台设备', { family: 'openai', product: 'chatgpt', tier: 'pro_5x' }],
-  ['plus官方充值月卡(质保一个月)', '需要账号状态为free才可充值\n24小时卡密全自动充值', { family: 'openai', product: 'chatgpt', tier: 'plus' }],
+  ['ChatGPT plus官方充值月卡(质保一个月)', '需要账号状态为free才可充值\n24小时卡密全自动充值', { family: 'openai', product: 'chatgpt', tier: 'plus' }],
   ['【卡冲官方充值】Claude max5x (质保订阅)', '必须过kyc\n商品介绍:Claude max 5x 一个月', { family: 'anthropic', product: 'claude', tier: 'max_5x' }],
 ] as const) for (const format of ['raw', 'text'] as const) test('title-anchored plan survives description mentions: ' + name + ' ' + format, () => {
   const raw = { name, sourceData: { evidence } };
