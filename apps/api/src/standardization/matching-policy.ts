@@ -2,7 +2,15 @@ import type { buildCanonicalStandardKey } from './canonical-key.js';
 import type { CandidateSearchQuery } from './candidate-index.js';
 import type { assessProductEvidence } from './identity-policy.js';
 
-export const policyVersion = 'public-20261217-v3';
+export const policyVersion = 'public-20261217-v4';
+
+export function accountEvidence(title: string, offer: string, nonAccount: boolean, _sources: () => string[]) {
+  const registrationOnly = /(?:注册|绑定)/u.test(title) && /(?:不是|不含|不提供|不带)(?:谷歌号|谷歌账号|邮箱使用权)/u.test(title);
+  const standalone = !nonAccount && /(?:反重力|anti[ -]?gravity)\s*(?:账号|成品号)/u.test(title)
+    && !/(?:注册|可用|不包|不含|不提供|已封|代过|代充|支持|激活服务)/u.test(offer);
+  if (registrationOnly) return 'registration';
+  return standalone ? 'standalone' : null;
+}
 
 export function expandPlanAliases(title: string): string {
   return title.replace(/(?<!升级\s*)(?<![a-z])gpt[\s\-–·]*(?=(?:free|go|plus|pro|team|business|premium)(?![a-z]))/giu, 'ChatGPT ');

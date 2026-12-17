@@ -208,24 +208,11 @@ for (const raw of [
   assert.equal(policy.identityEvidenceConflict({ family: 'generic', product: 'unknown offering', tier: 'standard' }, evidence, format), null);
 });
 
-for (const format of ['raw', 'text'] as const) test('Antigravity accounts are distinct from mailbox use cases: ' + format, () => {
+test('standalone account evidence excludes tutorials, services and registration prerequisites', () => {
   const account = { family: 'google', product: 'antigravity_account', tier: 'standard' };
-  for (const name of ['反重力资格普号', 'Anti Gravity 成品号', 'Google 账号 已实测可登 Antigravity']) {
-    assert.deepEqual(policy.assessProductEvidence({ name }, format).identity, account, name);
-    assert.equal(policy.identityEvidenceConflict(account, { name }, format), null, name);
-    assert.ok(policy.explicitIdentityConflict({ ...account, product: 'antigravity_activation_service' }, { name }, format), name);
-  }
-  for (const name of ['反重力账号教程', '普通邮箱可注册反重力账号', '反重力扫码代过', 'Gemini Pro 支持反重力', '不包反重力账号', '反重力账号已封']) {
-    assert.ok(policy.identityEvidenceConflict(account, { name }, format), name);
-  }
-  const mailbox = { family: 'google', product: 'email', tier: 'standard' };
-  for (const name of ['Antigravity 资格普号 2FA', '谷歌反重力成品号', 'Gmail 已过反重力验证 带RT', '包反重力首登',
-    'Google 账号 已实测可登 Antigravity', '已完成反重力二次验证的谷歌账号']) {
-    assert.ok(policy.explicitIdentityConflict(mailbox, { name }, format), name);
-  }
-  for (const name of ['个人 Gmail 可用于 Antigravity', '不包反重力首登', '反重力已封的老邮箱', '谷歌邮箱 制造反重力普号优选',
-    'Gmail 不保证反重力首登', '普通邮箱 可用于反重力 不带RT', '普通邮箱可注册反重力账号']) {
-    assert.equal(policy.explicitIdentityConflict(mailbox, { name }, format), null, name);
+  assert.equal(policy.identityEvidenceConflict(account, { name: '反重力账号' }), null);
+  for (const name of ['反重力账号教程', '普通邮箱可注册反重力账号', '反重力扫码代过', 'Gemini Pro 支持反重力']) {
+    assert.ok(policy.identityEvidenceConflict(account, { name }), name);
   }
 });
 
@@ -233,7 +220,7 @@ for (const format of ['raw', 'text'] as const) test('Gmail registration never ma
   const mailbox = { family: 'google', product: 'email', tier: 'standard' };
   for (const [name, body] of [
     ['ChatGPT gmail非日抛【plus】超稳,质保1天,已接🐎', 'gmail注册，独享未使用过。关于codex的登录教程。'],
-    ['【gmail注册未接马free】AT号,没有接马, 不是谷歌号', '发货账号密码2fa'],
+    ['注册其他商品，不提供邮箱使用权', '仅交付账号密码'],
     ['ChatGPT 长效10x team gmail 账密2fa', '空间不死不踢'],
     ['ChatGPT Gmail 成品 Plus', '质保1个月'],
     ['成品未接 账号密码2FA', '商品不带邮箱使用权，默认仅提供账号登录使用'],

@@ -1,9 +1,9 @@
-import { expandPlanAliases, inferProduct } from './matching-policy.js';
+import { accountEvidence, expandPlanAliases, inferProduct } from './matching-policy.js';
 import { canonicalizeMatchText } from './fingerprint.js';
 import { EXPLICIT_SALE, saleEvidenceView } from './sale-evidence.js';
 import { visibleEvidenceText } from './evidence-text.js';
 
-export const IDENTITY_POLICY_VERSION = 'catalog-identity-20261216-v39';
+export const IDENTITY_POLICY_VERSION = 'catalog-identity-20261217-v40';
 
 export interface Identity { family: string; product: string; tier: string }
 
@@ -475,7 +475,8 @@ export function assessProductEvidence(evidence: Record<string, unknown>, format:
   const name = typeof evidence.name === 'string' ? (format === 'raw' ? visibleEvidenceText(evidence.name) : evidence.name) : '';
   const credits = codexCreditDeclaration(name);
   if (credits) return { kind: 'other', identity: credits, rules: ['explicit_codex_credits'] };
-  if (isAntigravityAccount(name, evidence)) return { kind: 'account', rules: ['explicit_antigravity_account'],
+  const account = assessAccount(name, evidence);
+  if (account === 'standalone') return { kind: 'account', rules: ['explicit_antigravity_account'],
     identity: { family: 'google', product: 'antigravity_account', tier: 'standard' } };
   evidence = saleEvidenceView(evidence, format);
   if (TIME_EXTENSION_CARD.test(evidenceText({ name: evidence.name, spec: evidence.spec })))
@@ -483,7 +484,7 @@ export function assessProductEvidence(evidence: Record<string, unknown>, format:
   const withoutUse = (value: unknown) => typeof value === 'string' ? expandPlanAliases(
     value.replace(/(?:正好)?(?:可以|可|能|用于|用来)(?:充值|开通|订阅)[^,，。;；|]*/gu, ' ')) : value;
   evidence = { ...evidence, name: withoutUse(evidence.name), spec: withoutUse(evidence.spec) };
-  if (/gmail\s*注册.*free/iu.test(name) && /不是谷歌号|不提供谷歌账号/u.test(name) && /AT号/iu.test(name)) {
+  if (account === 'registration') {
     return { kind: 'other', rules: ['registration_only_mailbox'] };
   }
   const service = assessSmsService(evidence);
@@ -700,31 +701,20 @@ export function explicitIdentityConflict(input: Identity, evidence: Record<strin
   return null;
 }
 
-function isAntigravityAccount(name: string, evidence: Record<string, unknown>): boolean {
+function assessAccount(name: string, evidence: Record<string, unknown>) {
   const title = canonicalizeMatchText(name);
-  if (!sellsAntigravityAccount(title, evidence)) return false;
   const offer = canonicalizeMatchText([title, evidence.spec].join(' '));
-  return !NON_ACCOUNT.test(offer) && !/代过|代扫|代验|激活服务|代充|充值|车位|席位|家庭组(?:会员|订阅)|chatgpt|claude|(?:gemini|google\s*ai|反重力|anti[ -]?gravity)\s*(?:plus|pro|ultra)|(?:不含|不提供|不交付|不卖)账号/u.test(offer)
-    && !/(?:不包|不保|不支持|不含|不带|不提供)\s*(?:反重力|anti[ -]?gravity)|(?:反重力|anti[ -]?gravity).{0,5}(?:已封|被封|不可用|无法使用)/u.test(offer);
-}
-
-function sellsAntigravityAccount(title: string, evidence: Record<string, unknown>): boolean {
-  const name = title.replace(/anti[ -]?gravity/gu, '反重力').replace(/\s+/gu, '');
-  if (!name.includes('反重力') || /(?:不包|不保|不保证|不支持|不含|制造|适合做|可用于|可注册)反重力|反重力(?:已封|被封|不可用)|大概率/u.test(name)) return false;
-  return /反重力(?:资格已过验|资格号|(?:资格|验证|已验证|过验)?(?:普号|普通号|白号|成品|账号)|free老?号|rt[-_]?(?:2fa)?普号|app登录成品)/u.test(name)
-    || /反重力.{0,10}资格普号|包反重力(?:首登|直登|导入)|(?:已过|可用)反重力谷歌普邮|已完成反重力二次验证|已实测可登反重力/u.test(name)
-    || /gemini反重力邮箱|反重力.{0,12}个人邮箱.*反重力可用|反重力.*(?:已过验证-|获取|提出|(?<!不)带)rt|(?<!不)带rt.*反重力|rt导入反重力/u.test(name)
-    || evidenceStrings(evidence).some(value => /本品为\s*(?:Antigravity\s*)?反重力资格普号|仅保证\s*(?:antigravity|反重力)使用|反重力功能正常开通/iu.test(value));
+  return accountEvidence(title, offer, NON_ACCOUNT.test(offer), () => evidenceStrings(evidence));
 }
 
 function titleIdentityConstraint(identity: Identity, evidence: Record<string, unknown>, format: 'raw' | 'text'): string | null {
   const rawTitle = typeof evidence.name === 'string' ? (format === 'raw' ? visibleEvidenceText(evidence.name) : evidence.name) : '';
   const title = rawTitle.normalize('NFKC').toLowerCase();
-  if (identity.family === 'google' && identity.product === 'antigravity_account' && !isAntigravityAccount(title, evidence)) {
+  if (identity.family === 'google' && identity.product === 'antigravity_account' && assessAccount(title, evidence) !== 'standalone') {
     return 'The offer does not establish a standalone Antigravity account';
   }
-  if (identity.family === 'google' && identity.product === 'email' && sellsAntigravityAccount(title, evidence)) {
-    return 'The offer sells an Antigravity account or verified access';
+  if (identity.family === 'google' && identity.product === 'email' && assessAccount(title, evidence)) {
+    return 'The offer does not sell a standalone mailbox';
   }
   if (identity.family === 'google' && identity.product === 'email'
     && /成品|账密|账号|账户|2fa/u.test(title)
