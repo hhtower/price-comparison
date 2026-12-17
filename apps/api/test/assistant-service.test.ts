@@ -3093,6 +3093,42 @@ test('follow-up cannot silently drop a product selection on the same platform', 
   assert.equal(state.saved?.kind, 'question');
 });
 
+test('questions and cropped evidence cannot remove the budget from a recommendation or quote', async () => {
+  const needs = { ...emptyShoppingNeeds(), budget: { amount: '80.00', currency: 'CNY', basis: 'purchase' as const } };
+  for (const [intent, text, quote] of [
+    ['recommend', '可以帮我看看吗', '可以'],
+    ['recommend', '不要取消预算', '取消预算'],
+    ['recommend', '可以取消预算吗？', '取消预算'],
+    ['recommend', '取消地区限制，保留预算', '取消地区限制'],
+    ['recommend', '预算改成150元', '预算改成150元'],
+    ['quote', '现在多少钱', '现在多少钱'],
+  ] as const) {
+    const state = harness([{
+      intent, patch: { budget: null }, evidence: [{ field: 'budget', quote }], question: null, options: [],
+    }], text, needs);
+    await state.run();
+    assert.deepEqual(state.saved?.needs, needs, text);
+    assert.equal(state.saved?.kind, 'question', text);
+    assert.equal(state.generationCalls, 1);
+  }
+});
+
+test('a higher budget needs the stated amount and an explicit adjustment', async () => {
+  const needs = { ...emptyShoppingNeeds(), budget: { amount: '80.00', currency: 'CNY', basis: 'purchase' as const } };
+  const budget = { ...needs.budget, amount: '150.00' };
+  for (const [text, quote, allowed] of [
+    ['看看150元的', '150元', false], ['不要把预算改成150元', '预算改成150元', false],
+    ['预算改成1150元', '预算改成1150元', false], ['把预算提高到150元', '预算提高到150元', true],
+  ] as const) {
+    const state = harness([{
+      intent: 'recommend', patch: { budget }, evidence: [{ field: 'budget', quote }], question: null, options: [],
+    }], text, needs);
+    await state.run();
+    assert.deepEqual(state.saved?.needs.budget, allowed ? budget : needs.budget, text);
+    if (!allowed) assert.equal(state.saved?.kind, 'question', text);
+  }
+});
+
 test('negated consent never clears an existing hard requirement', async () => {
   const needs = {
     ...emptyShoppingNeeds(), requiredTags: [{ name: 'sms_verification', value: 'verified' }],

@@ -403,7 +403,6 @@ export class AssistantService {
       const consulting = understanding.intent === 'answer' || understanding.intent === 'explain';
       const quoting = understanding.intent === 'quote';
       detailedAnswer = understanding.detail === true && understanding.intent !== 'clarify';
-      const confirmationNeeded = !quoting && this.removesRequirementWithoutConsent(savedNeeds, understanding);
       const patch = { ...understanding.patch };
       if (quoting) {
         if (patch.product === null) delete patch.product;
@@ -414,6 +413,7 @@ export class AssistantService {
         // A period enquiry replaces that tag, not unrelated purchase constraints.
         patch.requiredTags = [...currentNeeds.requiredTags.filter(tag => !queryTags.some(next => next.name === tag.name)), ...queryTags];
       }
+      const confirmationNeeded = this.removesRequirementWithoutConsent(savedNeeds, { ...understanding, patch }, userText);
       const patchedNeeds = consulting ? stored.needs : confirmationNeeded ? currentNeeds : applyNeedsPatch(currentNeeds, patch);
       const separatedNeeds = consulting || confirmationNeeded ? patchedNeeds : separateProductAttributes(patchedNeeds);
       const needs = separatedNeeds ?? patchedNeeds;
@@ -488,7 +488,7 @@ export class AssistantService {
           executed++;
           if (request.scope === 'current' && this.removesRequirementWithoutConsent(needs, {
             intent: 'recommend', patch: request.filters ?? {}, evidence: request.evidence ?? [], question: null, options: [],
-          })) {
+          }, userText)) {
             addFact({ title: '查询条件需确认', text: '本次查询尝试放宽原有条件，但没有明确的调整要求；请说明本次要取消或调整哪些条件。', critical: true, group }, true);
             observation.factIds = facts.slice(start).map(fact => fact.id);
             continue;
@@ -953,21 +953,36 @@ export class AssistantService {
     } catch { return ''; }
   }
 
-  private removesRequirementWithoutConsent(current: ShoppingNeeds, understanding: Understanding): boolean {
+  private removesRequirementWithoutConsent(current: ShoppingNeeds, understanding: Understanding, userText: string): boolean {
     const patch = understanding.patch;
     const removed = current.requiredTags.some(tag => patch.requiredTags
-      && !patch.requiredTags.some(next => isDeepStrictEqual(next, tag)));
+      && !patch.requiredTags.some(next => isDeepStrictEqual(next, tag)
+        || (understanding.intent === 'quote' && tag.name === 'duration' && next.name === 'duration')));
     const cleared = (['budget', 'platform', 'product', 'membershipKinds'] as const)
       .filter(field => current[field] != null && patch[field] === null
         && !(field === 'product' && patch.platform && patch.platform !== current.platform));
     const fields: Array<keyof ShoppingNeeds> = [...cleared, ...(removed ? ['requiredTags' as const] : [])];
+    if (current.budget && patch.budget && (Number(patch.budget.amount) > Number(current.budget.amount)
+      || current.budget.currency !== patch.budget.currency || current.budget.basis !== patch.budget.basis)) fields.push('budget');
+    if (!fields.length) return false;
     // Explicit consent is a conservative lexical gate, not a semantic proof.
-    const consent = /取消|去掉|放宽|清除|不限|不限制|无所谓|都行|都可以|也行|也可以|不要求|不需要|不用|改成|改为|换成|换为|重新选|接受|可以|确认|是的|remove|drop|relax|no longer|any|either|yes/iu;
-    const negated = /(?:不|别|不要|不能|不想|不准|没有|并非)[^，。！？,;；!?]{0,4}(?:取消|去掉|放宽|清除|接受|可以|确认)|\b(?:not|never|don't|do not|cannot|can't)\b[^,;.!?]{0,40}\b(?:remove|drop|relax|accept|confirm)\b/iu;
-    return fields.some(field => !understanding.evidence.some(item => item.field === field
-      && (consent.test(item.quote) || (field === 'membershipKinds'
+    const consent = /取消|去掉|放宽|清除|不限|无所谓|都行|都可以|也行|也可以|不要求|不需要|不用|改成|改为|换成|换为|重新选|接受|\b(?:remove|drop|relax|no longer|any|either)\b/iu;
+    const negated = /(?:不|别|不要|不能|不想|不准|没有|并非)[^，。！？,;；!?]{0,8}(?:取消|去掉|放宽|清除|接受|可以|确认|改成|改为|提高|增加|调整)|\b(?:not|never|don't|do not|cannot|can't)\b[^,;.!?]{0,40}\b(?:remove|drop|relax|accept|confirm|raise|increase|change)\b/iu;
+    const clauses = userText.split(/(?<=[，。！？,;；!?\n])/u);
+    return fields.some(field => !understanding.evidence.some(item => {
+      if (item.field !== field) return false;
+      const matching = clauses.filter(clause => clause.includes(item.quote));
+      if (!matching.length || matching.some(clause => negated.test(clause) || /[?？]|[吗么嘛]\s*$/u.test(clause))) return false;
+      if (field === 'budget') {
+        if (!/预算|价格|限价|上限|\b(?:budget|price)\b/iu.test(item.quote)) return false;
+        if (!patch.budget) return /取消|去掉|清除|不限|不设|不要求|不需要|不用|\b(?:remove|drop|no longer|unlimited)\b/iu.test(item.quote);
+        const amounts = item.quote.normalize('NFKC').match(/\d+(?:\.\d+)?/gu);
+        return amounts?.length === 1 && Number(amounts[0]) === Number(patch.budget.amount)
+          && /改成|改为|调整|提高|增加|放宽|换成|换为|\b(?:raise|increase|change)\b/iu.test(item.quote);
+      }
+      return consent.test(item.quote) || (field === 'membershipKinds'
         && /全部类别|所有类别|类别不限|恢复默认|关闭新手/u.test(item.quote)
-        && !/(?:不要|不想|不是|不能).{0,4}(?:全部|所有|恢复|关闭)/u.test(item.quote)))
-      && !negated.test(item.quote)));
+        && !/(?:不要|不想|不是|不能).{0,4}(?:全部|所有|恢复|关闭)/u.test(item.quote));
+    }));
   }
 }
