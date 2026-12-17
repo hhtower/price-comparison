@@ -112,8 +112,10 @@ export function createVisitTracker() {
       if (!current || !PAGE_ACTIONS[current.page]?.includes(name) || !validStandardProductId(name, standardProductId)
         || (product ? Object.keys(context).length !== 1 || typeof standardProductId !== 'string' : !validReferenceContext(name, context))) return;
       activity();
-      current.actions.push({ id: id(), name, ...(search ? { search } : product ? { standardProductId } : context ? { reference: context } : {}) });
+      const actionId = id();
+      current.actions.push({ id: actionId, name, ...(search ? { search } : product ? { standardProductId } : context ? { reference: context } : {}) });
       send();
+      return actionId;
     } catch { /* A browser restriction must not break the action being measured. */ }
   }
   function start(page) {

@@ -26,12 +26,13 @@ it('records anonymous page views, reuses identities, and avoids duplicate initia
 it('counts only visible time and flushes a whitelisted action without field contents', async () => {
   const tracker = createVisitTracker(); stop = tracker.start('catalog');
   await vi.advanceTimersByTimeAsync(5000);
-  tracker.action('search');
+  const actionId = tracker.action('search');
+  expect(actionId).toEqual(expect.any(String));
   Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
   document.dispatchEvent(new Event('visibilitychange'));
   expect(payloads().at(-1).activeMs).toBe(5000);
   expect(payloads().flatMap(payload => payload.actions)).toHaveLength(1);
-  expect(payloads().flatMap(payload => payload.actions)[0].name).toBe('search');
+  expect(payloads().flatMap(payload => payload.actions)[0]).toEqual({ id: actionId, name: 'search' });
   await vi.advanceTimersByTimeAsync(60000);
   stop(); stop = undefined;
   expect(payloads().at(-1).activeMs).toBe(5000);
@@ -50,7 +51,7 @@ it('drops arbitrary reference metadata before it can leave the browser', () => {
   const tracker = createVisitTracker(); stop = tracker.start('catalog');
   tracker.action('reference_product', { appId: 'https://private.example' });
   tracker.action('reference_plan_select', { appId: '6448311069', planId: '["6744120541","subscription","P1M"]', secret: 'sk-private' });
-  tracker.action('search', { query: 'private search' });
+  expect(tracker.action('search', { query: 'private search' })).toBeUndefined();
   expect(payloads().flatMap(payload => payload.actions)).toHaveLength(0);
   tracker.action('reference_product', { appId: '6448311069' });
   expect(payloads().flatMap(payload => payload.actions)).toEqual([{ id: expect.any(String), name: 'reference_product', reference: { appId: '6448311069' } }]);
