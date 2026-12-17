@@ -12,7 +12,7 @@ import { MetricsService } from '../observability/metrics.js';
 import { StructuredLogger } from '../observability/request-context.js';
 import { platformForUrl, FX_URL, latestCnyPerUsd } from '../platforms/index.js';
 import type { PlatformAdapter, SettlementResult } from '../platforms/index.js';
-import { isEstimatedSettlement } from '../platforms/settlement.js';
+import { isEstimatedSettlement, purchaseEvidence } from '../platforms/settlement.js';
 import { buildRatingManifest } from '../platforms/source-evidence.js';
 import { ProductsRepository } from '../products/products.repository.js';
 import { lockProductRowNames, softDeleteProductNames } from '../products/product-name-deletion.js';
@@ -171,7 +171,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
       const settlementError = describeSettlementError(report);
       const inputs = crawled.map(item => ({ shopId, externalId: String(item.externalId), name: String(item.name), sourceName: item.sourceName ?? item.name,
         description: item.description ?? '', spec: String(item.spec ?? ''), sourceCategory: String(item.sourceCategory ?? ''),
-        sourceData: { ...item.sourceData, ...(item.ratingText ? { ratingText: item.ratingText } : {}) },
+        sourceData: { ...purchaseEvidence(adapter, item), ...(item.ratingText ? { ratingText: item.ratingText } : {}) },
         normalizedKey: String(item.name).trim().toLowerCase(), url: String(item.url), imageUrl: item.imageUrl ?? undefined, price: String(item.price), stockAvailable: item.inStock }));
       transactionStarted = performance.now();
       await database.transaction().execute(async (transaction) => {

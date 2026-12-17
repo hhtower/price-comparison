@@ -5,6 +5,16 @@ import { crawl as platform16688 } from '../src/platforms/16688.js';
 import { platformForUrl } from '../src/platforms/index.js';
 import { collectSettlements } from '../src/platforms/settlement.js';
 import * as settlement from '../src/platforms/settlement.js';
+import * as emshop from '../src/platforms/emshop.js';
+import * as orion from '../src/platforms/orion-key.js';
+
+test('only the merchant minimum rule can supply the purchase floor', () => {
+  const product = { sourceData: { min_buy: '5', quantity_step: 5, merchantMinimum: 99 }, settlement: { quantity: 5 } };
+  assert.equal(settlement.purchaseEvidence(emshop, product).merchantMinimum, 5);
+  assert.equal(settlement.purchaseEvidence(orion, product).merchantMinimum, undefined);
+  assert.equal(settlement.purchaseEvidence(emshop, { settlement: product.settlement }).merchantMinimum, undefined);
+  assert.equal(settlement.purchaseEvidence(emshop, { sourceData: { min_buy: 1 } }).merchantMinimum, undefined);
+});
 
 test('estimated settlement detection requires an explicit kind', () => {
   assert.equal(typeof settlement.isEstimatedSettlement, 'function');

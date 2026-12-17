@@ -69,6 +69,9 @@ test('daily minima use only purchase conditions recorded at checkout', async () 
     quantity: '1', tag: JSON.stringify({ name: 'duration', value: days }),
   })).points.map(point => point.price);
   await quote(await addProduct('未知周期'), '1.00');
+  const conflict = await addProduct('周期不明确');
+  await db.insertInto('product_tags').values([30, 365].map(days => ({ product_id: conflict, name: 'duration', value: jsonb(days) }))).execute();
+  await quote(conflict, '2.00');
   await db.insertInto('product_tags').values({ product_id: product, name: 'duration', value: jsonb(30) }).execute();
   await quote();
   await db.updateTable('product_tags').set({ value: jsonb(365) }).where('product_id', '=', product).execute();

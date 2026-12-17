@@ -17,6 +17,13 @@ test('conditions deduplicate values while preserving multiple regions and actual
   expect(conditions.filter(fact => fact.name === 'region').map(fact => fact.value)).toEqual(['美区', '日区']);
 });
 
+test('merchant minimum and measured quantity are independent', () => {
+  const values = input => offerConditions(input).map(fact => fact.value);
+  expect(values({ ...offer, tags: [], merchantMinimum: 5 })).toEqual(['5件起购', '按5件实测']);
+  expect(values({ ...offer, tags: [], merchantMinimum: 5, priceStatus: 'estimated' })).toEqual(['5件起购']);
+  expect(values({ ...offer, tags: [], settlementQuantity: 1 })).toEqual([]);
+});
+
 test.each(['supported', 'required', 'bundle'])('bulk %s never invents minimum quantity or price', value => {
   const tags = [{ name: 'bulk_purchase', value }];
   expect(offerConditions({ tags }).some(fact => fact.name === 'settlement_quantity')).toBe(false);

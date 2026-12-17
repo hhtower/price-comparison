@@ -406,7 +406,7 @@ function trapDialogFocus(event) {
   else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
 }
 
-const COMPARISON_FACTS = [...TAG_GROUPS.map(group => [group.id, group.label]), ['settlement_quantity', '结算数量']];
+const COMPARISON_FACTS = [...TAG_GROUPS.map(group => [group.id, group.label]), ['merchant_minimum', '商家起购量'], ['settlement_quantity', '结算数量']];
 function offerFact(offer, name) {
   const facts = offerConditions(offer, displayPurchaseValue).filter(tag => tag.name === name || name === 'access_channel' && tag.name === 'supported_client');
   return [...new Set(facts.map(fact => fact.value))].sort().join(' · ');
@@ -482,7 +482,7 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, b
           <span className="offer-updated">{formatRelativeTime(offer.capturedAt)}</span>
         </span>
         <strong className="offer-name" title={offer.name || item.name}>{offer.name || item.name}</strong>
-        <OfferFacts formatValue={displayPurchaseValue} tags={offer.tags} settlementQuantity={offer.settlementQuantity} priceStatus={offer.priceStatus} membershipKind={offer.membershipKind} limit={factLimit} onOpenDetails={() => onOfferDetails(offer, item)} />
+        <OfferFacts formatValue={displayPurchaseValue} tags={offer.tags} merchantMinimum={offer.merchantMinimum} settlementQuantity={offer.settlementQuantity} priceStatus={offer.priceStatus} membershipKind={offer.membershipKind} limit={factLimit} onOpenDetails={() => onOfferDetails(offer, item)} />
         <span className="offer-footer">
           <OfferPrice offer={offer} className={`tile-price ${best && availableOffer(offer) ? 'best' : ''}`} />
           <span className="offer-actions">{onCompare ? <label><input type="checkbox" aria-label={`对比报价 ${offer.name || item.name}`} checked={Boolean(checked)} disabled={!checked && comparison.length >= 3} onChange={() => onCompare(offer, item)} />对比</label> : null}<button type="button" className="offer-details-button" onClick={() => onOfferDetails(offer, item)}>商品说明</button>{offer.productUrl ? <a href={offer.productUrl} target="_blank" rel="noreferrer" onClick={() => trackUsage('outbound', item.id ? { standardProductId: item.id } : undefined)}>去商家</a> : null}</span>

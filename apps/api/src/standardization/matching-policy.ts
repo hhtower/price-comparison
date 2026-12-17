@@ -2,7 +2,11 @@ import type { buildCanonicalStandardKey } from './canonical-key.js';
 import type { CandidateSearchQuery } from './candidate-index.js';
 import type { assessProductEvidence } from './identity-policy.js';
 
-export const policyVersion = 'public-20261217-v1';
+export const policyVersion = 'public-20261217-v2';
+
+export function expandPlanAliases(title: string): string {
+  return title.replace(/(?<!升级\s*)(?<![a-z])gpt[\s\-–·]*(?=(?:free|go|plus|pro|team|business|premium)(?![a-z]))/giu, 'ChatGPT ');
+}
 
 export const SOLD_IDENTITY_EVIDENCE_POLICY = `Determine the sold identity before reading candidate names or the proposal, using this title-first evidence policy:
 Identify what the title sells. Separate the purchased plan from credentials, payment methods, prerequisites and comparisons. A seat count is not a quota multiplier.

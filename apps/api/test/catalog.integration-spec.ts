@@ -969,6 +969,10 @@ describe('catalog SQL read model', () => {
     const bulk = await readPublished({ ...query, standardProductId: String(standardOne), quantity: 5, tags: [], limit: 20 });
     assert.equal(bulk.items[0]?.minPrice, '2.002');
     assert.equal(bulk.items[0]?.offers[0]?.settlementTotalAmount, '10.01');
+    assert.equal(bulk.items[0]?.offers[0]?.merchantMinimum, undefined);
+    await sql`update products set source_data = source_data || '{"merchantMinimum":5}'::jsonb where id = ${productOne}`.execute(database);
+    const restricted = await readPublished({ ...query, standardProductId: String(standardOne), quantity: 5, tags: [], limit: 20 });
+    assert.equal(restricted.items[0]?.offers[0]?.merchantMinimum, 5);
     const offers = [...item.offers, ...(item.minOffer ? [item.minOffer] : []),
       ...(item.detail?.entries.map(entry => 'offer' in entry ? entry.offer : entry) ?? [])];
     assert.ok(offers.length > 0);

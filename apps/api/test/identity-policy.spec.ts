@@ -372,16 +372,9 @@ test('newly recognized SMS platforms still reject unknown platforms, unselected 
   }
 });
 
-test('G plus account listings cannot invent a Google Plus product', () => {
-  const evidence = { name: 'G plus纯手搓成品|已接马|发账密2FA |无质保', spec: '',
-    sourceData: { evidence: '只保证会员是plus。发货格式：账号----密码----2fa----收邮件API网址----JSON' } };
+test('unbranded plans require explicit product evidence', () => {
+  assert.equal(policy.assessProductEvidence({ name: 'G Plus 成品账号' }).identity, undefined);
   const chatgpt = { family: 'openai', product: 'chatgpt', tier: 'plus' };
-  for (const format of ['raw', 'text'] as const) {
-    const input = format === 'raw' ? evidence : buildExtractionPayload({ id: '16130', ...evidence });
-    assert.deepEqual(policy.assessProductEvidence(input, format).identity, chatgpt);
-    assert.equal(policy.identityEvidenceConflict(chatgpt, input, format), null);
-    assert.ok(policy.identityEvidenceConflict({ family: 'google', product: 'google_plus', tier: 'plus' }, input, format));
-  }
   const google = { family: 'google', product: 'gemini', tier: 'plus' };
   assert.deepEqual(policy.assessProductEvidence({ name: 'Google AI Plus 官方订阅账号' }).identity, google);
   assert.ok(policy.identityEvidenceConflict(chatgpt, { name: 'Google AI Plus 官方订阅账号' }));
@@ -977,8 +970,6 @@ test('product-level tutorials require sold instructional goods and the right sub
 // Redacted real misrejections: the title names the sold plan; description device
 // limits, recharge prerequisites and fee notes are not alternative offers.
 for (const [name, evidence, identity] of [
-  ['CPT Team团队版管理员号(母号)开子号席位仅需10美金/月', '官方定价:25/月\n提供30天技术支持与质保', { family: 'openai', product: 'chatgpt', tier: 'team' }],
-  ['GPlus菲律宾官方卡充|质保一个月订阅|无法覆盖', '商品内容:Plus菲律宾官方卡充|质保一个月订阅|卡密自助充值', { family: 'openai', product: 'chatgpt', tier: 'plus' }],
   ['G codex pro100月卡【直冲自己账号】 正规充值', '设备数量限制:\nPlus:最多同时登录 2 台设备\nPro 5×:最多同时登录 3 台设备\nPro 20×:最多同时登录 5 台设备', { family: 'openai', product: 'chatgpt', tier: 'pro_5x' }],
   ['ChatGPT plus官方充值月卡(质保一个月)', '需要账号状态为free才可充值\n24小时卡密全自动充值', { family: 'openai', product: 'chatgpt', tier: 'plus' }],
   ['【卡冲官方充值】Claude max5x (质保订阅)', '必须过kyc\n商品介绍:Claude max 5x 一个月', { family: 'anthropic', product: 'claude', tier: 'max_5x' }],

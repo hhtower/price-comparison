@@ -329,6 +329,9 @@ test('MCP history carries feature scope with product and currency through shared
   assert.deepEqual(historyQueries.at(-1), ['1', undefined, 'CNY', { newcomer: true }]);
   assert.equal((await call('get_price_history', { standardProductId: '1', quantity: 5 })).json().result.isError, undefined);
   assert.deepEqual(historyQueries.at(-1), ['1', undefined, 'CNY', { quantity: 5 }]);
+  const tags = [{ name: 'duration', value: 30 }];
+  assert.equal((await call('get_price_history', { standardProductId: '1', quantity: 1, tags })).json().result.isError, undefined);
+  assert.deepEqual(historyQueries.at(-1), ['1', undefined, 'CNY', { quantity: 1, tags }]);
   for (const scope of [
     { quantity: 0 }, { quantity: 1.5 }, { quantity: '2' },
     { membershipKinds: [] }, { membershipKinds: ['unknown'] }, { membershipKinds: ['account', 'bad'] },
@@ -338,7 +341,7 @@ test('MCP history carries feature scope with product and currency through shared
     const result = (await call('get_price_history', { standardProductId: '1', ...scope })).json();
     assert.ok(result.result?.isError || result.error);
   }
-  assert.equal(historyQueries.length, 3);
+  assert.equal(historyQueries.length, 4);
 });
 
 test('membership filters stay distinct from purchase tags and reject invalid kinds over MCP', async t => {

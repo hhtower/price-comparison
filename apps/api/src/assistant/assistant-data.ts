@@ -118,8 +118,8 @@ export async function readAssistantData(
         product.name.slice(0, 160), `/products/${product.id}`)),
       ];
     }
-    if (request.tool === 'history' && (query.priceMax !== undefined || query.tags.length)) {
-      return unavailable(`币种 ${currencyLabel}；历史暂不支持预算和商品标签筛选（包括期限），本次保留这些条件，未查询历史价格。`);
+    if (request.tool === 'history' && query.priceMax !== undefined) {
+      return unavailable(`币种 ${currencyLabel}；历史暂不支持预算筛选，本次保留这些条件，未查询历史价格。`);
     }
     if (request.tool === 'history' && !selected.product && !selected.platform) {
       return unavailable(`币种 ${currencyLabel}；请指定可唯一确定的公开商品后查询历史。`);
@@ -143,12 +143,13 @@ export async function readAssistantData(
     if (request.tool === 'history') {
       const path = `/products/${query.standardProductId!}`;
       const history = await read(() => catalog.getPriceHistory(query.standardProductId!, undefined, currency, {
+        quantity: 1, ...(query.tags.length ? { tag: query.tags } : {}),
         ...(query.membershipKinds ? { membershipKinds: query.membershipKinds } : {}),
         ...(query.newcomer ? { newcomer: true } : {}),
       }));
       if (!history) return unavailable(`币种 ${currencyLabel}；该公开商品的历史数据当前不可用。`);
       if (history.currency !== currency) return unavailable(`币种 ${currencyLabel}；历史返回币种与请求不一致，不能提供此摘要。`);
-      const window = `${prefix}商品 ${product!.name}；币种 ${currencyLabel}；类别 ${membership}；${history.startDate} 至 ${history.endDate}（Asia/Shanghai，${history.days} 天窗口）。`;
+      const window = `${prefix}商品 ${product!.name}，按 1 件实测；币种 ${currencyLabel}；类别 ${membership}；${history.startDate} 至 ${history.endDate}（Asia/Shanghai，${history.days} 天窗口）。`;
       const summaryWindow = `${product!.name.length <= 40 ? product!.name : '该商品'}近${history.days}天`;
       const historyContext = [
         fact('历史记录天数', `${window}有 ${history.points.length} 天的价格记录，缺测日期不计入。`,
@@ -171,7 +172,7 @@ export async function readAssistantData(
         : `${summaryWindow}每日最低价：${first.date} ${price(first)}；${last.date} ${price(last)}。`;
       return [fact('价格历史', `${window}共有 ${points.length} 天的每日最低已核验结算单价记录。`
         + `最早记录 ${observation(first)}；最近记录 ${observation(last)}。`
-        + '缺测日期不补值；记录可能来自不同商家、规格、数量及期限，不代表同一报价连续涨跌，不按件或按月折算。'
+        + '缺测日期不补值；记录可能来自不同商家、规格及期限，不代表同一报价连续涨跌，不按件或按月折算。'
         + '会员类别依据当前分类；仅包含当前仍公开关联商品的历史，非全市场历史价格。',
       summary, path), ...historyContext];
     }

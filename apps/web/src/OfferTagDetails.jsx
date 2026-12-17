@@ -16,6 +16,10 @@ export function offerConditions(offer, formatValue = displayPurchaseTagValue) {
       facts.set(`${tag.name}:${value}`, { ...tag, value, ...PURCHASE_GUIDE_FIELDS[tag.name] });
     }
   }
+  if (Number.isInteger(offer.merchantMinimum) && offer.merchantMinimum > 1) {
+    facts.set('merchant_minimum', { name: 'merchant_minimum', value: `${offer.merchantMinimum}件起购`, label: '商家起购量',
+      displayGroup: PURCHASE_GUIDE_FIELDS.bulk_purchase.displayGroup, summaryPriority: 0 });
+  }
   if (offer.priceStatus === 'verified' && offer.settlementQuantity > 1) {
     facts.set('settlement_quantity', { name: 'settlement_quantity', value: `按${offer.settlementQuantity}件实测`, label: '结算数量',
       displayGroup: PURCHASE_GUIDE_FIELDS.bulk_purchase.displayGroup, summaryPriority: 0 });
@@ -25,8 +29,8 @@ export function offerConditions(offer, formatValue = displayPurchaseTagValue) {
 
 const OFFER_SUMMARY_PRIORITY = { subscription_warranty: -4, usage_warranty: -3, subscription_override: -2, settlement_quantity: -1 };
 
-export function OfferFacts({ tags, settlementQuantity, priceStatus, membershipKind, formatValue = displayPurchaseTagValue, limit = 2, onOpenDetails }) {
-  const facts = offerConditions({ tags, settlementQuantity, priceStatus, membershipKind }, formatValue);
+export function OfferFacts({ tags, merchantMinimum, settlementQuantity, priceStatus, membershipKind, formatValue = displayPurchaseTagValue, limit = 2, onOpenDetails }) {
+  const facts = offerConditions({ tags, merchantMinimum, settlementQuantity, priceStatus, membershipKind }, formatValue);
   const values = facts.sort((a, b) => (OFFER_SUMMARY_PRIORITY[a.name] ?? a.summaryPriority)
     - (OFFER_SUMMARY_PRIORITY[b.name] ?? b.summaryPriority)).map(fact => ({
     key: `${fact.name}:${fact.value}`, name: fact.name, text: displayPurchaseTagText(fact, fact.value), group: fact.displayGroup, warranty: ['subscription_warranty', 'usage_warranty'].includes(fact.name),

@@ -300,7 +300,7 @@ test('history resolves public identity aliases and preserves supported membershi
     { ...emptyShoppingNeeds(), platform: 'openai', product: 'GPT Plus', membershipKinds: ['rental'], newcomer: false },
     mockCatalog({ getPriceHistory: async () => ({ ...history, currency: 'USD' }) }));
   assert.deepEqual(result.calls.map(call => call.method), ['getProducts', 'getPriceHistory']);
-  assert.deepEqual(result.calls[1]?.args, ['42', undefined, 'USD', { membershipKinds: ['rental'] }]);
+  assert.deepEqual(result.calls[1]?.args, ['42', undefined, 'USD', { quantity: 1, membershipKinds: ['rental'] }]);
   assert.match(result.text, /暂无.*历史/u);
   assert.match(result.text, /USD/u);
 });
@@ -337,18 +337,22 @@ test('history reports ambiguous, missing and merged products without reading arb
   }
 });
 
-test('history requires an identity and refuses to discard budget, duration or required tags', async () => {
+test('history retains the requested period and region on single-unit observations', async () => {
+  const requiredTags = [{ name: 'duration', value: 30 }, { name: 'region', value: 'us' }];
+  const result = await read({ tool: 'history', scope: 'catalog', filters: { product: 'GPT Plus', requiredTags } });
+  assert.deepEqual(result.calls[1]?.args, ['42', undefined, 'CNY', { quantity: 1, tag: requiredTags }]);
+});
+
+test('history requires an identity and refuses to discard budget', async () => {
   for (const filters of [
     {},
     { product: 'GPT Plus', budget: { amount: '80', currency: 'CNY', basis: 'purchase' as const } },
-    { product: 'GPT Plus', requiredTags: [{ name: 'duration', value: 30 }] },
-    { product: 'GPT Plus', requiredTags: [{ name: 'region', value: 'us' }] },
   ]) {
     const result = await read({ tool: 'history', scope: 'catalog', filters });
     assert.match(result.text, /不支持|指定.*商品/u);
     if (filters.product) {
-      assert.match(result.text, /历史暂不支持预算和商品标签筛选/u);
-      assert.match(result.facts[0]!.summary!, /历史暂不支持预算和商品标签筛选.*保留这些条件/u);
+      assert.match(result.text, /历史暂不支持预算筛选/u);
+      assert.match(result.facts[0]!.summary!, /历史暂不支持预算筛选.*保留这些条件/u);
     }
     assert.equal(result.calls.length, 0);
   }

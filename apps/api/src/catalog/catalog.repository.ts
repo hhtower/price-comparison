@@ -91,6 +91,7 @@ export interface CatalogOffer {
   readonly independentShop?: boolean;
   readonly price: string | null;
   readonly settlementQuantity: number;
+  readonly merchantMinimum?: number;
   readonly settlementTotalAmount?: string;
   readonly listedPrice?: string;
   readonly priceStatus?: 'verified' | 'expired' | 'estimated' | 'unverified';
@@ -213,8 +214,11 @@ const checkoutTotal = sql`case when r.settlement_kind = 'verified' and r.settlem
   order by o.captured_at desc, o.id desc limit 1
 ) end`;
 
-function publicOffer({ settlementTotalAmount, ...offer }: CatalogOffer): CatalogOffer {
+const merchantMinimum = sql`(select source_data->'merchantMinimum' from products where id = r.product_id)`;
+
+function publicOffer({ settlementTotalAmount, merchantMinimum, ...offer }: CatalogOffer): CatalogOffer {
   return { ...offer, name: sanitizeOfferName(offer.name),
+    ...(merchantMinimum !== undefined && Number.isInteger(merchantMinimum) && merchantMinimum > 1 && merchantMinimum <= 2147483647 && { merchantMinimum }),
     ...(offer.priceStatus === 'verified' && settlementTotalAmount != null ? { settlementTotalAmount } : {}) };
 }
 
@@ -228,6 +232,7 @@ function offerPayload(alias: string): RawBuilder<unknown> {
     'priceExpiresAt', ${offer}.price_expires_at, 'inventoryExpiresAt', ${offer}.inventory_expires_at,
     'paymentMethod', ${offer}.payment_method, 'settlementQuantity', ${offer}.settlement_quantity,
     'settlementTotalAmount', ${offer}.settlement_total_amount,
+    'merchantMinimum', ${offer}.merchant_minimum,
     'productUrl', ${offer}.product_url, 'spec', ${offer}.product_spec, 'tags', ${offer}.tags,
     'capturedAt', ${offer}.captured_at, 'stale', false, 'inStock', true, 'stockQuantity', ${offer}.stock_quantity,
     'soldCount', ${offer}.sold_count)`;
@@ -359,6 +364,7 @@ export class CatalogRepository {
         then to_char(r.settlement_verified_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') end as "priceVerifiedAt",
       case when ${verified} then r.settlement_quantity else 1 end as "settlementQuantity",
       ${checkoutTotal} as "settlementTotalAmount",
+      ${merchantMinimum} as "merchantMinimum",
       case when ${verified} then r.settlement_payment_method else '支付价（预估：售价）' end as "paymentMethod",
       to_char(r.captured_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "capturedAt",
       null::text as "priceExpiresAt", r.is_stale as stale, r.stock_available as "inStock",
@@ -448,7 +454,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
     null::timestamptz as price_expires_at, null::timestamptz as inventory_expires_at,
     case when ${verified} then r.settlement_payment_method else '支付价（预估：售价）' end as payment_method,
     case when ${verified} then r.settlement_quantity else 1 end as settlement_quantity,
-    ${checkoutTotal} as settlement_total_amount`;
+    ${checkoutTotal} as settlement_total_amount, ${merchantMinimum} as merchant_minimum`;
   const selectedQuote = (id: RawBuilder<unknown>) => sql`
     select r.product_id, r.standard_product_id, r.shop_id, r.captured_at,
       case when ${verified} then r.settlement_price else r.listed_price end as price,
@@ -469,6 +475,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
     where search_text like lower(${`%${input.shopQuery.replace(/[\\%_]/gu, '\\$&')}%`}))`);
   if (input.priceMin !== undefined) conditions.push(sql`${price} >= ${input.priceMin}::numeric`);
   if (input.quantity !== undefined) conditions.push(sql`${verified} and ${settlementVerified} and r.settlement_quantity = ${input.quantity}
+    and r.captured_at <= now() and r.settlement_verified_at <= now()
     and (r.stock_quantity is null or r.stock_quantity >= ${input.quantity})`);
   if (input.priceMax !== undefined) conditions.push(sql`${price} <= ${input.priceMax}::numeric`);
   const currency = input.currency ?? 'CNY';

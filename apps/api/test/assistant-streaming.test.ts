@@ -1051,7 +1051,7 @@ test('empty history still selects requested date and day facts in a second JSON 
   assert.ok(scope);
   assert.equal(scope.summary, scopeSummary);
   assert.equal(scope.path, '/products/1');
-  assert.match(scope.text, /查询时间 .*；范围：全目录（本次筛选）。商品 商品；币种 CNY（默认币种）；类别 全部类别；2026-11-01 至 2026-11-30/u);
+  assert.match(scope.text, /查询时间 .*；范围：全目录（本次筛选）。商品 商品，按 1 件实测；币种 CNY（默认币种）；类别 全部类别；2026-11-01 至 2026-11-30/u);
   assert.deepEqual(state.logs, []);
 });
 

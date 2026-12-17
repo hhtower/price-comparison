@@ -111,9 +111,9 @@ function createServer(catalog: CatalogService): McpServerInstance {
     description: `Get 30 days of verified daily price snapshots for a public product, optionally restricted to a source productId or membershipKinds. History is grouped using each SKU's current feature; AI memberships without a valid classification use the unclassified group. Currency defaults to CNY. Daily minima may represent different offers within the selected scope. ${snapshotWarning}`,
     annotations,
     inputSchema: z.strictObject({ standardProductId: id, productId: id.optional(), currency: currency.default('CNY'),
-      membershipKinds: filters.membershipKinds, newcomer: filters.newcomer, quantity: filters.quantity }),
-  }, ({ standardProductId, productId, currency, ...scope }) => toolResult(async () => {
-    const history = await catalog.getPriceHistory(standardProductId, productId, currency, scope);
+      membershipKinds: filters.membershipKinds, newcomer: filters.newcomer, quantity: filters.quantity, tags: filters.tags }),
+  }, ({ standardProductId, productId, currency, tags, ...scope }) => toolResult(async () => {
+    const history = await catalog.getPriceHistory(standardProductId, productId, currency, { ...scope, tag: tags });
     if (!history) throw new Error('Unavailable product');
     return { ...history };
   }));

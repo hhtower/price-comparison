@@ -1,4 +1,4 @@
-import { inferProduct } from './matching-policy.js';
+import { expandPlanAliases, inferProduct } from './matching-policy.js';
 import { canonicalizeMatchText } from './fingerprint.js';
 import { EXPLICIT_SALE, saleEvidenceView } from './sale-evidence.js';
 import { visibleEvidenceText } from './evidence-text.js';
@@ -481,12 +481,8 @@ export function assessProductEvidence(evidence: Record<string, unknown>, format:
   evidence = saleEvidenceView(evidence, format);
   if (TIME_EXTENSION_CARD.test(evidenceText({ name: evidence.name, spec: evidence.spec })))
     return { kind: 'other', rules: ['non_account_product', 'time_extension_card'] };
-  // "VISA卡，可充值Gplus" names what the goods can pay for, not the sold plan.
-  // Merchant spellings of ChatGPT before a plan (G Plus, GPlus, GTP Pro, CPT Team, GT.P Pro) are
-  // expanded in the title/spec only; descriptions mention them as uses or upgrades.
-  const withoutUse = (value: unknown) => typeof value === 'string' ? value
-    .replace(/(?:正好)?(?:可以|可|能|用于|用来)(?:充值|开通|订阅)[^,，。;；|]*/gu, ' ')
-    .replace(/(?<!升级\s*)(?<![a-z])(?:g[.\s]*t[.\s]*p|c[.\s]*p[.\s]*t|gpt|gt|g)[\s\-–·]*(?=(?:free|go|plus|pro|team|business|premium)(?![a-z]))/giu, 'ChatGPT ') : value;
+  const withoutUse = (value: unknown) => typeof value === 'string' ? expandPlanAliases(
+    value.replace(/(?:正好)?(?:可以|可|能|用于|用来)(?:充值|开通|订阅)[^,，。;；|]*/gu, ' ')) : value;
   evidence = { ...evidence, name: withoutUse(evidence.name), spec: withoutUse(evidence.spec) };
   if (/gmail\s*注册.*free/iu.test(name) && /不是谷歌号|不提供谷歌账号/u.test(name) && /AT号/iu.test(name)) {
     return { kind: 'other', rules: ['registration_only_mailbox'] };

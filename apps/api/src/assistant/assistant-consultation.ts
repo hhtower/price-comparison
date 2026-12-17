@@ -23,7 +23,7 @@ requests支持：
 - {"tool":"knowledge"}：选购指南和已核验套餐能力；已有知识无需重查。
 - {"tool":"products","scope":"catalog"}：发现公开商品名称及来源，支持模糊商品名；不能据此声称有可购买报价或官方套餐能力。
 - {"tool":"statistics","scope":"catalog","groupBy":"none"}：商品/报价数量；groupBy还可为membership或platform。
-- {"tool":"history","scope":"current"}：单个商品价格历史，需要唯一商品；不支持预算和商品标签筛选。
+- {"tool":"history","scope":"current"}：单个商品的单份实测价格历史，需要唯一商品，支持期限等购买标签，不支持预算筛选。
 scope=catalog不继承购买条件，scope=current沿用needs。只在用户明确承接“这些、刚才条件”时选current；不能以补查为由扩大或改变已确认的购买条件。
 后三种工具可带filters，仅允许platform、product、budget、requiredTags、membershipKinds、newcomer，结构遵守needs。evidence与filters同级，不放进filters中；每个filters字段必须有evidence:[{field,quote}]，quote必须是本轮userText的连续原文，不能引用工具输出或编造用户授权。当前问题的指代可以结合history与观察理解；无法唯一确定就询问用户。
 例如history明确在聊ChatGPT Plus，本轮问“查询范围从哪天到哪天？”：{"requests":[{"tool":"history","scope":"catalog","filters":{"product":"ChatGPT Plus"},"evidence":[{"field":"product","quote":"查询范围"}]}]}。

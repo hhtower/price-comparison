@@ -43,6 +43,16 @@ export function minimumPurchaseQuantity(item, field) {
   return Number.isInteger(quantity) && quantity >= 1 && quantity <= 2147483647 ? quantity : undefined;
 }
 
+const minimumAdapters = new Set(['16688', 'acg-faka', 'acg-faka-v5', 'catalog-json-v1', 'dujiaoka', 'emshop', 'liandong', 'public-products-v1']);
+
+export function purchaseEvidence(adapter, product) {
+  const evidence = { ...product.sourceData };
+  delete evidence.merchantMinimum;
+  const minimum = minimumAdapters.has(adapter.id) && adapter.purchaseQuantity?.(product);
+  if (Number.isInteger(minimum) && minimum > 1 && minimum <= 2147483647) evidence.merchantMinimum = minimum;
+  return evidence;
+}
+
 export function quoteMatchesQuantity(data, quantity) {
   if (!data || typeof data !== 'object' || !Object.hasOwn(data, 'quantity')) return true;
   const value = data.quantity;
