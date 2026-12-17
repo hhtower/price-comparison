@@ -6,8 +6,12 @@ import { CATALOG_QUOTE_POLICY, defaultQuotePolicy, type QuotePolicy } from './qu
 import { newcomerMembershipKinds, type MembershipGroup } from '@price-comparison/catalog/membership-policy';
 import { catalogMembershipKind, failedMembershipFeatures } from '../standardization/membership-classification.js';
 import { catalogFeature, groupedStandard } from './google-mail.js';
+import { tagConditions } from './tag-conditions.js';
+import type { CatalogTag } from './catalog.repository.js';
 
 export interface PriceHistoryScope {
+  readonly tags?: readonly CatalogTag[];
+  readonly quantity?: number;
   readonly googleMail?: boolean;
   readonly membershipKinds?: readonly MembershipGroup[];
   readonly newcomer?: boolean;
@@ -67,6 +71,8 @@ export class PriceHistoryRepository {
               and canonical_product = 'gmail_code_service' and canonical_tier = 'standard'))` : sql`${standardProductId}::bigint`}
             and h.currency = ${currency}
             and h.settlement_kind = 'verified'
+            ${scope.quantity !== undefined ? sql`and h.quantity = ${scope.quantity}` : sql``}
+            ${scope.tags?.length ? sql`and ${sql.join(tagConditions(scope.tags, sql`h.purchase_tags`).map(tag => tag.condition), sql` and `)}` : sql``}
             and (h.product_id, h.content_version) not in (
               select id, excluded_content_version from eligible_products where excluded_content_version is not null)
             ${productId ? sql`and h.product_id = ${productId}::bigint

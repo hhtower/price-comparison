@@ -218,7 +218,8 @@ test('filters the complete quote query but resets conditions and pagination when
   fireEvent.click(dialog.getByRole('button', { name: '筛选（1）' }));
   await waitFor(() => expect(requests.some(url => url.pathname.endsWith('/facets') && url.searchParams.get('q') === '甲店 已接码' && url.searchParams.get('priceMin') === '10' && url.searchParams.get('priceMax') === '20')).toBe(true));
   fireEvent.click(await dialog.findByRole('checkbox', { name: /已接码/ }));
-  expect(dialog.getAllByRole('textbox')).toHaveLength(1);
+  expect(dialog.getByRole('textbox', { name: '搜索商铺或报价' })).toHaveValue('甲店 已接码');
+  expect(dialog.getByRole('textbox', { name: '实测结算数量' })).toHaveValue('');
   fireEvent.click(dialog.getByRole('button', { name: /应用筛选/ }));
   await waitFor(() => expect(dialog.getByRole('button', { name: '筛选（2）' })).toBeInTheDocument());
   fireEvent.click(await dialog.findByRole('button', { name: '加载更多报价' }));

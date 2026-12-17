@@ -56,7 +56,7 @@ test('public shop submission enters the native modal layer and closes on Escape'
   const user = userEvent.setup();
   render(<PublicPage />);
   await user.click(screen.getByRole('button', { name: '提交商铺', exact: true }));
-  const dialog = screen.getByRole('dialog', { name: '提交商铺地址' });
+  const dialog = screen.getByRole('dialog', { name: '提交商铺' });
   expect(showModal.mock.contexts).toContain(dialog);
   fireEvent(dialog, new Event('cancel', { cancelable: true }));
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();

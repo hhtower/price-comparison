@@ -1,7 +1,7 @@
 import { SITE_NAME } from './site-brand.js';
 
 export const CATALOG_SEO_CONTENT = {
-  title: 'AI 订阅与账号价格比较',
+  title: '数字商品价格比较',
   conclusion: `${SITE_NAME}汇总第三方商铺报价，按规格、期限和售后比较；不参与交易，成交价以商家结算页为准。`,
   facts: [
     { title: '核对 5 项购买条件', text: '交付方式、使用期限、账号归属、售后范围、起订量分别核对。同名套餐可能包含不同权益。',

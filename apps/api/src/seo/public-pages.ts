@@ -5,7 +5,7 @@ import { MEMBERSHIP_GROUPS, membershipGroupKinds, membershipKindLabel, isGoogleM
 import type { FastifyAdapter } from '@nestjs/platform-fastify';
 import { decodeCatalogCursor } from '../catalog/catalog.repository.js';
 import type { CatalogOffer, CatalogPage, PublicCatalogProduct, PublicCatalogProducts } from '../catalog/catalog.repository.js';
-import type { CatalogQueryInput } from '../catalog/catalog.service.js';
+import { normalizeCatalogQuery, type CatalogQueryInput } from '../catalog/catalog.service.js';
 import { PAGE_METADATA, SITE_NAME, PRODUCT_PAGE_SIZE, catalogPageMetadata, pageSchema, productPageMetadata,
   productPagePath, productPageSchema, publicPageNumber, publicSourceUrl, type PageKind } from './page-metadata.js';
 import { escapeHtml, siteOrigin } from './html.js';
@@ -15,6 +15,7 @@ import type { ReferenceCatalog } from '../official-reference/official-reference.
 export interface PublicPagesOptions {
   readonly template: string;
   readonly siteUrl?: string;
+  readonly renderHome?: () => string | Promise<string>;
   readonly getCatalog: (input?: CatalogQueryInput) => Promise<CatalogPage>;
   readonly getProducts: () => Promise<PublicCatalogProducts>;
   readonly getProduct: (id: string) => Promise<PublicCatalogProduct | null>;
@@ -32,7 +33,7 @@ function renderOffer(offer: CatalogOffer): string {
     : '—';
   return '<li><p>' + (source ? '<a href="' + escapeHtml(source) + '" rel="noopener noreferrer">' + name + '</a>' : name)
     + ' · ' + escapeHtml(offer.shop) + (offer.independentShop ? '（自建站）' : '') + '</p><p>' + price
-    + (offer.settlementQuantity > 1 ? ' · ' + escapeHtml(offer.settlementQuantity) + '件起购' : '')
+    + (offer.settlementQuantity > 1 ? ' · 按' + escapeHtml(offer.settlementQuantity) + '件结算' : '')
     + ' · ' + escapeHtml(offer.spec) + '</p><p>报价采集时间：' + captured
     + (offer.stale ? '（报价可能已过期）' : '') + '</p></li>';
 }
@@ -178,12 +179,23 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
     if (!/^[1-9][0-9]{0,18}$/u.test(id) || BigInt(id) >= 2n ** 63n) return missing();
     if (kind !== undefined && !MEMBERSHIP_GROUPS.includes(kind as MembershipGroup)) return missing();
     const membershipKind = kind as MembershipGroup | undefined;
+    const { quantity, tag, currency = 'CNY' } = request.query as Record<string, string | string[]>;
+    let filters;
+    try { filters = normalizeCatalogQuery({ quantity, tag, currency }); }
+    catch { return missing('购买条件无效'); }
+    const params = new URLSearchParams();
+    if (filters.quantity) params.set('quantity', String(filters.quantity));
+    if (filters.currency !== 'CNY') params.set('currency', filters.currency!);
+    for (const condition of filters.tags) params.append('tag', JSON.stringify(condition));
+    const scopedUrl = (path: string) => params.size ? path + (path.includes('?') ? '&' : '?') + params : path;
     try {
       const product = await options.getProduct(id);
       if (!product) return missing();
-      if (product.mergedIntoId) return reply.code(308).redirect(productPagePath(product.mergedIntoId, pageNumber, mergedFeature(product.identity, membershipKind)));
+      if (product.mergedIntoId) return reply.code(308).redirect(scopedUrl(productPagePath(product.mergedIntoId, pageNumber, mergedFeature(product.identity, membershipKind))));
       if (membershipKind && ((!product.isAiMembership && !isGoogleMail(product.identity)) || !membershipGroupKinds(product.identity).includes(membershipKind))) return missing();
-      const catalog = await options.getCatalog({ standardProductId: id, detailKind: 'offers', detailPage: pageNumber - 1, detailPageSize: PRODUCT_PAGE_SIZE, currency: 'CNY', offerSort: 'price',
+      const catalog = await options.getCatalog({ standardProductId: id, detailKind: 'offers', detailPage: pageNumber - 1, detailPageSize: PRODUCT_PAGE_SIZE, currency: filters.currency, offerSort: 'price',
+        ...(filters.quantity ? { quantity: filters.quantity } : {}),
+        ...(filters.tags.length ? { tags: filters.tags } : {}),
         ...(membershipKind ? { membershipKinds: [membershipKind] } : {}) });
       const item = catalog.items[0];
       const offers = item?.detail?.kind === 'offers' ? item.detail.entries : item?.offers ?? [];
@@ -196,9 +208,9 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
         + '<h2 id="catalog-quotes">商铺报价与来源</h2>'
         + (offers.length ? '<ul>' + offers.map(renderOffer).join('') + '</ul>' : '<p>暂无可用报价，请稍后再试。</p>')
         + '<nav aria-label="报价分页">'
-        + (pageNumber > 1 ? '<a rel="prev" href="' + productPagePath(id, pageNumber - 1, membershipKind) + '">上一页报价</a> · ' : '')
+        + (pageNumber > 1 ? '<a rel="prev" href="' + escapeHtml(scopedUrl(productPagePath(id, pageNumber - 1, membershipKind))) + '">上一页报价</a> · ' : '')
         + '<span>第' + pageNumber + '页</span>'
-        + (pageNumber * PRODUCT_PAGE_SIZE < total ? ' · <a rel="next" href="' + productPagePath(id, pageNumber + 1, membershipKind) + '">下一页报价</a>' : '') + '</nav>' + seoFaq(true);
+        + (pageNumber * PRODUCT_PAGE_SIZE < total ? ' · <a rel="next" href="' + escapeHtml(scopedUrl(productPagePath(id, pageNumber + 1, membershipKind))) + '">下一页报价</a>' : '') + '</nav>' + seoFaq(true);
       return reply.send(renderPage(options.template, 'public', origin, content, false, { page, schema }));
     } catch {
       request.log.warn('public product HTML unavailable');
@@ -208,7 +220,7 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
   });
   server.get('/', async (request, reply) => {
     reply.type('text/html; charset=utf-8').header('Cache-Control', 'no-cache');
-    const cursor = (request.query as Record<string, unknown>).cursor;
+    const cursor = options.renderHome ? undefined : (request.query as Record<string, unknown>).cursor;
     if (cursor !== undefined) {
       try {
         if (typeof cursor !== 'string' || cursor.length > 1024 || decodeCatalogCursor(cursor).sort) throw new Error();
@@ -218,6 +230,12 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
       }
     }
     try {
+      if (options.renderHome) {
+        return reply.send(renderPage(options.template, 'public', origin, await options.renderHome(), false, {
+          page: PAGE_METADATA.public,
+          schema: { '@context': 'https://schema.org', '@type': 'WebPage', url: origin + '/', name: PAGE_METADATA.public.title },
+        }));
+      }
       // Reuses CatalogService's bounded summary and existing versioned cache; no bot-specific content.
       const catalog = await options.getCatalog(cursor ? { cursor: cursor as string, limit: 20 } : undefined);
       if (cursor && !catalog.items.length) return reply.code(404).header('X-Robots-Tag', 'noindex, nofollow')

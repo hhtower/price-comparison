@@ -466,6 +466,17 @@ test('non-AI standard product selection clears membership restrictions and hides
   });
 });
 
+test('product links do not inherit a browsing preference from a previous catalog visit', async () => {
+  localStorage.setItem(storageKey, 'newcomer');
+  const requests = mockMembershipCatalog();
+  window.history.replaceState({}, '', '/products/10?quantity=1');
+  mount('10');
+  await screen.findByText(/^报价6/);
+  const detail = requests.find(url => url.searchParams.has('detailKind'));
+  expect(detail.searchParams.get('newcomer')).toBe('false');
+  expect(detail.searchParams.get('quantity')).toBe('1');
+});
+
 test('standard details render all features and keep per-offer history on the same standard', async () => {
   const requests = mockMembershipCatalog();
   window.history.replaceState({}, '', '/products/10?newcomer=false');

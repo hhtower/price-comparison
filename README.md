@@ -12,9 +12,9 @@
   <a href="https://price.yufu.pub/">在线访问</a> · <a href="https://price.yufu.pub/assistant">AI 导购</a> · <a href="https://price.yufu.pub/tools">检测工具</a> · <a href="https://price.yufu.pub/mcp">Skill / MCP</a> · <a href="#使用方式">快速开始</a> · <a href="docs/README.md">文档</a> · <a href="CONTRIBUTING.md">贡献</a>
 </p>
 
-**让 AI 帮你挑选报价，也让你的 AI 工具直接查询报价。**
+**知行情，买得值。**
 
-知途 · 拾价是以 **AI 导购助手与 Skill / MCP 报价接入**为核心的订阅与账号比价平台。站内用对话筛选、比较商品，站外通过 Skill 或 MCP 将报价接入你自己的 AI 客户端与工作流。
+知途 · 拾价是**数字商品比价平台**。搜索商品后，可以按购买条件比较商家报价、查看价格走势。AI 导购助手可以帮你筛选商品，Skill 和 MCP 支持在自己的 AI 客户端与工作流中查询报价。
 
 平台聚合卡网、发卡站的 ChatGPT / Codex、Claude / Claude Code、Gemini、Grok、Cursor 等报价，覆盖代充、成品号、共享账号、兑换码，以及邮箱、接码、住宅 IP 等配套服务。支持跨商铺比价、价格走势、官方地区价参考及 AI / IP 检测。
 

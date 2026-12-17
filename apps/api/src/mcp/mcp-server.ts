@@ -32,6 +32,7 @@ const tag = z.strictObject({
 const filters = {
   currency: currency.optional(),
   priceMin: money.optional(),
+  quantity: z.number().int().min(1).max(2147483647).optional().describe('Only verified checkouts for exactly this many units.'),
   priceMax: money.optional(),
   tags: z.array(tag).max(50).optional(),
   membershipKinds: z.array(z.enum(MEMBERSHIP_GROUPS)).min(1).max(MEMBERSHIP_GROUPS.length).optional()
@@ -110,7 +111,7 @@ function createServer(catalog: CatalogService): McpServerInstance {
     description: `Get 30 days of verified daily price snapshots for a public product, optionally restricted to a source productId or membershipKinds. History is grouped using each SKU's current feature; AI memberships without a valid classification use the unclassified group. Currency defaults to CNY. Daily minima may represent different offers within the selected scope. ${snapshotWarning}`,
     annotations,
     inputSchema: z.strictObject({ standardProductId: id, productId: id.optional(), currency: currency.default('CNY'),
-      membershipKinds: filters.membershipKinds, newcomer: filters.newcomer }),
+      membershipKinds: filters.membershipKinds, newcomer: filters.newcomer, quantity: filters.quantity }),
   }, ({ standardProductId, productId, currency, ...scope }) => toolResult(async () => {
     const history = await catalog.getPriceHistory(standardProductId, productId, currency, scope);
     if (!history) throw new Error('Unavailable product');

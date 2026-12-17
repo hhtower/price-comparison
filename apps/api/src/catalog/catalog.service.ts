@@ -15,6 +15,7 @@ export interface CatalogQueryInput {
   readonly shopQuery?: unknown;
   readonly shopId?: unknown;
   readonly priceMin?: unknown;
+  readonly quantity?: unknown;
   readonly priceMax?: unknown;
   readonly currency?: unknown;
   readonly offerSort?: unknown;
@@ -32,6 +33,14 @@ export interface CatalogQueryInput {
   readonly newcomer?: unknown;
   readonly membershipKind?: unknown;
   readonly membershipKinds?: unknown;
+}
+
+export function checkoutQuantity(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  if ((typeof value !== 'string' && typeof value !== 'number') || !/^[1-9][0-9]{0,9}$/u.test(String(value)) || Number(value) > 2147483647) {
+    throw new DomainValidationError('INVALID_QUANTITY', '结算数量须为正整数');
+  }
+  return Number(value);
 }
 
 export function normalizeCatalogQuery(input: CatalogQueryInput, identity?: PublicCatalogProduct['identity']): CatalogQuery {
@@ -73,6 +82,7 @@ export function normalizeCatalogQuery(input: CatalogQueryInput, identity?: Publi
     }
     return Number(value).toFixed(2);
   };
+  const quantity = checkoutQuantity(input.quantity);
   const priceMin = priceBound(input.priceMin);
   const priceMax = priceBound(input.priceMax);
   if (priceMin !== undefined && priceMax !== undefined && Number(priceMin) > Number(priceMax)) {
@@ -144,6 +154,7 @@ export function normalizeCatalogQuery(input: CatalogQueryInput, identity?: Publi
     ...(shopQuery ? { shopQuery } : {}),
     ...(shopId ? { shopId } : {}),
     ...(priceMin !== undefined ? { priceMin } : {}),
+    ...(quantity !== undefined ? { quantity } : {}),
     ...(priceMax !== undefined ? { priceMax } : {}),
     ...(currency ? { currency } : {}),
     ...(offerSort && offerSort !== 'price' ? { offerSort } : {}),
@@ -192,20 +203,22 @@ export class CatalogService {
   }
 
   async getPriceHistory(id: string, productId?: unknown, currency?: unknown,
-    scope: Pick<CatalogQueryInput, 'membershipKind' | 'membershipKinds' | 'newcomer'> = {}) {
-    const query = normalizeCatalogQuery({ standardProductId: id, currency,
+    scope: Pick<CatalogQueryInput, 'membershipKind' | 'membershipKinds' | 'newcomer' | 'quantity' | 'tag'> = {}) {
+    const query = normalizeCatalogQuery({ standardProductId: id, currency, quantity: scope.quantity, tag: scope.tag,
       membershipKind: scope.membershipKind, membershipKinds: scope.membershipKinds, newcomer: scope.newcomer });
     const source = normalizeCatalogQuery({ standardProductId: productId });
     const product = await this.repository.publicProduct(id);
     if (!product || product.mergedIntoId) return null;
     return this.repository.priceHistory(id, source.standardProductId, query.currency ?? 'CNY', {
       ...(isGoogleMail(product.identity) ? { googleMail: true } : {}),
+      ...(query.tags.length ? { tags: query.tags } : {}),
+      ...(query.quantity ? { quantity: query.quantity } : {}),
       ...(query.membershipKinds ? { membershipKinds: query.membershipKinds } : {}),
       ...(query.newcomer ? { newcomer: true } : {}),
     });
   }
 
-  async getFacets(input: Pick<CatalogQueryInput, 'platform' | 'q' | 'search' | 'searchMode' | 'tags' | 'tag' | 'newcomer'
+  async getFacets(input: Pick<CatalogQueryInput, 'platform' | 'q' | 'search' | 'searchMode' | 'tags' | 'tag' | 'newcomer' | 'quantity'
     | 'standardProductId' | 'shopQuery' | 'shopId' | 'priceMin' | 'priceMax' | 'currency' | 'offerSort' | 'membershipKind' | 'membershipKinds'>): Promise<CatalogFacets> {
     const { limit: _limit, offerSort: _offerSort, ...query } = await this.normalizeScopedQuery(input);
     return this.readCached(`catalog:facets:v6:${membershipGroupingVersion()}:${JSON.stringify(query)}`, () => this.repository.facets(query));

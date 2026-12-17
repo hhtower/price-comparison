@@ -1,3 +1,4 @@
+import { tagConditions } from './tag-conditions.js';
 import { Inject, Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { sql, type Kysely, type RawBuilder } from 'kysely';
 import { DATABASE } from '../database/database.providers.js';
@@ -59,6 +60,7 @@ export interface CatalogQuery {
   readonly shopQuery?: string;
   readonly shopId?: string;
   readonly priceMin?: string;
+  readonly quantity?: number;
   readonly priceMax?: string;
   readonly currency?: string;
   readonly offerSort?: CatalogOfferSort;
@@ -89,6 +91,7 @@ export interface CatalogOffer {
   readonly independentShop?: boolean;
   readonly price: string | null;
   readonly settlementQuantity: number;
+  readonly settlementTotalAmount?: string;
   readonly listedPrice?: string;
   readonly priceStatus?: 'verified' | 'expired' | 'estimated' | 'unverified';
   readonly priceVerifiedAt?: string | null;
@@ -157,7 +160,7 @@ export interface CatalogPage {
 }
 
 export type CatalogFacetsQuery = Pick<CatalogQuery, 'platform' | 'search' | 'searchOffers' | 'antigravity' | 'tags' | 'newcomer' | 'membershipKinds' | 'membershipSearch'
-  | 'standardProductId' | 'shopQuery' | 'shopId' | 'priceMin' | 'priceMax' | 'currency'>;
+  | 'standardProductId' | 'shopQuery' | 'shopId' | 'priceMin' | 'priceMax' | 'currency' | 'quantity'>;
 export interface CatalogFacets { readonly nextExpiryAt?: string | null; readonly tagFacets: readonly (Pick<CatalogTag, 'name' | 'value'> & { readonly priority: number })[] }
 
 interface CatalogResult {
@@ -201,6 +204,20 @@ function offerPriceText(alias: string): RawBuilder<string | null> {
   return sql<string | null>`(case when ${offer}.settlement_quantity = 1 then round(${offer}.price, 2) else ${offer}.price end)::text`;
 }
 
+const checkoutTotal = sql`case when r.settlement_kind = 'verified' and r.settlement_quantity > 1 then (
+  select case when o.captured_at = r.captured_at and o.currency = r.currency
+    and o.settlement_kind = 'verified' and o.settlement_verified_at = r.settlement_verified_at
+    and o.settlement_quantity = r.settlement_quantity and o.settlement_price = r.settlement_price
+    and o.settlement_payment_method = r.settlement_payment_method then o.settlement_total_amount::text end
+  from offers o where o.product_id = r.product_id
+  order by o.captured_at desc, o.id desc limit 1
+) end`;
+
+function publicOffer({ settlementTotalAmount, ...offer }: CatalogOffer): CatalogOffer {
+  return { ...offer, name: sanitizeOfferName(offer.name),
+    ...(offer.priceStatus === 'verified' && settlementTotalAmount != null ? { settlementTotalAmount } : {}) };
+}
+
 function offerPayload(alias: string): RawBuilder<unknown> {
   const offer = sql.table(alias);
   return sql`json_build_object(
@@ -210,29 +227,10 @@ function offerPayload(alias: string): RawBuilder<unknown> {
     'priceStatus', ${offer}.price_status, 'priceVerifiedAt', ${offer}.price_verified_at,
     'priceExpiresAt', ${offer}.price_expires_at, 'inventoryExpiresAt', ${offer}.inventory_expires_at,
     'paymentMethod', ${offer}.payment_method, 'settlementQuantity', ${offer}.settlement_quantity,
+    'settlementTotalAmount', ${offer}.settlement_total_amount,
     'productUrl', ${offer}.product_url, 'spec', ${offer}.product_spec, 'tags', ${offer}.tags,
     'capturedAt', ${offer}.captured_at, 'stale', false, 'inStock', true, 'stockQuantity', ${offer}.stock_quantity,
     'soldCount', ${offer}.sold_count)`;
-}
-
-function tagConditions(tags: readonly CatalogTag[]): { name: string; condition: RawBuilder<unknown> }[] {
-  const dimensions = new Map<string, CatalogTag[]>();
-  for (const tag of tags) dimensions.set(tag.name, [...(dimensions.get(tag.name) ?? []), tag]);
-  return [...dimensions].map(([name, values]) => {
-    const dimension = minimumDaysDimension(name);
-    if (!dimension) return { name, condition: sql`(${sql.join(values.map(tag => tag.name === ANTIGRAVITY_SUPPORT.name && tag.value === ANTIGRAVITY_SUPPORT.value
-      ? supportsAntigravity : sql`r.tags @> ${JSON.stringify([tag])}::jsonb`), sql` or `)})` };
-    const minimum = Math.max(...values.map(tag => Number(tag.value)));
-    const days = dimension === 'duration' ? sql`case
-      when jsonb_typeof(t->'value') = 'number' then (t->>'value')::numeric
-      when t->'value'->>'kind' = 'permanent' then 'Infinity'::numeric
-      when t->'value'->>'kind' = 'range' and jsonb_typeof(t->'value'->'min') = 'number' then (t->'value'->>'min')::numeric
-      when t->'value'->>'kind' = 'min' and jsonb_typeof(t->'value'->'days') = 'number' then (t->'value'->>'days')::numeric end`
-      : sql`case when t->>'value' ~ '^质保 [0-9]+([.][0-9]+)?(e[+-]?[0-9]+)? (小时|天)$' then
-        split_part(t->>'value', ' ', 2)::numeric / case split_part(t->>'value', ' ', 3) when '小时' then 24 else 1 end end`;
-    return { name, condition: sql`(r.tags @> ${JSON.stringify([{ name: dimension }])}::jsonb and exists (
-      select 1 from jsonb_array_elements(r.tags) t where t->>'name' = ${dimension} and (${days}) >= ${minimum}::numeric))` };
-  });
 }
 
 export function encodeCatalogCursor(cursor: CatalogCursor): string {
@@ -316,7 +314,7 @@ export class CatalogRepository {
     const ratings = new Map(result.shop_ratings.map(rating => [rating.shop_id, rating]));
     const withRating = (offer: CatalogOffer): CatalogOffer => {
       const rating = ratings.get(offer.shopId);
-      return { ...offer, name: sanitizeOfferName(offer.name), shopScore: rating?.score ?? null,
+      return { ...publicOffer(offer), shopScore: rating?.score ?? null,
         shopScoreDetails: rating?.details ?? null, shopScoreExpiresAt: null };
     };
     const items = visible.map(({ sortOrder: _sortOrder, sortValue: _sortValue, ...item }): CatalogItem => {
@@ -360,6 +358,7 @@ export class CatalogRepository {
       case when ${verified} and ${settlementVerified}
         then to_char(r.settlement_verified_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') end as "priceVerifiedAt",
       case when ${verified} then r.settlement_quantity else 1 end as "settlementQuantity",
+      ${checkoutTotal} as "settlementTotalAmount",
       case when ${verified} then r.settlement_payment_method else '支付价（预估：售价）' end as "paymentMethod",
       to_char(r.captured_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "capturedAt",
       null::text as "priceExpiresAt", r.is_stale as stale, r.stock_available as "inStock",
@@ -379,9 +378,9 @@ export class CatalogRepository {
         and ${price} >= 0 and ${price} < 'Infinity'::numeric
         ${input.currency ? sql`and r.currency = ${input.currency}` : sql``}
         ${input.priceMax !== undefined ? sql`and ${price} <= ${input.priceMax}::numeric` : sql``}
-        ${input.tags.length ? sql`and ${sql.join(tagConditions(input.tags).map(tag => tag.condition), sql` and `)}` : sql``}
+        ${input.tags.length ? sql`and ${sql.join(tagConditions(input.tags, sql`r.tags`, supportsAntigravity).map(tag => tag.condition), sql` and `)}` : sql``}
       order by r.product_id`.execute(this.database);
-    return result.rows.map(offer => ({ ...offer, name: sanitizeOfferName(offer.name) }));
+    return result.rows.map(publicOffer);
   }
 
   async facets(input: CatalogFacetsQuery): Promise<CatalogFacets> {
@@ -430,7 +429,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
   const customOfferSort = input.offerSort !== undefined && input.offerSort !== 'price';
   const scopedSearch = Boolean(input.standardProductId && input.search && (input.detailKind || input.searchOffers));
   const offerSearch = scopedSearch || input.antigravity;
-  const pricesOnly = !optionsOnly && !offerSearch;
+  const pricesOnly = !optionsOnly && !offerSearch && input.quantity === undefined;
   const membershipFiltered = Boolean(input.newcomer || input.membershipKinds?.length || input.membershipSearch);
   const needsMembership = !optionsOnly || membershipFiltered;
   const ai = sql<boolean>`cs.is_ai_membership`;
@@ -448,7 +447,8 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
     case when ${verified} and ${settlementVerified} then r.settlement_verified_at end as price_verified_at,
     null::timestamptz as price_expires_at, null::timestamptz as inventory_expires_at,
     case when ${verified} then r.settlement_payment_method else '支付价（预估：售价）' end as payment_method,
-    case when ${verified} then r.settlement_quantity else 1 end as settlement_quantity`;
+    case when ${verified} then r.settlement_quantity else 1 end as settlement_quantity,
+    ${checkoutTotal} as settlement_total_amount`;
   const selectedQuote = (id: RawBuilder<unknown>) => sql`
     select r.product_id, r.standard_product_id, r.shop_id, r.captured_at,
       case when ${verified} then r.settlement_price else r.listed_price end as price,
@@ -468,6 +468,8 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
   if (input.shopQuery) conditions.push(sql`r.shop_id in (select shop_id from catalog_shops
     where search_text like lower(${`%${input.shopQuery.replace(/[\\%_]/gu, '\\$&')}%`}))`);
   if (input.priceMin !== undefined) conditions.push(sql`${price} >= ${input.priceMin}::numeric`);
+  if (input.quantity !== undefined) conditions.push(sql`${verified} and ${settlementVerified} and r.settlement_quantity = ${input.quantity}
+    and (r.stock_quantity is null or r.stock_quantity >= ${input.quantity})`);
   if (input.priceMax !== undefined) conditions.push(sql`${price} <= ${input.priceMax}::numeric`);
   const currency = input.currency ?? 'CNY';
   if (currency) conditions.push(sql`r.currency = ${currency}`);
@@ -524,7 +526,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
       (${ai} and ${aiWords.length ? sql.join(aiWords.map(wordCondition), sql` and `) : sql`true`})
       or (not (${ai}) and ${words.length ? sql.join(words.map(wordCondition), sql` and `) : sql`true`}))`);
   } else if (!standardWords.length) conditions.push(...words.map(wordCondition));
-  const tags = tagConditions(input.tags);
+  const tags = tagConditions(input.tags, sql`r.tags`, supportsAntigravity);
   const matchedPrices = pricesOnly && tags.length > 0;
   const filters = tags.length ? sql.join(tags.map(({ condition }) => condition), sql` and `) : sql`true`;
   const cursor = input.cursor ? decodeCatalogCursor(input.cursor) : undefined;
@@ -534,11 +536,11 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
   const afterCursor = !cursor ? sql`true` : sort === 'default'
     ? sql`(sort_order, standard_product_id) > (${cursor.sortOrder}, ${cursor.standardProductId})`
     : sql`(${sortValue}, sort_order, standard_product_id) > (${cursor.sortValue}::numeric, ${cursor.sortOrder}, ${cursor.standardProductId})`;
-  const preparedTotals = !offerSearch && !tags.length && !input.detailKind && !input.membershipSearch
-    && input.priceMin === undefined && input.priceMax === undefined;
-  const preparedSales = needsSales && !offerSearch && !tags.length && input.priceMin === undefined && input.priceMax === undefined;
+  const unfilteredPrices = !offerSearch && !tags.length && input.quantity === undefined && input.priceMin === undefined && input.priceMax === undefined;
+  const preparedTotals = unfilteredPrices && !input.detailKind && !input.membershipSearch;
+  const preparedSales = needsSales && unfilteredPrices;
   const salesSummary = preparedSales && preparedTotals;
-  const preparedMembership = (!customOfferSort || needsSales) && !offerSearch && !tags.length && input.priceMin === undefined && input.priceMax === undefined;
+  const preparedMembership = (!customOfferSort || needsSales) && unfilteredPrices;
   const materializeSkus = customOfferSort && !preparedSales
     || !preparedTotals && Boolean(offerSearch || requestedPlatform || tags.length || membershipFiltered);
   // Source changes use live rows until the worker publishes all totals in the same transaction.

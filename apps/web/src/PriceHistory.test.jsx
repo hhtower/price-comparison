@@ -55,13 +55,23 @@ test.each(['0', '0.10', '37.39'])('keeps a valid price scale for flat prices at 
   expect(Number(dot.getAttribute('cy'))).toBeLessThanOrEqual(152);
 });
 
+test('restricts the daily minimum to the selected verified quantity', async () => {
+  const fetcher = vi.fn(async () => response([point]));
+  vi.stubGlobal('fetch', fetcher);
+  const tag = JSON.stringify({ name: 'duration', value: 30 });
+  mount({ quantity: 1, tags: [tag] });
+  await screen.findByRole('table');
+  expect(fetcher.mock.calls[0][0]).toContain('quantity=1');
+  expect(fetcher.mock.calls[0][0]).toContain(`tag=${encodeURIComponent(tag)}`);
+});
+
 test('loads aggregate daily history with purchase conditions and accessible data', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => response([point, { ...point, date: '2026-10-13', price: '2.002', quantity: 5, productId: '10', name: '5件起购会员' }])));
   mount();
   expect(await screen.findByRole('img', { name: /每日最低结算单价走势/ })).toBeInTheDocument();
   fireEvent.click(screen.getByText('查看每日记录'));
   expect(screen.getByRole('table', { name: '每日价格记录' })).toHaveTextContent('¥2');
-  expect(screen.getByRole('table')).toHaveTextContent('5件起购');
+  expect(screen.getByRole('table')).toHaveTextContent('按5件实测');
   expect(screen.getByRole('table')).toHaveTextContent('5件起购会员');
 });
 

@@ -41,16 +41,18 @@ function HistoryChart({ points, currency, individual, startDate, endDate }) {
       const adjacent = previous && Date.parse(point.date) - Date.parse(previous.date) === 86400000;
       return <g key={point.date}>
         {adjacent && (!individual || sameConditions(previous, point)) ? <line className="price-history-segment" x1={x(previous.date)} y1={y(previous.price)} x2={x(point.date)} y2={y(point.price)} /> : null}
-        <circle cx={x(point.date)} cy={y(point.price)} r="4"><title>{point.date} · {formatMoney(point.price, currency)} · {point.shop} · {point.name} · {point.quantity}件起购</title></circle>
+        <circle cx={x(point.date)} cy={y(point.price)} r="4"><title>{point.date} · {formatMoney(point.price, currency)} · {point.shop} · {point.name} · 按{point.quantity}件实测</title></circle>
       </g>;
     })}
   </svg>;
 }
 
-export default function PriceHistory({ standardProductId, productId, currency = 'CNY', membershipKinds = [], newcomer = false }) {
+export default function PriceHistory({ standardProductId, productId, currency = 'CNY', quantity, tags = [], membershipKinds = [], newcomer = false }) {
   const [open, setOpen] = useState(!productId);
   const id = useId();
   const params = new URLSearchParams({ currency, ...(productId ? { productId } : {}) });
+  if (quantity) params.set('quantity', String(quantity));
+  for (const tag of tags) params.append('tag', tag);
   for (const kind of membershipKinds) params.append('membershipKind', kind);
   params.set('newcomer', String(newcomer && !membershipKinds.length));
   const url = `/api/catalog/products/${encodeURIComponent(standardProductId)}/price-history?${params}`;
@@ -72,7 +74,7 @@ export default function PriceHistory({ standardProductId, productId, currency = 
           <HistoryChart points={points} currency={currency} individual={individual} startDate={query.data.startDate} endDate={query.data.endDate} />
           <details className="price-history-records"><summary>查看每日记录</summary><div className="price-history-table"><table aria-label="每日价格记录">
             <thead><tr><th scope="col">日期</th><th scope="col">最低单价</th><th scope="col">对应报价与条件</th></tr></thead>
-            <tbody>{points.map(point => <tr key={point.date}><td><time dateTime={point.date}>{point.date}</time></td><td>{formatMoney(point.price, currency)}</td><td>{point.shop} · {point.name}<br />{point.quantity > 1 ? `${point.quantity}件起购` : '单件'} · {point.paymentMethod}{point.spec ? ` · ${point.spec}` : ''}<br /><time dateTime={point.verifiedAt}>{new Date(point.verifiedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })} 核验</time></td></tr>)}</tbody>
+            <tbody>{points.map(point => <tr key={point.date}><td><time dateTime={point.date}>{point.date}</time></td><td>{formatMoney(point.price, currency)}</td><td>{point.shop} · {point.name}<br />按{point.quantity}件实测 · {point.paymentMethod}{point.spec ? ` · ${point.spec}` : ''}<br /><time dateTime={point.verifiedAt}>{new Date(point.verifiedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })} 核验</time></td></tr>)}</tbody>
           </table></div></details>
         </>}
     </div> : null}

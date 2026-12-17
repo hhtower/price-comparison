@@ -11,6 +11,7 @@ function catalogFilters(query: Record<string, unknown>): CatalogQueryInput {
     shopQuery: query.shopQuery,
     shopId: query.shopId,
     priceMin: query.priceMin,
+    quantity: query.quantity,
     priceMax: query.priceMax,
     currency: query.currency,
     offerSort: query.offerSort,
@@ -55,9 +56,7 @@ export class CatalogController {
 
   @Get('products/:id/price-history')
   async getPriceHistory(@Param('id') id: string, @Query() query: Record<string, unknown>) {
-    const history = await this.service.getPriceHistory(id, query.productId, query.currency, {
-      membershipKind: query.membershipKind, membershipKinds: query.membershipKinds, newcomer: query.newcomer,
-    });
+    const history = await this.service.getPriceHistory(id, query.productId, query.currency, catalogFilters(query));
     if (!history) throw new NotFoundException('商品不存在');
     return history;
   }

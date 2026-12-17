@@ -949,9 +949,11 @@ describe('catalog SQL read model', () => {
 
   for (const query of [
     {},
-    { search: 'Widget' }, { search: 'Widget' },
+    { search: 'Widget' }, { offerSort: 'updated' as const },
     { detailKind: 'offers' as const }, { detailKind: 'shops' as const },
-  ]) test(`exposes database settlement quantity and unit price without totals: ${JSON.stringify(query)}`, async () => {
+  ]) test(`exposes exact verified multi-unit checkout totals: ${JSON.stringify(query)}`, async () => {
+    await sql`update offers set captured_at = '2026-09-10T01:00:00Z', settlement_quantity = 5,
+      settlement_price = 4, settlement_total_amount = 20 where idempotency_key = 'one-old'`.execute(database);
     await sql`update offers set settlement_quantity = 5, settlement_price = 2.002,
       settlement_total_amount = 10.01 where idempotency_key = 'one-new'`.execute(database);
     await database.insertInto('product_tags').values({ product_id: productOne, name: 'minimum_quantity', value: jsonb('10') }).execute();
@@ -962,7 +964,12 @@ describe('catalog SQL read model', () => {
     assert.equal(page.items[0]?.id, String(standardOne), 'ranks the 2.002 unit price ahead of 6.00, not the 10.01 total');
     const item = page.items[0]!;
     assert.equal(item.minPrice, '2.002');
-    const offers = [...item.offers,
+    const single = await readPublished({ ...query, standardProductId: String(standardOne), quantity: 1, tags: [], limit: 20 });
+    assert.equal(single.total, 0);
+    const bulk = await readPublished({ ...query, standardProductId: String(standardOne), quantity: 5, tags: [], limit: 20 });
+    assert.equal(bulk.items[0]?.minPrice, '2.002');
+    assert.equal(bulk.items[0]?.offers[0]?.settlementTotalAmount, '10.01');
+    const offers = [...item.offers, ...(item.minOffer ? [item.minOffer] : []),
       ...(item.detail?.entries.map(entry => 'offer' in entry ? entry.offer : entry) ?? [])];
     assert.ok(offers.length > 0);
     for (const offer of offers) {
@@ -970,13 +977,13 @@ describe('catalog SQL read model', () => {
       assert.equal(offer.settlementQuantity, 5);
       assert.equal(offer.price, '2.002');
       assert.equal(offer.independentShop, true, 'self-built protocol shops carry the risk marker');
-      assert.equal('settlementTotalAmount' in offer, false);
+      assert.equal(offer.settlementTotalAmount, '10.01');
       assert.equal('settlement_total_amount' in offer, false);
     }
     if (query.detailKind) assert.equal(item.detail?.entries.length, 1);
     else assert.equal(page.items[1]?.offers[0]?.settlementQuantity, 1, 'single-unit quotes retain their explicit quantity');
     for (const [quantity, total, price, expected] of [[1, '1.00', '1', '1.00'], [1, '1.50', '1.5', '1.50'],
-      [5, '0.01', '0.002', '0.002'], [3, '1.00', '0.333333333333', '0.333333333333']] as const) {
+      [5, '0.00', '0', '0'], [5, '0.01', '0.002', '0.002'], [3, '1.00', '0.333333333333', '0.333333333333']] as const) {
       await sql`update offers set settlement_quantity = ${quantity}, settlement_total_amount = ${total}::numeric, settlement_price = ${price}::numeric
         where idempotency_key = 'one-new'`.execute(database);
       const formatted = (await readPublished({ ...query, standardProductId: String(standardOne), tags: [], limit: 20 })).items[0]!;
@@ -985,11 +992,35 @@ describe('catalog SQL read model', () => {
         ...(formatted.detail?.entries.map(entry => 'offer' in entry ? entry.offer : entry) ?? [])]) {
         assert.equal(offer.price, expected);
         assert.equal(offer.settlementQuantity, quantity);
+        assert.equal(offer.settlementTotalAmount, quantity > 1 ? total : undefined);
       }
     }
     await database.updateTable('shops').set({ protocol: '16688' }).where('id', '=', shopOne).execute();
     const marketplace = await readPublished({ sort: 'price', tags: [], limit: 20 });
     assert.ok(marketplace.items[0]!.offers.every(offer => offer.independentShop === false), 'marketplace protocols drop the risk marker');
+  });
+
+  test('checkout totals require the latest offer to match the published quote', async () => {
+    const query = { standardProductId: String(standardOne), tags: [], limit: 1 };
+    await sql`update offers set settlement_quantity = 5, settlement_price = 2.002,
+      settlement_total_amount = 10.01 where idempotency_key = 'one-new'`.execute(database);
+    await publishChanges();
+    assert.equal((await repository.referenceOffers(query))[0]?.settlementTotalAmount, '10.01');
+    await sql`update catalog_read_offers set captured_at = captured_at - interval '1 hour'
+      where product_id = ${productOne}`.execute(database);
+    const pending = (await repository.search(query)).items[0]!.offers[0]!;
+    assert.equal(pending.price, '2.002');
+    assert.equal(pending.settlementTotalAmount, undefined);
+  });
+
+  test('estimated multi-unit prices never expose a checkout total or qualify as measured', async () => {
+    await sql`update offers set settlement_quantity = 5, settlement_price = 2.002,
+      settlement_total_amount = 10.01, settlement_kind = 'estimated' where idempotency_key = 'one-new'`.execute(database);
+    const query = { standardProductId: String(standardOne), tags: [], limit: 1 };
+    const offer = (await readPublished(query)).items[0]!.offers[0]!;
+    assert.equal(offer.priceStatus, 'estimated');
+    assert.equal(offer.settlementTotalAmount, undefined);
+    assert.equal((await readPublished({ ...query, quantity: 5 })).total, 0);
   });
 
   test('payment prices and listed-price estimates rank together and all filters use the payable amount', async () => {
@@ -1211,7 +1242,8 @@ describe('catalog SQL read model', () => {
       const reads = statements.filter(statement => statement.startsWith('with catalog_groups'));
       assert.equal(reads.length, 1, 'all catalog data comes from one statement snapshot');
       assert.match(reads[0]!, /catalog_read_offers/u);
-      assert.doesNotMatch(reads[0]!, /from offers\b|join products\b/u);
+      assert.doesNotMatch(reads[0]!, /join products\b/u);
+      assert.match(reads[0]!, /from offers o where o\.product_id = r\.product_id\s+order by o\.captured_at desc, o\.id desc limit 1/u);
     }
     statements.length = 0;
     await repository.facets({ search: 'Widget', tags: [] });
@@ -2110,6 +2142,9 @@ describe('catalog SQL read model', () => {
 
   test('reads indexed latest offers without scanning their full history', async () => {
     await addOfferHistory();
+    await sql`update offers set settlement_quantity = 5, settlement_price = 2.002,
+      settlement_total_amount = 10.01 where idempotency_key = 'one-new'`.execute(database);
+    await publishChanges();
     assertCatalogPlan(await repository.explain({ tags: [], limit: 1 }));
   });
 

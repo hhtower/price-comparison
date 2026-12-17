@@ -12,7 +12,7 @@ import { PG_POOL } from './database/database.providers.js';
 import { MetricsService } from './observability/metrics.js';
 import { CatalogService } from './catalog/catalog.service.js';
 import { OfficialReferenceService } from './official-reference/official-reference.service.js';
-import { registerPublicPages } from './seo/public-pages.js';
+import { registerPublicPages, type PublicPagesOptions } from './seo/public-pages.js';
 import { registerStaticAssets } from './seo/static-assets.js';
 import { registerMcpEndpoint } from './mcp/mcp-server.js';
 import {
@@ -23,7 +23,7 @@ import {
 const DEFAULT_PORT = 3000;
 const DEFAULT_BODY_LIMIT = 1_048_576;
 
-export async function createApp(): Promise<NestFastifyApplication> {
+export async function createApp({ renderHome }: Pick<PublicPagesOptions, 'renderHome'> = {}): Promise<NestFastifyApplication> {
   const adapter = new FastifyAdapter({ logger: true, bodyLimit: DEFAULT_BODY_LIMIT });
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
@@ -61,6 +61,7 @@ export async function createApp(): Promise<NestFastifyApplication> {
   registerMcpEndpoint(app);
   if (existsSync(resolve(clientRoot, 'index.html'))) {
     registerPublicPages(adapter, {
+      renderHome,
       template: readFileSync(resolve(clientRoot, 'index.html'), 'utf8'),
       siteUrl: process.env.PUBLIC_SITE_URL,
       getCatalog: input => app.get(CatalogService).getCatalog(input ?? { limit: 20 }),

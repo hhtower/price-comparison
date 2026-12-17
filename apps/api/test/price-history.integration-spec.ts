@@ -63,6 +63,19 @@ async function quote(id = product, price = '10.30', at = '2026-10-13T12:00:00Z',
 }
 async function points(productId?: string, currency = 'CNY') { return (await history.get(String(standard), productId, currency)).points; }
 
+test('daily minima use only purchase conditions recorded at checkout', async () => {
+  const controller = new CatalogController(new CatalogService(new CatalogRepository(db, { now: () => now, ttlMs: 8100000 }), {} as never));
+  const prices = async (days: number) => (await controller.getPriceHistory(String(standard), {
+    quantity: '1', tag: JSON.stringify({ name: 'duration', value: days }),
+  })).points.map(point => point.price);
+  await quote(await addProduct('未知周期'), '1.00');
+  await db.insertInto('product_tags').values({ product_id: product, name: 'duration', value: jsonb(30) }).execute();
+  await quote();
+  await db.updateTable('product_tags').set({ value: jsonb(365) }).where('product_id', '=', product).execute();
+  assert.deepEqual(await prices(30), ['10.30']);
+  assert.deepEqual(await prices(365), []);
+});
+
 test('order warnings keep bait prices out of daily minima after sales resume', async () => {
   const migration = await import('../src/database/migrations/082_order_warnings_20261216.js');
   await migration.down(db as Kysely<unknown>);
@@ -149,6 +162,9 @@ test('returns observed daily minima in Shanghai time and keeps quantities, versi
   assert.equal(nextDay.endDate, '2026-10-15');
   assert.deepEqual(daily.map(p => [p.date, p.price]), [['2026-10-12', '10.30'], ['2026-10-13', '2.002'], ['2026-10-14', '8.00']]);
   assert.equal(daily[1]!.quantity, 5);
+  const single = await history.get(String(standard), undefined, 'CNY', { quantity: 1 });
+  assert.equal(single.points.find(point => point.date === '2026-10-13')?.price, '9.00');
+  assert.ok(single.points.every(point => point.quantity === 1));
   assert.equal(daily[1]!.name, '5件会员');
   const own = await points(String(product));
   assert.deepEqual(own.map(p => [p.price, p.contentVersion, p.name]), [['10.30', '0', '月付会员'], ['9.00', '0', '月付会员'], ['8.00', '2', '新版会员']]);

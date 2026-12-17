@@ -212,6 +212,8 @@ export interface OfferTable {
 }
 
 export interface OfferPriceHistoryTable {
+  purchase_tags: GeneratedJsonbColumn;
+  total_amount: Generated<string | null>;
   id: Generated<bigint>;
   product_id: bigint;
   standard_product_id: bigint | null;

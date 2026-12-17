@@ -369,7 +369,8 @@ test('history summary uses actual dated observations, quantities and currency, n
   assert.match(result.text, /2\s*天/u);
   assert.match(result.text, /2026-11-02.*100.00\s*CNY.*1\s*件/u);
   assert.match(result.text, /2026-11-20.*75.50\s*CNY.*2\s*件/u);
-  assert.match(result.text, /每日最低.*结算/u);
+  assert.match(result.text, /每日最低.*结算单价/u);
+  assert.doesNotMatch(result.text, /结算总价/u);
   assert.match(result.text, /缺失|缺测/u);
   assert.match(result.text, /规格.*期限|期限.*规格/u);
   assert.ok(result.facts.some(fact => fact.path === '/products/42'));

@@ -69,8 +69,8 @@ test('real client retains readable quotes after replacing server HTML under its 
   expect(container.querySelector('.purchase-guide-brief')).toBeNull();
   const expectedIntro = container.querySelector('.seo-answer').textContent;
   expect(expectedIntro).toBe(SITE_NAME + '汇总第三方商铺报价，按规格、期限和售后比较；不参与交易，成交价以商家结算页为准。');
-  expect(parsed.title).toBe('AI 订阅与卡网比价平台 - ' + SITE_NAME);
-  expect(container.querySelector('h1')).toHaveTextContent('AI 订阅与账号价格比较');
+  expect(parsed.title).toBe('数字商品比价平台 - ' + SITE_NAME);
+  expect(container.querySelector('h1')).toHaveTextContent('数字商品价格比较');
   document.head.innerHTML = parsed.head.innerHTML;
   const expectedDescription = document.querySelector('meta[name="description"]').content;
   const expectedSchema = JSON.parse(document.querySelector('#page-structured-data').textContent);
@@ -87,7 +87,7 @@ test('real client retains readable quotes after replacing server HTML under its 
   expect(await screen.findByText('ChatGPT Plus')).toBeInTheDocument();
   expect(container.querySelector('.seo-answer').textContent).toBe(expectedIntro);
   expect(container.querySelectorAll('h1')).toHaveLength(1);
-  expect(container.querySelector('h1')).toHaveTextContent('AI 订阅与账号价格比较');
+  expect(container.querySelector('h1')).toHaveTextContent('数字商品价格比较');
   expect(document.title).toBe(parsed.title);
   expect(document.querySelector('meta[name="description"]').content).toBe(expectedDescription);
   expect(JSON.parse(document.querySelector('#page-structured-data').textContent)).toEqual(expectedSchema);

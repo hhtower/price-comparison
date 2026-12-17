@@ -13,7 +13,7 @@ const product = { id: '42', name: 'Codex 手机接码', platform: 'openai', kind
 const quote = { productId: '9', shop: '示例店', name: '接码服务', spec: '月付 · 已接码 · 质保30天', price: '12.50', listedPrice: '9.00', currency: 'CNY',
   priceStatus: 'verified', priceVerifiedAt: new Date().toISOString(), priceExpiresAt: new Date(Date.now() + 3600000).toISOString(),
   inventoryExpiresAt: new Date(Date.now() + 3600000).toISOString(), paymentMethod: '支付宝', productUrl: 'https://example.com/buy', tags: [], capturedAt: new Date().toISOString() };
-function mockApi({ status = 200, merged = false, expires = false, inventoryExpiresAt = quote.inventoryExpiresAt, priceStatus = quote.priceStatus, tags = [], membershipKind, settlementQuantity, paymentMethod = quote.paymentMethod, price = quote.price, listedPrice = quote.listedPrice, facets = [{ name: 'bulk_purchase', value: 'supported' }], products = [product, { id: '43', name: 'Claude Max 20x', platform: 'anthropic', kind: '账号与订阅' }] } = {}) {
+function mockApi({ status = 200, merged = false, expires = false, inventoryExpiresAt = quote.inventoryExpiresAt, priceStatus = quote.priceStatus, tags = [], membershipKind, settlementQuantity, settlementTotalAmount, paymentMethod = quote.paymentMethod, price = quote.price, listedPrice = quote.listedPrice, facets = [{ name: 'bulk_purchase', value: 'supported' }], products = [product, { id: '43', name: 'Claude Max 20x', platform: 'anthropic', kind: '账号与订阅' }] } = {}) {
   let reads = 0;
   const calls = [];
   vi.stubGlobal('fetch', vi.fn(async input => {
@@ -25,7 +25,7 @@ function mockApi({ status = 200, merged = false, expires = false, inventoryExpir
     if (url.pathname === '/api/catalog') {
       reads++;
       if (url.searchParams.has('detailKind') && url.searchParams.get('standardProductId') !== product.id) return Response.json({ error: 'standardProductId required for detail' }, { status: 400 });
-      const offer = expires ? { ...quote, inventoryExpiresAt, priceExpiresAt: new Date(Date.now() + (reads === 1 ? 200 : -1)).toISOString() } : { ...quote, inventoryExpiresAt, priceStatus, tags, membershipKind, settlementQuantity, price, listedPrice, paymentMethod };
+      const offer = expires ? { ...quote, inventoryExpiresAt, priceExpiresAt: new Date(Date.now() + (reads === 1 ? 200 : -1)).toISOString() } : { ...quote, inventoryExpiresAt, priceStatus, tags, membershipKind, settlementQuantity, settlementTotalAmount, price, listedPrice, paymentMethod };
       return Response.json({ nextExpiryAt: expires && reads === 1 ? offer.priceExpiresAt : offer.inventoryExpiresAt, total: 1, platformFacets: ['openai', 'anthropic'], items: [{ ...product, offers: [offer, { ...quote, inventoryExpiresAt, productId: '10', price: '18.00', listedPrice: '18.00', priceStatus: 'estimated', paymentMethod: '支付价（预估：售价）' }], minPrice: '12.50', productCount: 25, shopCount: 2,
         ...(url.searchParams.has('detailKind') ? { detail: { kind: url.searchParams.get('detailKind'), page: Number(url.searchParams.get('detailPage')),
           pageSize: Number(url.searchParams.get('detailPageSize')), entries: [offer], total: 25 } } : {}) }] });
@@ -102,25 +102,48 @@ test('keeps history off the homepage and offers both aggregate and individual hi
   expect(await within(screen.getByRole('region', { name: '商家报价价格历史' })).findByText(/暂无已记录的结算价格/)).toBeInTheDocument();
 });
 
-test.each(['/', '/products/42'])('shows database minimum quantity once in cards and comparison on %s', async path => {
+test('product link keeps the selected quantity across quotes and daily minima until reset', async () => {
+  window.history.replaceState({}, '', '/products/42?quantity=1');
+  const calls = mockApi();
+  await renderWithOffers();
+  const quantity = path => calls.filter(url => url.pathname.endsWith(path)).at(-1)?.searchParams.get('quantity');
+  await waitFor(() => expect(quantity('/price-history')).toBe('1'));
+  expect(quantity('/catalog')).toBe('1');
+  fireEvent.click(screen.getByRole('button', { name: '重置' }));
+  await waitFor(() => expect(quantity('/catalog')).toBeNull());
+  expect(quantity('/price-history')).toBeNull();
+  expect(window.location.search).not.toContain('quantity');
+});
+
+test.each(['/', '/products/42'])('shows verified checkout quantity once in cards and comparison on %s', async path => {
   window.history.replaceState({}, '', path);
-  mockApi({ settlementQuantity: 5, price: '2.002', tags: [
+  mockApi({ settlementQuantity: 5, settlementTotalAmount: '10.01', price: '2.002', tags: [
     { name: 'minimum_quantity', value: '10' }, { name: 'minimum_quantity', value: '5' },
     { name: 'bulk_purchase', value: 'supported' },
   ] });
   await renderWithOffers();
   const facts = await screen.findByRole('group', { name: '商品标签' });
-  expect(within(facts).getAllByText('5件起购')).toHaveLength(1);
+  expect(within(facts).getAllByText('按5件实测')).toHaveLength(1);
   expect(facts).toHaveTextContent('支持批量购买');
-  expect(screen.queryByText(/10件起购|1件起购|¥10\.01/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/件起购/)).not.toBeInTheDocument();
   const tile = facts.closest('.shop-tile');
   expect(within(tile).getByText('¥2', { exact: true })).toBeInTheDocument();
+  expect(within(tile).getByText('5件合计 ¥10.01')).toBeInTheDocument();
   fireEvent.click(within(tile).getByRole('checkbox', { name: /对比报价/ }));
   fireEvent.click(screen.getAllByRole('button', { name: '对比（1）' })[0]);
   const comparison = within(screen.getByRole('dialog', { name: '报价对比' }));
-  expect(comparison.getAllByText('5件起购')).toHaveLength(1);
+  expect(comparison.getAllByText('按5件实测')).toHaveLength(1);
   expect(comparison.getByText('¥2', { exact: true })).toBeInTheDocument();
-  expect(comparison.queryByText(/10件起购|1件起购|¥10\.01/)).not.toBeInTheDocument();
+  expect(comparison.getByText('5件合计 ¥10.01')).toBeInTheDocument();
+  expect(comparison.queryByText(/件起购/)).not.toBeInTheDocument();
+});
+
+test.each(['estimated', 'verified'])('only verified multi-unit totals can show a free checkout for %s', async priceStatus => {
+  mockApi({ priceStatus, settlementQuantity: 5, price: '0', settlementTotalAmount: '0.00' });
+  await renderWithOffers();
+  const tile = (await screen.findAllByRole('link', { name: '去商家' }))[0].closest('.shop-tile');
+  expect(Boolean(within(tile).queryByText('5件合计 ¥0'))).toBe(priceStatus === 'verified');
+  expect(Boolean(within(tile).queryByText('按5件实测'))).toBe(priceStatus === 'verified');
 });
 
 test.each([
@@ -139,6 +162,7 @@ test.each([
   expect(within(tile).getByText(expected, { exact: true })).toBeInTheDocument();
   expect(document.querySelector('.lowest-note')).toHaveTextContent(`${expected} 起`);
   expect(tile.querySelector('.offer-listed-price')).toHaveTextContent('标价 9');
+  expect(tile).not.toHaveTextContent('件合计');
   expect(screen.queryByText(/10件起购|1件起购/)).not.toBeInTheDocument();
   if (!(settlementQuantity > 1)) expect(within(tile).queryByRole('group', { name: '商品标签' })).not.toBeInTheDocument();
   fireEvent.click(within(tile).getByRole('checkbox', { name: /对比报价/ }));
@@ -146,7 +170,7 @@ test.each([
   const comparison = within(screen.getByRole('dialog', { name: '报价对比' }));
   expect(comparison.getByText(expected, { exact: true })).toBeInTheDocument();
   expect(comparison.queryByText(/10件起购|1件起购/)).not.toBeInTheDocument();
-  if (!(settlementQuantity > 1)) expect(comparison.queryByRole('rowheader', { name: '起购数量' })).not.toBeInTheDocument();
+  if (!(settlementQuantity > 1)) expect(comparison.queryByRole('rowheader', { name: '结算数量' })).not.toBeInTheDocument();
 });
 
 test.each([{ tags: [] }, { tags: [{ name: 'access', value: 'unknown' }] }])('reserves a non-focusable tag row when no offer facts are visible: $tags', async ({ tags }) => {
@@ -515,8 +539,8 @@ test('refresh keeps product page filters and starts continuous loading from the 
   await screen.findByText('¥12.5');
   const request = calls.find(url => url.searchParams.has('detailKind'));
   expect(request.searchParams.get('detailPage')).toBe('0');
-  expect(request.searchParams.get('currency')).toBe('CNY');
-  expect(new URLSearchParams(window.location.search).get('currency')).toBe('CNY');
+  expect(request.searchParams.get('currency')).toBe('USD');
+  expect(new URLSearchParams(window.location.search).get('currency')).toBe('USD');
   expect(request.searchParams.has('shopQuery')).toBe(false);
   expect(request.searchParams.get('q')).toBe('示例');
   expect(screen.getByRole('textbox', { name: '搜索商铺或报价' })).toHaveValue('示例');
@@ -701,7 +725,7 @@ test.each(['/', '/products/42'])('prioritizes short coverage and actual minimum 
   mockApi({ settlementQuantity: 5, tags: [{ name: 'subscription_warranty', value: '质保 12 天' }, { name: 'bulk_purchase', value: 'required' }, { name: 'sms_verification', value: 'unverified' }] });
   await renderWithOffers(); await screen.findAllByText('¥12.5');
   const facts = screen.getByLabelText('商品标签');
-  expect([...facts.querySelectorAll('span')].map(element => element.textContent)).toEqual(['订阅质保12天', '5件起购']);
+  expect([...facts.querySelectorAll('span')].map(element => element.textContent)).toEqual(['订阅质保12天', '按5件实测']);
   fireEvent.click(within(facts).getByRole('button', { name: '查看全部商品条件，另有 2 项' }));
   expect(screen.getByRole('dialog')).toHaveTextContent('需批量购买');
 });

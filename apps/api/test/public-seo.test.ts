@@ -256,12 +256,12 @@ test('home metadata describes the platform while preserving existing visible con
   const response = await setup(t).inject('/');
   const document = new JSDOM(response.body).window.document;
   assert.equal(response.statusCode, 200);
-  assert.equal(document.title, 'AI 订阅与卡网比价平台 - ' + SITE_NAME);
-  assert.equal(document.querySelector('h1')!.textContent, 'AI 订阅与账号价格比较');
+  assert.equal(document.title, '数字商品比价平台 - ' + SITE_NAME);
+  assert.equal(document.querySelector('h1')!.textContent, '数字商品价格比较');
   const description = document.querySelector('meta[name="description"]')!.getAttribute('content')!;
   assert.equal(document.querySelector('.seo-answer')!.textContent,
     SITE_NAME + '汇总第三方商铺报价，按规格、期限和售后比较；不参与交易，成交价以商家结算页为准。');
-  for (const term of [SITE_NAME, 'AI比价平台', '卡网', 'ChatGPT', 'Claude', 'Gemini', '价格走势', '不参与交易']) {
+  for (const term of [SITE_NAME, '数字商品比价平台', '卡网', 'ChatGPT', 'Claude', 'Gemini', '价格走势', '不参与交易']) {
     assert.ok(description.includes(term), term);
   }
   assert.equal(document.querySelector('meta[property="og:title"]')!.getAttribute('content'), document.title);
@@ -439,7 +439,7 @@ test('comparison HTML keeps visible quotes and describes a collection instead of
   assert.equal(schemaNode(document, 'Organization').url, 'https://price.yufu.pub/');
 });
 
-for (const path of ['/', '/products/42']) test(`SSR shows the exact unit price and database minimum quantity on ${path}`, async t => {
+for (const path of ['/', '/products/42']) test(`SSR shows the exact unit price and checkout quantity on ${path}`, async t => {
   const offer = { ...page.items[0]!.offers[0]!, price: '0.002', settlementQuantity: 5,
     tags: [{ name: 'minimum_quantity', value: '10' }, { name: 'minimum_quantity', value: '5' }] };
   const response = await setup(t, { getCatalog: async () => ({ ...page, items: [{ ...page.items[0]!,
@@ -448,7 +448,7 @@ for (const path of ['/', '/products/42']) test(`SSR shows the exact unit price a
   const document = new JSDOM(response.body).window.document;
   const content = document.querySelector('#root')!.textContent!;
   assert.match(content, /0\.002 CNY/);
-  assert.equal(content.match(/5件起购/gu)?.length, 1);
+  assert.equal(content.match(/按5件结算/gu)?.length, 1);
   assert.doesNotMatch(content, /10件起购|1件起购|0\.01 CNY/);
 });
 
@@ -531,6 +531,56 @@ test('product quote pages have unique canonicals and crawlable previous and next
   for (const value of ['0', '-1', 'abc', '1.5', '99999999999999999', '2&page=3']) {
     assert.equal((await server.inject('/products/42?page=' + value)).statusCode, 404, value);
   }
+});
+
+test('custom home owns the root for every query without invoking the catalog', async t => {
+  const cursor = encodeCatalogCursor({ sortOrder: 0n, standardProductId: 42n });
+  let renders = 0;
+  const queries: (CatalogQueryInput | undefined)[] = [];
+  const server = setup(t, {
+    renderHome: async () => { renders++; return '<h1>品牌首页</h1>'; },
+    getCatalog: async (input?: CatalogQueryInput) => { queries.push(input); return page; },
+  });
+  const home = await server.inject('/');
+  assert.equal(home.statusCode, 200);
+  const document = new JSDOM(home.body).window.document;
+  assert.equal(document.querySelector('#root h1')?.textContent, '品牌首页');
+  assert.equal(document.querySelector('link[rel="canonical"]')?.getAttribute('href'), 'https://price.yufu.pub/');
+  assert.doesNotMatch(home.body, /FAQPage|ChatGPT Plus/);
+  assert.deepEqual(queries, []);
+  for (const url of ['/?cursor=' + cursor, '/?platform=openai', '/?cursor=invalid', '/?view=search&q=test']) {
+    const catalog = await server.inject(url);
+    assert.equal(catalog.statusCode, 200);
+    assert.match(catalog.body, /品牌首页/);
+  }
+  assert.deepEqual(queries, []);
+  assert.equal((await server.inject('/unknown')).statusCode, 404);
+  assert.equal(renders, 5);
+});
+
+test('product page binds verified quantity before rendering and paginating', async t => {
+  const queries: CatalogQueryInput[] = [];
+  const server = setup(t, { getCatalog: async (input: CatalogQueryInput) => {
+    queries.push(input);
+    return { ...page, items: [{ ...page.items[0]!, detail: { kind: 'offers', entries: page.items[0]!.offers, total: 30 } }] };
+  } });
+  const response = await server.inject('/products/42?quantity=1');
+  assert.equal(queries[0]?.quantity, 1);
+  assert.match(response.body, /page=2&amp;quantity=1/);
+  const condition = { name: 'duration', value: 30 };
+  const filtered = await server.inject('/products/42?currency=USD&tag=' + encodeURIComponent(JSON.stringify(condition)));
+  assert.deepEqual(queries[1]?.tags, [condition]);
+  assert.equal(queries[1]?.currency, 'USD');
+  assert.match(filtered.body, /page=2&amp;currency=USD&amp;tag=/);
+  assert.equal((await server.inject('/products/42?quantity=0')).statusCode, 404);
+});
+
+test('failed home rendering uses the retryable noindex response', async t => {
+  const server = setup(t, { renderHome: async () => { throw new Error('unavailable'); } });
+  const response = await server.inject('/');
+  assert.equal(response.statusCode, 503);
+  assert.equal(response.headers['retry-after'], '60');
+  assert.equal(response.headers['x-robots-tag'], 'noindex, nofollow');
 });
 
 test('home cursor pages expose subsequent products with their own canonical and next link', async t => {

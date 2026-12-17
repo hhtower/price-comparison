@@ -799,7 +799,7 @@ test('explains when a shop submission is a duplicate', async () => {
   }));
 
   render(<PublicPage />);
-  await screen.findByRole('heading', { name: /商品/ });
+  await screen.findByRole('heading', { name: '商品', level: 2 });
   await user.click(screen.getByRole('button', { name: '提交商铺' }));
   await user.type(screen.getByLabelText('商铺名称'), '重复商铺');
   await user.type(screen.getByLabelText('商铺地址'), 'https://example.com/shop');
@@ -820,7 +820,7 @@ test('submits an optional merchant key in the request body and clears it after s
     return jsonResponse({ items: [{ id: 'catalog-1', name: '商品', offers: [] }], total: 1 });
   }));
   render(<PublicPage />);
-  await screen.findByRole('heading', { name: /商品/ });
+  await screen.findByRole('heading', { name: '商品', level: 2 });
   await user.click(screen.getByRole('button', { name: '提交商铺' }));
   await user.type(screen.getByLabelText('商铺名称'), '授权商铺');
   await user.type(screen.getByLabelText('商铺地址'), 'https://shop.example/');
@@ -857,7 +857,7 @@ test('switching submission modes preserves shop fields and discards the hidden m
     return jsonResponse({ items: [{ id: 'catalog-1', name: '商品', offers: [] }], total: 1 });
   }));
   render(<PublicPage />);
-  await screen.findByRole('heading', { name: /商品/ });
+  await screen.findByRole('heading', { name: '商品', level: 2 });
   await user.click(screen.getByRole('button', { name: '提交商铺' }));
   await user.type(screen.getByLabelText('商铺名称'), '示例商铺');
   await user.type(screen.getByLabelText('商铺地址'), 'https://shop.example/');

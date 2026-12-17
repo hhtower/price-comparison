@@ -68,5 +68,5 @@ test('public route stays usable before the admin chunk loads and history navigat
   fireEvent(window, new PopStateEvent('popstate'));
   expect(screen.getByText('公开报价页面')).toBeInTheDocument();
   expect(document.body).toHaveClass('public-shell');
-  expect(document.title).toBe('AI 订阅与卡网比价平台 - ' + SITE_NAME);
+  expect(document.title).toBe('数字商品比价平台 - ' + SITE_NAME);
 });

@@ -7,6 +7,14 @@ import { MEMBERSHIP_BRANCH_POLICIES, MEMBERSHIP_GROUPS } from '@price-comparison
 
 const emptyPage = { items: [], platformFacets: [], total: 0 };
 
+test('normalizes exact checkout quantity without coercing invalid filters', () => {
+  assert.equal(normalizeCatalogQuery({ quantity: '5' }).quantity, 5);
+  assert.equal(normalizeCatalogQuery({ quantity: 1 }).quantity, 1);
+  for (const quantity of [null, 0, -1, '1.5', '01', '', '2147483648', ['1'], true]) {
+    assert.throws(() => normalizeCatalogQuery({ quantity }), { code: 'INVALID_QUANTITY' });
+  }
+});
+
 test('accepts sales ranking only for offers', () => {
   assert.throws(() => normalizeCatalogQuery({ sort: 'sales' }), { code: 'INVALID_SORT' });
   assert.equal(normalizeCatalogQuery({ offerSort: 'sales' }).offerSort, 'sales');

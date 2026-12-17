@@ -4,7 +4,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import OfferTagDetails, { OfferFacts, offerConditions } from './OfferTagDetails.jsx';
 
 afterEach(() => window.history.replaceState({}, '', '/'));
-const offer = { productId: '9', shop: '甲店', name: 'AI 会员账号', spec: '10个一包；禁止改密', settlementQuantity: 5, tags: [
+const offer = { productId: '9', shop: '甲店', name: 'AI 会员账号', spec: '10个一包；禁止改密', priceStatus: 'verified', settlementQuantity: 5, tags: [
   { name: 'region', value: 'us' }, { name: 'region', value: 'us' }, { name: 'region', value: 'jp' },
   { name: 'bulk_purchase', value: 'supported' }, { name: 'duration', value: 30 },
   { name: 'usage_warranty', value: '首登' },
@@ -13,15 +13,19 @@ const offer = { productId: '9', shop: '甲店', name: 'AI 会员账号', spec: '
 test('conditions deduplicate values while preserving multiple regions and actual settlement quantity', () => {
   const conditions = offerConditions(offer);
   expect(conditions[0].name).toBe('settlement_quantity');
-  expect(conditions.find(fact => fact.name === 'settlement_quantity').value).toBe('5件起购');
+  expect(conditions.find(fact => fact.name === 'settlement_quantity').value).toBe('按5件实测');
   expect(conditions.filter(fact => fact.name === 'region').map(fact => fact.value)).toEqual(['美区', '日区']);
 });
 
 test.each(['supported', 'required', 'bundle'])('bulk %s never invents minimum quantity or price', value => {
   const tags = [{ name: 'bulk_purchase', value }];
   expect(offerConditions({ tags }).some(fact => fact.name === 'settlement_quantity')).toBe(false);
-  expect(offerConditions({ tags, settlementQuantity: 1 }).some(fact => fact.name === 'settlement_quantity')).toBe(false);
-  expect(offerConditions({ tags, settlementQuantity: 5 }).find(fact => fact.name === 'settlement_quantity').value).toBe('5件起购');
+  expect(offerConditions({ tags, priceStatus: 'verified', settlementQuantity: 1 }).some(fact => fact.name === 'settlement_quantity')).toBe(false);
+  expect(offerConditions({ tags, priceStatus: 'verified', settlementQuantity: 5 }).find(fact => fact.name === 'settlement_quantity').value).toBe('按5件实测');
+});
+
+test.each(['estimated', 'expired', 'unverified', undefined])('hides unsupported checkout evidence for %s prices', priceStatus => {
+  expect(offerConditions({ ...offer, priceStatus }).some(fact => fact.name === 'settlement_quantity')).toBe(false);
 });
 
 test.each([1, 2])('the %s-tag summary prioritizes short coverage and opens full conditions', limit => {
@@ -43,7 +47,7 @@ test('details retain actual SKU conditions, membership warranty, report action a
   const dialog = screen.getByRole('dialog', { name: offer.name });
   expect(within(dialog).getByRole('region', { name: '商品条件' })).toHaveAttribute('tabindex', '0');
   expect(dialog).toHaveTextContent('10个一包；禁止改密');
-  expect(dialog).toHaveTextContent('5件起购');
+  expect(dialog).toHaveTextContent('按5件实测');
   expect(dialog).toHaveTextContent('支持批量购买');
   expect(within(dialog).getAllByText(offer.tags.at(-1).value, { exact: true })).toHaveLength(1);
   for (const group of ['地区', '使用期限', '批量购买', '使用保障']) expect(within(dialog).getByRole('heading', { name: group })).toBeInTheDocument();
