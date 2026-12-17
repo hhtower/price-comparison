@@ -1,9 +1,9 @@
-import { accountEvidence, adjustPlanQuotas, expandPlanAliases, inferProduct } from './matching-policy.js';
+import { accountEvidence, adjustPlanQuotas, CREDIT_DELIVERY, DISCOUNT_PURCHASE, expandPlanAliases, inferProduct, tutorialSubjectHint } from './matching-policy.js';
 import { canonicalizeMatchText } from './fingerprint.js';
 import { EXPLICIT_SALE, saleEvidenceView } from './sale-evidence.js';
 import { visibleEvidenceText } from './evidence-text.js';
 
-export const IDENTITY_POLICY_VERSION = 'catalog-identity-20261217-v41';
+export const IDENTITY_POLICY_VERSION = 'catalog-identity-20261217-v42';
 
 export interface Identity { family: string; product: string; tier: string }
 
@@ -291,7 +291,7 @@ const BRAND_MARKERS: Record<string, RegExp> = {
 };
 const ACCOUNT_PRODUCT = /(?<![a-z])(?:chat\s*gpt|codex|claude|gemini|google\s*ai)(?![a-z])|克劳德/u;
 const ACCOUNT = /账号|帐号|账户|帐户|成品|会员|订阅|续费|续订|合租|独享|代充|充值|卡充|直充|普号|未订阅|月卡|季卡|年卡|账密|席位|母号|车位|首车|(?:长效|过夜|新发)车|[已未]接[码马🐎]|(?<![a-z])(?:accounts?|subscriptions?|memberships?|seats?)(?![a-z])/u;
-const DISCOUNT_CODE = /优惠码|优惠券|减席位|discount\s+code|promo\s+code|coupon/iu;
+const DISCOUNT_CODE = /优惠码|优惠券|discount\s+code|promo\s+code|coupon/giu;
 const TIME_EXTENSION_CARD = /(?<!(?:不含|不包含|不提供|另购|另售)\s*)(?:续时|延时)\s*(?:\d+(?:\.\d+)?\s*(?:小时|h(?:rs?)?)\s*)?卡(?!\s*(?:另购|另售|单独购买))/iu;
 const OTHER_PRODUCT = /(?<![a-z])(?:steam|teamviewer|cursor|perplexity|midjourney|deepseek|copilot|grok|netflix|spotify|adobe|notion|canva|youtube|windsurf)(?![a-z])/u;
 const TITLE_PLAN = /(?<![a-z])(?:free|go|plus|pro|max|ultra|team|business|premium)(?![a-z])|普号|普通(?:账号|账户|帐号|帐户)|未订阅/u;
@@ -395,7 +395,7 @@ function codexCreditDeclaration(name: string): Identity | null {
   if (!/(?<![a-z])codex\s*[1-9]\d*\s*(?:点数?|额度|积分)/u.test(title)) return null;
   const remainder = title
     .replace(/(?<![a-z])codex\s*[1-9]\d*\s*(?:点数?额度|点数?|额度|积分)/gu, ' ')
-    .replace(/官方(?:正规)?充值|官方正规额度|正规代付|充值到自己号上|充个人账号|代充|充值|非api|卡充cdk|质保订阅|开发者专属/gu, ' ')
+    .replace(CREDIT_DELIVERY, ' ')
     .replace(/(?:\d+|一)(?:个)?月/gu, ' ')
     .replace(/[\s【】[\]（）()|/，,。;；·-]/gu, '');
   return remainder ? null : { family: 'openai', product: 'codex', tier: 'credits' };
@@ -451,13 +451,15 @@ function assessXMembership(evidence: Record<string, unknown>): ProductEvidenceAs
   return { kind: 'account', identity: { family: 'x', product: 'premium_membership', tier }, rules: ['explicit_x_membership_tier'] };
 }
 
-function assessTeamDiscountCode(evidence: Record<string, unknown>): ProductEvidenceAssessment | undefined {
-  const title = evidenceText({ name: evidence.name, spec: evidence.spec });
-  const text = evidenceText(evidence);
-  const combined = `${title} ${text}`;
-  if (!DISCOUNT_CODE.test(combined) || !/(?<![a-z])(?:team|business)(?![a-z])/iu.test(combined)) return undefined;
-  if (/(?:非|不是|不支持|不提供)\s*(?:优惠码|优惠券|discount\s+code|promo\s+code|coupon)/iu.test(combined)) return undefined;
-  if (!/(?:只|仅)(?:提供|售|交付)\s*(?:优惠码|优惠券|discount\s+code|promo\s+code|coupon)|(?:自行|需要自己|需自行)[^,，。;；\n]{0,20}(?:付款|提链支付)|(?:开通|购买|减席位)[^,，。;；\n]{0,30}(?:优惠码|优惠券|discount\s+code|promo\s+code|coupon)/iu.test(combined)) return undefined;
+function assessTeamDiscountCode(title: string, text: string): ProductEvidenceAssessment | undefined {
+  if (!/(?<![a-z])(?:team|business)(?![a-z])/u.test(text)) return undefined;
+  let sold = /^(?:chatgpt\s*)?(?:team|business)\s*(?:优惠码|优惠券|discount\s+code|promo\s+code|coupon)$/u.test(title.trim());
+  for (const match of text.matchAll(DISCOUNT_CODE)) {
+    const prefix = text.slice(Math.max(0, match.index - 33), match.index).trimEnd();
+    if (/(?:非|不是|不支持|不提供|不含|不包含|不附带|没有|无)(?:任何)?$/u.test(prefix)) return undefined;
+    if (/(?:只|仅)(?:提供|售|交付)$/u.test(prefix) || DISCOUNT_PURCHASE.test(prefix)) sold = true;
+  }
+  if (!sold) return undefined;
   return { kind: 'other', identity: { family: 'openai', product: 'chatgpt_team_discount_code', tier: 'standard' }, rules: ['discount_code_product'] };
 }
 
@@ -493,9 +495,9 @@ export function assessProductEvidence(evidence: Record<string, unknown>, format:
   const xMembership = assessXMembership(evidence);
   if (xMembership) return xMembership;
   const text = evidenceText(evidence);
-  const discountCode = assessTeamDiscountCode(evidence);
-  if (discountCode) return discountCode;
   const title = evidenceText({ name: evidence.name, spec: evidence.spec });
+  const discountCode = assessTeamDiscountCode(title, text);
+  if (discountCode) return discountCode;
   const bodyClauses = evidenceStrings({ evidence: evidence.evidence, sourceData: evidence.sourceData })
     .flatMap(value => value.split(/[\n。;；,，]/u)).map(value => evidenceText({ evidence: value }));
   // A title/spec naming an account plan identifies the sold SKU. Descriptions
@@ -655,6 +657,7 @@ export function identityEvidenceByPriority(evidence: Record<string, unknown>, fo
 
 /** Only an explicit sold identity constrains AI; brandless defaults remain model work. */
 export function explicitIdentityConflict(input: Identity, evidence: Record<string, unknown>, format: 'raw' | 'text' = 'raw'): string | null {
+  if (input.product === 'chatgpt_team_discount_code') return identityEvidenceConflict(input, evidence, format);
   const constraint = titleIdentityConstraint(normalizeIdentity(input), evidence, format);
   if (constraint) return constraint;
   const title = explicitSubscriptionTitle(evidence, format);
@@ -672,7 +675,8 @@ export function explicitIdentityConflict(input: Identity, evidence: Record<strin
     && (full.rules.includes('registration_only_mailbox') || (full.identity?.family === 'openai' && full.identity.product === 'chatgpt'))) {
     return 'The mailbox is used to register the account being sold';
   }
-  if (full.rules.includes('explicit_antigravity_account') || title?.rules.some(rule => ['conflicting_brands', 'conflicting_plans', 'conflicting_multipliers'].includes(rule))
+  if (full.rules.includes('explicit_antigravity_account') || full.rules.includes('discount_code_product')
+    || title?.rules.some(rule => ['conflicting_brands', 'conflicting_plans', 'conflicting_multipliers'].includes(rule))
     || full.identity && full.rules.includes('explicit_brand')) return identityEvidenceConflict(input, evidence, format);
   return null;
 }
@@ -772,14 +776,15 @@ export function identityEvidenceConflict(input: Identity, evidence: Record<strin
       return 'The evidence does not establish a sold tutorial';
     // Tutorial bodies discuss other tools/payment platforms; the subject in
     // the sale title takes priority over those incidental references.
-    const subjectsIn = (value: string) => Object.entries(BRAND_MARKERS).filter(([product, pattern]) => pattern.test(value) ||
-      (product === 'gemini' && /反重力|(?<![a-z])anti[ -]?gravity(?![a-z])/u.test(value)) ||
-      (product === 'chatgpt' && /chatg皮提|g皮提|gp替|(?<![a-z])chatg(?![a-z])/u.test(value))).map(([product]) => product);
+    const subjectsIn = (value: string) => {
+      const hint = tutorialSubjectHint(value, false);
+      return Object.entries(BRAND_MARKERS).filter(([product, pattern]) => product === hint || pattern.test(value) ||
+        (product === 'gemini' && /反重力|(?<![a-z])anti[ -]?gravity(?![a-z])/u.test(value))).map(([product]) => product);
+    };
     const titleSubjects = subjectsIn(title);
     const subjects = titleSubjects.length ? titleSubjects : subjectsIn(text);
     if (subjects.length === 1 && subjects[0] === identity.product && !OTHER_PRODUCT.test(title)) return null;
-    if (!subjects.length && identity.product === 'chatgpt' && !OTHER_PRODUCT.test(title) &&
-      /^(?:[^a-z]*g\s*plus|[^a-z]*plus|小白反代教程)/u.test(title)) return null;
+    if (!subjects.length && tutorialSubjectHint(title, true) === identity.product && !OTHER_PRODUCT.test(title)) return null;
     return 'The tutorial subject is ambiguous or conflicts with the catalog product';
   }
   if (identity.product === 'grok' && ['supergrok', 'heavy'].includes(identity.tier)) {
@@ -804,6 +809,8 @@ export function identityEvidenceConflict(input: Identity, evidence: Record<strin
     return 'The evidence does not establish the selected unified subscription plan';
   } else if (identity.family === 'x' && identity.product === 'premium_membership') {
     return 'The evidence does not establish the selected X membership tier';
+  } else if (identity.product === 'chatgpt_team_discount_code') {
+    return 'The evidence does not establish a Team discount code';
   } else if (identity.product.endsWith('_sms')) {
     return 'The evidence does not establish an SMS verification service';
   } else if (TIERS[identity.product]) {

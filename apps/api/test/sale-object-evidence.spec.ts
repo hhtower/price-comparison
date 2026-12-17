@@ -1,12 +1,33 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assessProductEvidence, identityEvidenceConflict } from '../src/standardization/identity-policy.js';
+import { assessProductEvidence, explicitIdentityConflict, identityEvidenceConflict } from '../src/standardization/identity-policy.js';
 import { buildExtractionPayload } from '../src/ai/adaptive-batching.js';
 import { saleEvidenceView } from '../src/standardization/sale-evidence.js';
 import { isExcludedApiRelay } from '../src/standardization/catalog-exclusion.js';
 
 const team = { family: 'openai', product: 'chatgpt', tier: 'team' };
 const team5x = { ...team, tier: 'team_5x' };
+for (const format of ['raw', 'text'] as const) test('discount delivery requires affirmative coupon evidence: ' + format, () => {
+  for (const [name, expected] of [
+    ['ChatGPT Team 仅售优惠码', true],
+    ['Team 优惠码', true],
+    ['ChatGPT Team 开通账号不含优惠券', false],
+    ['ChatGPT Team 购买账号不包含优惠码', false],
+    ['ChatGPT Team 订阅不附带优惠码', false],
+    ['Team 订阅不含优惠码', false],
+  ] as const) {
+    const raw = { id: 'discount', name, spec: '', sourceData: {} };
+    const input = format === 'raw' ? raw : buildExtractionPayload(raw);
+    const coupon = { family: 'openai', product: 'chatgpt_team_discount_code', tier: 'standard' };
+    const sale = assessProductEvidence(input, format);
+    assert.equal(sale.identity?.product === 'chatgpt_team_discount_code', expected, name);
+    for (const check of [identityEvidenceConflict, explicitIdentityConflict]) {
+      assert.equal(check(coupon, input, format) === null, expected, name);
+      if (expected) assert.ok(check(team, input, format), name);
+    }
+  }
+});
+
 for (const [name, description] of [
   ['Team提链 CDK', '本商品仅提供结账链接生成工具，不包含账号、订阅费用及优惠券。'],
   ['Team优惠码', '仅售优惠码，不包含最终订阅费用，买家自行支付。'],
