@@ -22,7 +22,7 @@ export const standardizationFlowCatalog: readonly CandidateDocument[] = [
   { id: '90003', ...team, aliases: ['Codex Team'] },
   { id: '90011', ...team5x, aliases: ['Team 5X', 'Business 5X'] },
   { id: '90009', ...pro500, aliases: ['ChatGPT Pro 500', 'ChatGPT Pro 25x'] },
-  { id: '90010', ...pro200, aliases: ['ChatGPT Pro 200', 'ChatGPT Pro 10x', 'ChatGPT Pro 20x'] },
+  { id: '90010', ...pro200, aliases: ['ChatGPT Pro 200', 'ChatGPT Pro 20x'] },
   { id: '90004', ...max, aliases: ['Claude MAX20x'] },
   { id: '90005', ...jimeng, aliases: ['即梦高级会员'] },
   { id: '90006', ...canva, aliases: ['Canva Pro'] },
@@ -133,9 +133,9 @@ export const standardizationFlowControls: readonly StandardizationFlowControl[] 
     expectedDisposition: 'review', expectedReasonCode: 'identity_conflict',
   },
   {
-    id: 'pro-200-equivalent-multipliers', mockMatchReview: { approved: true, code: null, evidence: [] }, name: 'ChatGPT Pro 200 10x（原20x）账号',
-    body: '交付Pro 200订阅账号，商家也称10x或历史20x。',
-    soldObject: 'One Pro 200 subscription with equivalent multiplier labels',
+    id: 'pro-200-explicit-multiplier', mockMatchReview: { approved: true, code: null, evidence: [] }, name: 'ChatGPT Pro 200 20x账号',
+    body: '交付Pro 200订阅账号。',
+    soldObject: 'One Pro 200 subscription with its explicit multiplier',
     expectedIdentity: pro200, proposalIdentity: pro200, expectedDisposition: 'release',
   },
   {

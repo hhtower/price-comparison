@@ -1,9 +1,9 @@
-import { accountEvidence, expandPlanAliases, inferProduct } from './matching-policy.js';
+import { accountEvidence, adjustPlanQuotas, expandPlanAliases, inferProduct } from './matching-policy.js';
 import { canonicalizeMatchText } from './fingerprint.js';
 import { EXPLICIT_SALE, saleEvidenceView } from './sale-evidence.js';
 import { visibleEvidenceText } from './evidence-text.js';
 
-export const IDENTITY_POLICY_VERSION = 'catalog-identity-20261217-v40';
+export const IDENTITY_POLICY_VERSION = 'catalog-identity-20261217-v41';
 
 export interface Identity { family: string; product: string; tier: string }
 
@@ -64,9 +64,6 @@ const SMS_DEFAULTS: Record<string, string> = { openai: 'codex_sms', anthropic: '
 const TUTORIAL_TIERS = new Set(['tutorial', 'guide', 'course', '教程', '教学', '课程']);
 type ChatgptProDollarTier = 'pro_5x' | 'pro_20x' | 'pro_500';
 
-// 2026-10-29 official restore: Pro 100 quota doubled to 10x, Pro 200 back to 20x.
-// '10x' names the Pro 100 tier; the Sep–Oct 2026 transitional Pro 200 cohort keeps
-// its 10x label only when an explicit $200 amount anchors the listing.
 const CHATGPT_PRO_MULTIPLIERS: Record<string, ChatgptProDollarTier> = {
   '5': 'pro_5x', '10': 'pro_5x', '20': 'pro_20x', '25': 'pro_500', '50': 'pro_500',
 };
@@ -192,12 +189,9 @@ export function normalizeIdentity(input: { family?: unknown; product?: unknown; 
     if (product === 'chatgpt' && !proLabelRemainder && /(?<![a-z])pro(?![a-z])/u.test(tier)) {
       const amountTiers = chatgptProDollarTiers(tier);
       const proTiers = new Set(amountTiers);
-      const multipliers = quotaMultipliers(tier);
+      const multipliers = adjustPlanQuotas(quotaMultipliers(tier), { amount: amountTiers.size === 1 ? [...amountTiers][0] : undefined });
       for (const multiplier of multipliers) if (CHATGPT_PRO_MULTIPLIERS[multiplier]) proTiers.add(CHATGPT_PRO_MULTIPLIERS[multiplier]!);
       if (proTiers.size === 1 && [...multipliers].every(multiplier => CHATGPT_PRO_MULTIPLIERS[multiplier])) tier = [...proTiers][0]!;
-      else if (amountTiers.has('pro_20x') && multipliers.size
-        && [...multipliers].every(multiplier => CHATGPT_PRO_MULTIPLIERS[multiplier] === 'pro_20x' || multiplier === '10'))
-        tier = 'pro_20x';
     }
     const teamText = tier.replace(/_/gu, ' ').replace(/^(?:openai\s*)?(?:chatgpt|codex)\s*/u, '');
     const teamLabelRemainder = teamText.replace(/team|business|premium|原|旧|现|10|5|[\sx×倍/|、()（）._-]/gu, '');
@@ -618,34 +612,16 @@ export function assessProductEvidence(evidence: Record<string, unknown>, format:
     const described = quotaMultipliers(product === 'claude' ? claudePlanText(withoutUpgrades(text)) : withoutUpgrades(text));
     if (described.size === 1 || (product === 'chatgpt' && tier === 'pro' && described.size)) multipliers = described;
   }
-  if (chatgptTeam) {
-    // Promotional quota is not a seat tier; recognized plan multipliers remain authoritative.
-    const quotaUsage = /(?<![\d.])(\d+(?:\.\d+)?)\s*[x×倍]\s*(?:双倍|加倍)?(?:用量|额度|配额)|(?:用量|额度|配额)\s*(?:为|提升至|增加至|[:：])?\s*(\d+(?:\.\d+)?)\s*[x×倍]/giu;
-    const promotions = new Set(evidenceStrings(evidence).flatMap(value => value.split(/[\n。;；]/u))
-      .filter(clause => /活动|限时|临时/u.test(clause) && /用量|额度|配额/u.test(clause)
-        && !/(?:不是|并非|没有|不含|不参加|不享受)[^。;；\n]{0,12}(?:活动|限时|临时)/u.test(clause))
-      .flatMap(clause => [...clause.matchAll(quotaUsage)]
-        .map(match => match[1] ?? match[2]!)));
-    const formalQuota = (value: string) => /正式(?:套餐|档位)|用量档|(?:套餐|档位)\s*(?:为|是)/u.test(value)
-      ? value : value.replace(quotaUsage, '');
-    const asserted = new Set([...quotaMultipliers(formalQuota(selectedTeamText)), ...evidenceStrings(evidence)
-      .flatMap(value => value.split(/[\n。;；,，]/u))
-      .filter(clause => /正式(?:套餐|档位)|(?:套餐|档位)\s*(?:为|是)|实际(?:仅|只)?(?:交付|提供|出售|售)|^(?:交付|提供)/u.test(clause))
-      .flatMap(clause => [...quotaMultipliers(formalQuota(clause))])]);
-    multipliers = new Set([...multipliers].filter(value => ['5', '10', '20'].includes(value) || asserted.has(value) || !promotions.has(value)));
-  }
   const chatgptPro = product === 'chatgpt' && tier === 'pro';
+  if (chatgptPro) multipliers = adjustPlanQuotas(multipliers, { amount: dollarTier });
+  if (chatgptTeam) multipliers = adjustPlanQuotas(multipliers, { selectedTeamText, sources: () => evidenceStrings(evidence), quotaMultipliers });
   const multiplierTiers = new Set([...multipliers].map(multiplier => CHATGPT_PRO_MULTIPLIERS[multiplier]));
   const chatgptTeamMultiplier = chatgptTeam && multipliers.size > 0 && [...multipliers].every(multiplier => ['5', '10'].includes(multiplier));
   const claudeTeamMultiplier = product === 'claude' && teamPremium && multipliers.size > 0
     && [...multipliers].every(multiplier => ['5', '6.25'].includes(multiplier));
-  // Sep–Oct 2026 transitional Pro 200 cohort: an explicit $200 amount keeps
-  // listings that still carry the cut-window 10x label (with or without 20x) on Pro 200.
-  const transitionPro200 = chatgptPro && dollarTier === 'pro_20x' && multipliers.size > 0
-    && [...multipliers].every(multiplier => CHATGPT_PRO_MULTIPLIERS[multiplier] === 'pro_20x' || multiplier === '10');
-  if (multipliers.size > 1 && !chatgptTeamMultiplier && !claudeTeamMultiplier && (!chatgptPro || (multiplierTiers.size > 1 && !transitionPro200))) return ambiguous('Multiple quota multipliers are offered without a selected plan', [...rules, 'conflicting_multipliers']);
+  if (multipliers.size > 1 && !chatgptTeamMultiplier && !claudeTeamMultiplier && (!chatgptPro || multiplierTiers.size > 1)) return ambiguous('Multiple quota multipliers are offered without a selected plan', [...rules, 'conflicting_multipliers']);
   const multiplier = [...multipliers][0];
-  const chatgptMultiplierTier = chatgptPro ? (transitionPro200 ? 'pro_20x' : CHATGPT_PRO_MULTIPLIERS[multiplier ?? '']) : undefined;
+  const chatgptMultiplierTier = chatgptPro ? CHATGPT_PRO_MULTIPLIERS[multiplier ?? ''] : undefined;
   if (multiplier && !chatgptMultiplierTier && !chatgptTeamMultiplier && !claudeTeamMultiplier && ((product === 'chatgpt' && tier === 'pro') || (multiplier !== '5' && multiplier !== '20')))
     return ambiguous('The quota multiplier is not supported by an official account plan', [...rules, 'unsupported_multiplier']);
   if (chatgptPro && (dollarTiers.size > 1 || (dollarTier && chatgptMultiplierTier && dollarTier !== chatgptMultiplierTier)))

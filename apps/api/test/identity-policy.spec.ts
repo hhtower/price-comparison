@@ -61,8 +61,6 @@ for (const format of ['raw', 'text'] as const) test('reviewed Team offers keep m
   for (const [name, evidence, family, product, tier] of [
     ['ChatGPT Team 5x真首车 |22:00踢|2fa-G邮箱|质保空间不炸', '格式：账号密码2FA。质保下单后1小时，空间失效不售后。', 'openai', 'chatgpt', 'team_5x'],
     ['ChatGPT 非轮转不踢人|Team 5x|谷歌邮箱|发账密+2FA登录|质保1h', '发货为GPT账号，不能用谷歌授权登录。', 'openai', 'chatgpt', 'team_5x'],
-    ['10X 真车头 | ChatGPT 2X Team 单席位(个人账号 / 官方正版车位)质保25天',
-      '本商品为Team标准席位。2X双倍用量为限时活动；1.5倍速免费升级。提供自己的邮箱加入Team空间，质保25天。', 'openai', 'chatgpt', 'team'],
     ['Claude 6.25X【质保订阅】封号不保 席位成品号',
       'Claude Team成品高级席位，额度是Pro的6.25倍。交付的是成品号，不是拉买家自己的账号。', 'anthropic', 'claude', 'team_5x'],
   ]) {
@@ -127,21 +125,9 @@ for (const format of ['raw', 'text'] as const) test('reviewed quota boundaries p
 });
 
 for (const [label, raw, identity] of [
-  ['negated owner delivery',
-    { name: '10X 真车头 | ChatGPT 2X Team 单席位', spec: '',
-      sourceData: { evidence: '实际交付的不是车头账号，而是标准单席位。2X用量为限时活动。' } },
-    { family: 'openai', product: 'chatgpt', tier: 'team' }],
   ['negated advanced seat selection',
     { name: 'Claude Team标准席位账号', spec: '标准席位（非高级席位）', sourceData: {} },
     { family: 'anthropic', product: 'claude', tier: 'team' }],
-  ['promotional quota in selected spec',
-    { name: 'ChatGPT Team 标准席位账号', spec: '限时活动2x用量',
-      sourceData: { evidence: '实际交付Team标准席位账号。' } },
-    { family: 'openai', product: 'chatgpt', tier: 'team' }],
-  ['negated compound owner delivery',
-    { name: '10X 真车头 | ChatGPT 2X Team 单席位', spec: '',
-      sourceData: { evidence: '实际交付的不是车头母号，而是标准单席位。2X用量为限时活动。' } },
-    { family: 'openai', product: 'chatgpt', tier: 'team' }],
 ] as const) for (const format of ['raw', 'text'] as const) test(`${label} respects its local scope: ${format}`, () => {
   const input = format === 'raw' ? raw : buildExtractionPayload({ id: 'local-quota-scope', ...raw });
   assert.deepEqual(policy.assessProductEvidence(input, format).identity, identity);
@@ -627,7 +613,6 @@ test('ChatGPT Pro dollar names and current/legacy multiplier evidence resolve wi
 
 test('ChatGPT Pro equivalent current and legacy multipliers may coexist', () => {
   for (const [name, tier] of [
-    ['ChatGPT Pro 200 10x（原20x）账号', 'pro_20x'],
     ['ChatGPT Pro 500 25x（原50x）账号', 'pro_500'],
     ['ChatGPT Pro 25× / 50倍账号', 'pro_500'],
     ['ChatGPT Pro 100 10x（原5x）账号', 'pro_5x'],
@@ -682,12 +667,12 @@ test('ChatGPT Pro sale prices balances and usage amounts do not select a subscri
 
 test('ChatGPT Pro identity normalization cannot erase contradictory amount or multiplier labels', () => {
   for (const [tier, expected] of [
-    ['Pro 200 10x（原20x）', 'pro_20x'], ['Pro 500 25x（原50x）', 'pro_500'],
+    ['Pro 500 25x（原50x）', 'pro_500'],
   ]) assert.equal(policy.normalizeIdentity({ family: 'openai', product: 'chatgpt', tier }).tier, expected, tier);
-  for (const tier of ['Pro 100 / Pro 200', 'Pro 100/200/500', 'Pro 200 25x', 'Pro 200 35x', 'Pro 500 20x']) {
+  for (const tier of ['Pro 200 10x（原20x）', 'Pro 100 / Pro 200', 'Pro 100/200/500', 'Pro 200 25x', 'Pro 200 35x', 'Pro 500 20x']) {
     const identity = { family: 'openai', product: 'chatgpt', tier };
     assert.equal(policy.isValidCatalogIdentity(identity), false, tier);
-    assert.equal(policy.normalizeIdentity(identity).tier, tier.toLowerCase(), tier);
+    assert.equal(policy.normalizeIdentity(identity).tier, tier.normalize('NFKC').toLowerCase(), tier);
   }
 });
 

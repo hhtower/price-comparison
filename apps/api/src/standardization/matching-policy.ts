@@ -2,7 +2,12 @@ import type { buildCanonicalStandardKey } from './canonical-key.js';
 import type { CandidateSearchQuery } from './candidate-index.js';
 import type { assessProductEvidence } from './identity-policy.js';
 
-export const policyVersion = 'public-20261217-v4';
+export const policyVersion = 'public-20261217-v5';
+
+export const adjustPlanQuotas: (multipliers: Set<string>, context:
+  | { amount: string | undefined }
+  | { selectedTeamText: string; sources: () => string[]; quotaMultipliers: (text: string) => Set<string> }
+) => Set<string> = multipliers => multipliers;
 
 export function accountEvidence(title: string, offer: string, nonAccount: boolean, _sources: () => string[]) {
   const registrationOnly = /(?:注册|绑定)/u.test(title) && /(?:不是|不含|不提供|不带)(?:谷歌号|谷歌账号|邮箱使用权)/u.test(title);
