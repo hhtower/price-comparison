@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { catalogIdentityNames, catalogNameMatch } from '@price-comparison/catalog/catalog-search';
+import { catalogIdentityNames, catalogNameKey, catalogNameMatch } from '@price-comparison/catalog/catalog-search';
+
+test('prepared names keep spelling, plan and empty query boundaries', () => {
+  const name = catalogNameKey('Acme Pro Plus 星河邮箱');
+  assert.equal(catalogNameMatch(name, catalogNameKey('ACME Pro+ 星河 邮箱')), 2);
+  assert.equal(catalogNameMatch(name, catalogNameKey('星河')), 1);
+  assert.equal(catalogNameMatch(name, catalogNameKey('Acme Pro')), 0);
+  assert.equal(catalogNameMatch(name, catalogNameKey('---')), 0);
+});
 
 test('symbolic and spelled upgrade tiers remain distinct from the base plan through metadata', () => {
   const names = catalogIdentityNames('Acme Super', { family: 'acme', product: 'studio', tier: 'pro_plus' },

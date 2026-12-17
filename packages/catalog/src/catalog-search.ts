@@ -24,15 +24,19 @@ export function catalogIdentityNames(name: string, identity: ProductDisplayIdent
     ...CATALOG_PRODUCT_ALIASES[key] ?? [], ...aliases].filter(value => value.trim()))];
 }
 
-export function catalogNameMatch(name: string, query: string): 0 | 1 | 2 {
-  const normalize = (value: string) => normalizeCatalogSearchText(value)
+export function catalogNameKey(text: string) {
+  const normalized = normalizeCatalogSearchText(text)
     .replace(/\bchat\s+gpt\b/gu, 'chatgpt').replace(/\bgpt\b/gu, 'chatgpt');
-  const source = normalize(name);
-  const requested = normalize(query);
-  if (!requested) return 0;
-  if (compactCatalogSearchText(source) === compactCatalogSearchText(requested)) return 2;
-  const terms = catalogSearchTerms(source);
-  const words = catalogSearchTerms(requested);
-  return words.length && words.every(word => terms.some(term => term === word
+  return { compact: compactCatalogSearchText(normalized), terms: catalogSearchTerms(normalized) };
+}
+
+type NameInput = string | ReturnType<typeof catalogNameKey>;
+
+export function catalogNameMatch(name: NameInput, query: NameInput): 0 | 1 | 2 {
+  const source = typeof name === 'string' ? catalogNameKey(name) : name;
+  const requested = typeof query === 'string' ? catalogNameKey(query) : query;
+  if (!requested.compact) return 0;
+  if (source.compact === requested.compact) return 2;
+  return requested.terms.length && requested.terms.every(word => source.terms.some(term => term === word
     || (/^\p{Script=Han}+$/u.test(word) && term.includes(word)))) ? 1 : 0;
 }
