@@ -22,6 +22,7 @@ import { publishNextCatalogChange } from '../src/catalog/catalog-projection.js';
 import { up as addAntigravityAccount } from '../src/database/migrations/084_antigravity_account_20261216.js';
 import { up as projectClients, down as restoreClients } from '../src/database/migrations/087_client_evidence_20261217.js';
 import { up as projectFeatures, down as restoreFeatures } from '../src/database/migrations/088_feature_evidence_20261217.js';
+import { up as projectMinimum, down as restoreMinimum } from '../src/database/migrations/089_merchant_minimum_20261217.js';
 import { buildCanonicalStandardKey } from '../src/standardization/canonical-key.js';
 import { TEXT_REVIEW_VERSION } from '../src/shops/shop-text-review.js';
 import { AdminRepository } from '../src/admin/admin.repository.js';
@@ -509,6 +510,22 @@ describe('catalog SQL read model', () => {
     assert.throws(() => normalizeCatalogQuery({ ...query, quantity: undefined }), { code: 'INVALID_FILTER' });
     await database.updateTable('products').set({ spec: '共享' }).where('id', '=', source).execute();
     assert.equal((await repository.search(normalizeCatalogQuery(query))).offerTotal, 0);
+  });
+
+  test('merchant minimum backfills, updates and clears without a new quote or an identity change', async () => {
+    await publishChanges();
+    const minimum = async () => (await database.selectFrom('catalog_read_offers').select('merchant_minimum')
+      .where('product_id', '=', productOne).executeTakeFirstOrThrow()).merchant_minimum;
+    await restoreMinimum(database);
+    await sql`update products set source_data = source_data || '{"merchantMinimum":5}'::jsonb where id = ${productOne}`.execute(database);
+    await projectMinimum(database);
+    assert.equal(await minimum(), 5);
+    await sql`update products set source_data = source_data || '{"merchantMinimum":3}'::jsonb where id = ${productOne}`.execute(database);
+    assert.equal(await minimum(), 3);
+    await sql`update products set source_data = source_data - 'merchantMinimum' where id = ${productOne}`.execute(database);
+    assert.equal(await minimum(), null);
+    await sql`update products set source_data = source_data || '{"merchantMinimum":"5"}'::jsonb where id = ${productOne}`.execute(database);
+    assert.equal(await minimum(), null);
   });
 
   test('channel feature requirements are conjunctive and conflicting seller evidence wins', async () => {

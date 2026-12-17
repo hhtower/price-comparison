@@ -191,8 +191,6 @@ function offerPriceText(alias: string): RawBuilder<string | null> {
   return sql<string | null>`(case when ${offer}.settlement_quantity = 1 then round(${offer}.price, 2) else ${offer}.price end)::text`;
 }
 
-const merchantMinimum = sql`(select source_data->'merchantMinimum' from products where id = r.product_id)`;
-
 function publicOffer({ settlementTotalAmount, merchantMinimum, ...offer }: CatalogOffer): CatalogOffer {
   return { ...offer, name: sanitizeOfferName(offer.name),
     ...(merchantMinimum !== undefined && Number.isInteger(merchantMinimum) && merchantMinimum > 1 && merchantMinimum <= 2147483647 && { merchantMinimum }),
@@ -341,7 +339,7 @@ export class CatalogRepository {
         then to_char(r.settlement_verified_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') end as "priceVerifiedAt",
       case when ${verified} then r.settlement_quantity else 1 end as "settlementQuantity",
       (${checkoutTotal})::text as "settlementTotalAmount",
-      ${merchantMinimum} as "merchantMinimum",
+      r.merchant_minimum as "merchantMinimum",
       case when ${verified} then r.settlement_payment_method else '支付价（预估：售价）' end as "paymentMethod",
       to_char(r.captured_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "capturedAt",
       null::text as "priceExpiresAt", r.is_stale as stale, r.stock_available as "inStock",
@@ -432,7 +430,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
     null::timestamptz as price_expires_at, null::timestamptz as inventory_expires_at,
     case when ${verified} then r.settlement_payment_method else '支付价（预估：售价）' end as payment_method,
     case when ${verified} then r.settlement_quantity else 1 end as settlement_quantity,
-    (${checkoutTotal})::text as settlement_total_amount, ${merchantMinimum} as merchant_minimum`;
+    (${checkoutTotal})::text as settlement_total_amount, r.merchant_minimum`;
   const selectedQuote = (id: RawBuilder<unknown>) => sql`
     select r.product_id, r.standard_product_id, r.shop_id, r.captured_at,
       case when ${verified} then r.settlement_price else r.listed_price end as price,

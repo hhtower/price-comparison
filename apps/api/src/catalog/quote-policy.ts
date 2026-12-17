@@ -27,9 +27,7 @@ export function verifiedCheckout(quantity: number, now = sql`now()`) {
     and r.settlement_price >= 0 and r.settlement_price < 'Infinity'::numeric
     and nullif(btrim(r.settlement_payment_method), '') is not null
     and r.captured_at <= ${now} and r.settlement_verified_at <= ${now}
-    and not exists (select 1 from products minimum where minimum.id = r.product_id
-      and jsonb_typeof(minimum.source_data->'merchantMinimum') = 'number'
-      and minimum.source_data->'merchantMinimum' > to_jsonb(${quantity}::int))
+    and (r.merchant_minimum is null or r.merchant_minimum <= to_jsonb(${quantity}::int))
     and (r.stock_quantity is null or r.stock_quantity >= ${quantity})`;
 }
 
