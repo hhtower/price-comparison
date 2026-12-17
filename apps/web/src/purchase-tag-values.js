@@ -10,5 +10,5 @@ export function displayPurchaseTagText(tag, value = displayPurchaseTagValue(tag)
     const scope = tag.name === 'subscription_warranty' ? '订阅' : '使用';
     return scope + value.replace('（期限未注明）', '').replace(/\s+/gu, '');
   }
-  return tag.name === 'supported_client' && value ? '支持' + value : value;
+  return ['supported_client', 'supported_feature'].includes(tag.name) && value ? '支持' + value : value;
 }

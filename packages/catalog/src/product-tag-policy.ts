@@ -41,6 +41,7 @@ export const PRODUCT_TAG_RULES: Record<string, TagRule> = {
   duration: { valueType: 'duration' },
   access_channel: { values: ['reverse_proxy', 'web', 'mirror', 'imap', 'pop3', 'graph', 'api'], multiple: true },
   supported_client: { valueType: 'text', multiple: true },
+  supported_feature: { valueType: 'text', multiple: true },
   subscription_override: { values: ['无'] },
   bulk_purchase: { values: ['supported', 'required', 'bundle'] },
   subscription_warranty: { valueType: 'text' },
@@ -55,6 +56,7 @@ export function isCanonicalProductTag(tag: { name: string; value: unknown }): ta
   if (typeof tag.value !== 'string' || !tag.value.trim() || tag.value !== tag.value.trim() || tag.value.length > 250) return false;
   if (rule.values && !rule.values.includes(tag.value)) return false;
   if (tag.name === 'supported_client' && (tag.value !== tag.value.toLowerCase() || tag.value.length > 80)) return false;
+  if (tag.name === 'supported_feature' && !/^[a-z0-9一-鿿][a-z0-9一-鿿 -]{0,39}$/u.test(tag.value)) return false;
   if (tag.name === 'subscription_warranty' || tag.name === 'usage_warranty') {
     if (tag.value === '质保（期限未注明）' || (tag.name === 'usage_warranty' && tag.value === '首登')) return true;
     const duration = /^质保 (\d+(?:\.\d+)?(?:e[+-]?\d+)?) (?:小时|天)$/u.exec(tag.value)?.[1];
@@ -73,10 +75,10 @@ export function normalizeProductTag(tag: PurchaseTag): PurchaseTag[] | undefined
   let value = tag.value;
   if (typeof value === 'string') {
     // Free text is an exact stored filter value; display and query must not rewrite it.
-    if (PRODUCT_TAG_RULES[tag.name]!.valueType !== 'text' || tag.name === 'supported_client') value = value.normalize('NFKC').replace(/\s+/gu, ' ');
+    if (PRODUCT_TAG_RULES[tag.name]!.valueType !== 'text' || tag.name === 'supported_client' || tag.name === 'supported_feature') value = value.normalize('NFKC').replace(/\s+/gu, ' ');
     value = value.trim();
     if (tag.name === 'region') value = regions.get(value.toLowerCase()) ?? value.toLowerCase();
-    if (tag.name === 'supported_client' || tag.name === 'access_channel') value = value.toLowerCase();
+    if (tag.name === 'supported_client' || tag.name === 'supported_feature' || tag.name === 'access_channel') value = value.toLowerCase();
   }
   const normalized = { ...tag, value };
   return isCanonicalProductTag(normalized) ? [normalized] : undefined;

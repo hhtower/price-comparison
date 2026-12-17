@@ -30,6 +30,7 @@ export const PURCHASE_ATTRIBUTE_DEFINITIONS: PurchaseAttributeDefinition[] = [
     { value: 'mirror', label: '镜像站' }, { value: 'imap', label: 'IMAP' }, { value: 'pop3', label: 'POP3' }, { value: 'graph', label: 'Microsoft Graph' },
   ] },
   { name: 'supported_client', label: '支持工具', quick: true, values: supportedClients },
+  { name: 'supported_feature', label: '支持功能', quick: true, values: [] },
   { name: 'subscription_override', label: '覆盖现有订阅', quick: true, values: [{ value: '无', label: '不可覆盖订阅' }] },
   { name: 'bulk_purchase', label: '批量购买', quick: true, values: [
     { value: 'supported', label: '支持批量购买' }, { value: 'required', label: '需批量购买' }, { value: 'bundle', label: '打包出售' },

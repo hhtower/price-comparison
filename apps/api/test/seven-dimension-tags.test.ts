@@ -6,7 +6,7 @@ import * as attributes from '@price-comparison/catalog/purchase-attributes';
 
 test('buying dimensions use only current keys without supporting terms', () => {
   assert.deepEqual(Object.keys(PRODUCT_TAG_RULES).sort(), [
-    'sms_verification', 'region', 'duration', 'access_channel', 'supported_client',
+    'sms_verification', 'region', 'duration', 'access_channel', 'supported_client', 'supported_feature',
     'subscription_override', 'bulk_purchase', 'subscription_warranty', 'usage_warranty',
   ].sort());
   for (const name of ['access', 'delivery', 'payment_region', 'warranty_days', 'warranty_terms', '2fa', 'renewable']) {
@@ -14,6 +14,8 @@ test('buying dimensions use only current keys without supporting terms', () => {
   }
   assert.equal(isCanonicalProductTag({ name: 'subscription_override', value: '有' }), false);
   assert.equal(isCanonicalProductTag({ name: 'subscription_override', value: '无' }), true);
+  assert.deepEqual(normalizePurchaseTag({ name: 'supported_feature', value: '４Ｋ 导出' }), [{ name: 'supported_feature', value: '4k 导出' }]);
+  assert.deepEqual(normalizePurchaseTag({ name: 'supported_feature', value: '回声&tag=unsafe' }), []);
 });
 
 test('duration is numeric days and preserves qualifiers without accepting legacy strings', () => {

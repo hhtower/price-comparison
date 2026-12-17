@@ -21,6 +21,7 @@ import { up as upgradeShopSalesRating, down as downgradeShopSalesRating } from '
 import { publishNextCatalogChange } from '../src/catalog/catalog-projection.js';
 import { up as addAntigravityAccount } from '../src/database/migrations/084_antigravity_account_20261216.js';
 import { up as projectClients, down as restoreClients } from '../src/database/migrations/087_client_evidence_20261217.js';
+import { up as projectFeatures, down as restoreFeatures } from '../src/database/migrations/088_feature_evidence_20261217.js';
 import { buildCanonicalStandardKey } from '../src/standardization/canonical-key.js';
 import { TEXT_REVIEW_VERSION } from '../src/shops/shop-text-review.js';
 import { AdminRepository } from '../src/admin/admin.repository.js';
@@ -478,9 +479,11 @@ describe('catalog SQL read model', () => {
     const expected = [{ name: 'supported_client', value: 'sub2api' }];
     assert.deepEqual(await tags(), expected);
     assert.deepEqual(await recorded(), [{ purchase_tags: expected }]);
+    await restoreFeatures(database);
     await restoreClients(database);
     assert.deepEqual(await tags(), [custom]);
     await projectClients(database);
+    await projectFeatures(database);
     assert.deepEqual(await tags(), expected);
     await database.updateTable('products').set({ name: '不支持 starXcanvas+', spec: '' }).where('id', '=', source).execute();
     assert.deepEqual(await tags(), [custom]);
@@ -506,6 +509,23 @@ describe('catalog SQL read model', () => {
     assert.throws(() => normalizeCatalogQuery({ ...query, quantity: undefined }), { code: 'INVALID_FILTER' });
     await database.updateTable('products').set({ spec: '共享' }).where('id', '=', source).execute();
     assert.equal((await repository.search(normalizeCatalogQuery(query))).offerTotal, 0);
+  });
+
+  test('channel feature requirements are conjunctive and conflicting seller evidence wins', async () => {
+    const feature = (value: string) => ({ name: 'supported_feature', value });
+    const required = [feature('离线'), feature('多轨导出')];
+    const source = await addSku(shopOne, '月卡 支持离线，支持多轨导出', '29', required);
+    await addSku(shopOne, '月卡 不支持离线，支持多轨导出', '15', required);
+    await addSku(shopOne, '仅支持离线', '18', [required[0]!]);
+    await addSku(shopOne, '离线 多轨导出', '8');
+    await publishChanges();
+    const service = new CatalogService(repository, createCache());
+    const result = await service.getCatalog({ tags: required, quantity: '1' });
+    assert.equal(result.offerTotal, 1);
+    assert.equal(result.items[0]?.minPrice, '29.00');
+    assert.equal(result.items[0]?.offers[0]?.productId, String(source));
+    await database.updateTable('products').set({ spec: '多轨导出不可用' }).where('id', '=', source).execute();
+    assert.equal((await repository.search({ tags: required, quantity: 1, limit: 20 })).offerTotal, 0);
   });
 
   test('only published, visible identities enter keyword and client searches', async () => {

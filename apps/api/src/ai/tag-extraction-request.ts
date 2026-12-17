@@ -9,7 +9,7 @@ import { PURCHASE_GUIDE_FIELDS } from '@price-comparison/catalog/purchase-guide-
 import { PRODUCT_TAG_RULES } from '@price-comparison/catalog/product-tag-policy';
 import { OFFER_EVIDENCE_POLICY } from './offer-evidence-policy.js';
 
-export const TAG_EXTRACTION_PROMPT_VERSION = 'tag-20261121-v18';
+export const TAG_EXTRACTION_PROMPT_VERSION = 'tag-20261217-v19';
 
 /** Compact schema for the extraction response */
 export interface TagExtractionResponse {
@@ -65,6 +65,7 @@ ${OFFER_EVIDENCE_POLICY}
 - region describes the actual sold item, including IP products. An account's recommended or required IP region is not its region. Preserve every explicitly delivered region; do not choose unselected alternatives.
 - duration is actual use/subscription time in numeric days: minute/1440, hour/24, week*7, month*30, year*365. 12 months=360, 1 year=365, 12 hours=0.5. Exact days must be >0 and <=36500, never numeric strings. Qualified periods use {"kind":"range","min":30,"max":90}, {"kind":"min"|"max"|"approx","days":30}, or {"kind":"permanent"}. Keep qualifiers; account age, coverage periods, token/code validity and redemption deadlines are not duration.
 - access_channel and supported_client jointly describe supported entry points and tools. Use lowercase short client names. JSON/RT formats alone do not prove tool support; forbidden reverse proxy is not support. Respect only-support limitations.
+- supported_feature requires an explicit affirmative statement for the sold option in the seller's evidence. Copy just the short feature name in lowercase (up to 40 Chinese characters, Latin letters, digits, spaces or hyphens). Omit tools, access channels, tutorials, product-level assumptions, uncertain or conflicting claims.
 - subscription_override is only 无 when explicitly unable to cover an existing subscription; omit positive and unknown claims.
 - bulk_purchase: supported means optional bulk ordering; required means minimum purchase greater than one; bundle means a fixed multi-item pack. Never interchange them or infer them from stock or price. Respect explicit quantities and conditions.
 

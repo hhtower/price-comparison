@@ -1,7 +1,7 @@
 import { projectTagInput, TAG_SCHEMA, type TagExtractionInput, type TagExtractionResponse } from './tag-extraction-request.js';
 import { OFFER_EVIDENCE_POLICY } from './offer-evidence-policy.js';
 
-export const TAG_REVIEW_PROMPT_VERSION = 'tag-review-20261121-v14';
+export const TAG_REVIEW_PROMPT_VERSION = 'tag-review-20261217-v15';
 export const TAG_REVIEW_FEEDBACK_MAX_LENGTH = 1000;
 
 export interface TagReviewResponse {
@@ -26,6 +26,7 @@ ${OFFER_EVIDENCE_POLICY}
 - region includes sold IP products, but not an account's required/recommended network IP or another SKU's region. Keep multiple supported regions.
 - duration is numeric days (>0, <=36500), or structured range/min/max/approx/permanent. Convert minute/1440, hour/24, week*7, month*30, year*365: 12 months=360; 1 year=365; 12 hours=0.5. Never confuse use time with account age, coverage periods, token/code expiry or redemption deadlines, or approve exact values for qualified periods.
 - access_channel and supported_client express explicit support, not inferred abilities from JSON/RT. Forbidden reverse proxy is not supported; preserve only-support scope.
+- Approve supported_feature only for a short feature name explicitly available in this seller's selected option. Reject guesses from general product knowledge, name mentions, tutorials, uncertain or conflicting claims, tools and access channels.
 - subscription_override accepts only 无 for explicit inability to cover existing subscriptions.
 - bulk_purchase supported is optional bulk ordering, required is minimum purchase greater than one, bundle is a fixed multi-item pack. Reject swaps between these meanings and inference from stock/price.
 

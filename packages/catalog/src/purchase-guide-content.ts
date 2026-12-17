@@ -17,6 +17,7 @@ const definitions: Array<[string, string, DisplayGroup, string, string]> = [
   ['duration', '使用期限', 'duration', '明确使用期限的商品', '以天数记录使用期限，1个月按30天、1年按365天；保留范围、至少、最多和约数，不混入质保或兑换期限。'],
   ['access_channel', '使用入口', 'usage', '账号、订阅及数字服务', '当前商品明确支持的网页、接口或协议入口，不从交付文件格式推断。'],
   ['supported_client', '支持工具', 'usage', '明确支持软件或工具的商品', '原文明确支持的工具名称；支持不能扩展为仅支持。'],
+  ['supported_feature', '支持功能', 'usage', '商家明确说明当前套餐可用的功能', '按当前渠道的说明筛选。选择多项时，报价需同时支持全部功能。'],
   ['subscription_override', '覆盖现有订阅', 'subscription', '订阅充值商品', '仅明确不能覆盖现有订阅时显示不可覆盖订阅，未说明或允许覆盖时省略。'],
   ['bulk_purchase', '批量购买', 'bulk', '明确批量销售的商品', '区分支持批量、多件起购和固定打包，不由库存或价格推断，不代替实际结算数量。'],
   ['subscription_warranty', '订阅保障', 'subscription_warranty', 'AI 会员商品', '商家承诺真实充值，提供可核对的充值订单，并兑现约定的会员权益。'],

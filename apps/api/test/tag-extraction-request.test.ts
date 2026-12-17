@@ -61,15 +61,16 @@ test('compact context preserves only general fields with their applicability and
       .sort((a, b) => a.name.localeCompare(b.name)));
   assert.deepEqual(groups, tagRequests.TAG_SCHEMA);
   assert.ok(prompt.length < 10000, 'keep the general vocabulary and rules compact');
-  assert.equal(fields.length, 7);
+  assert.equal(fields.length, 8);
+  assert.match(prompt, /supported_feature requires an explicit affirmative statement/u);
   assert.doesNotMatch(prompt, /subscription_warranty|usage_warranty|warranty_terms|warrantyEvidence/u);
 });
 
 test('general prompt and protocol expire snapshots that included warranty extraction', () => {
   const current = pipelineVersionSnapshot('mock');
   assert.ok(current && typeof current === 'object' && !Array.isArray(current));
-  assert.equal(PIPELINE_VERSIONS.tagPrompt, 'tag-20261121-v18');
-  assert.equal(PIPELINE_VERSIONS.tagReviewPrompt, 'tag-review-20261121-v14');
+  assert.equal(PIPELINE_VERSIONS.tagPrompt, 'tag-20261217-v19');
+  assert.equal(PIPELINE_VERSIONS.tagReviewPrompt, 'tag-review-20261217-v15');
   assert.equal(TAG_EXTRACTION_PROTOCOL_VERSION, 'tag-json-typed-values-20261117-v7');
   assert.equal(isCurrentPipeline({ ...current, tagPrompt: 'tag-20261015-v5' }, 'tag_extraction'), false);
   assert.equal(isCurrentPipeline({ ...current, tagPrompt: 'tag-20261025-v7' }, 'tag_extraction'), false);

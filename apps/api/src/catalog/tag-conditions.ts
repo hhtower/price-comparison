@@ -7,6 +7,7 @@ export function tagConditions(tags: readonly CatalogTag[], column: RawBuilder<un
   for (const tag of tags) dimensions.set(tag.name, [...(dimensions.get(tag.name) ?? []), tag]);
   return [...dimensions].map(([name, values]) => {
     const dimension = minimumDaysDimension(name);
+    if (name === 'supported_feature') return { name, condition: sql`${column} @> ${JSON.stringify(values)}::jsonb` };
     if (name === 'duration') return { name, condition: sql`(${column} @> '[{"name":"duration"}]'::jsonb and not exists (
       select 1 from jsonb_array_elements(${column}) period where period->>'name' = 'duration'
         and not (${JSON.stringify(values)}::jsonb @> jsonb_build_array(period))))` };
