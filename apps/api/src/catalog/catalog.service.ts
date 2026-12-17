@@ -233,15 +233,15 @@ export class CatalogService {
   async getFacets(input: Pick<CatalogQueryInput, 'platform' | 'q' | 'search' | 'searchMode' | 'tags' | 'tag' | 'newcomer' | 'quantity' | 'checkoutKey'
     | 'standardProductId' | 'shopQuery' | 'shopId' | 'priceMin' | 'priceMax' | 'currency' | 'offerSort' | 'membershipKind' | 'membershipKinds'>): Promise<CatalogFacets> {
     const { limit: _limit, offerSort: _offerSort, ...query } = await this.normalizeScopedQuery(input);
-    return this.readCached(`catalog:facets:v6:${membershipGroupingVersion()}:${JSON.stringify(query)}`, () => this.repository.facets(query));
+    return this.readCached(`catalog:facets:v7:${membershipGroupingVersion()}:${JSON.stringify(query)}`, () => this.repository.facets(query));
   }
 
   async getCatalog(input: CatalogQueryInput): Promise<CatalogPage> {
     const query = await this.normalizeScopedQuery(input);
-    return this.readCached(`catalog:page:v7:${membershipGroupingVersion()}:${JSON.stringify(query)}`, () => this.repository.search(query));
+    return this.readCached(`catalog:page:v8:${membershipGroupingVersion()}:${JSON.stringify(query)}`, () => this.repository.search(query));
   }
 
-  getReferenceOffers(input: Pick<CatalogQueryInput, 'standardProductId' | 'currency' | 'priceMax' | 'tags' | 'newcomer' | 'membershipKinds'>) {
+  getReferenceOffers(input: Pick<CatalogQueryInput, 'standardProductId' | 'currency' | 'priceMax' | 'quantity' | 'tags' | 'newcomer' | 'membershipKinds'>) {
     const query = normalizeCatalogQuery(input);
     if (!query.standardProductId) throw new DomainValidationError('INVALID_STANDARD_PRODUCT', '商品编号无效');
     return this.repository.referenceOffers(query);

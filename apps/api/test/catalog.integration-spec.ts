@@ -515,6 +515,8 @@ describe('catalog SQL read model', () => {
     const feature = (value: string) => ({ name: 'supported_feature', value });
     const required = [feature('离线'), feature('多轨导出')];
     const source = await addSku(shopOne, '月卡 支持离线，支持多轨导出', '29', required);
+    const bulk = await addSku(shopOne, '五份起购 支持离线，支持多轨导出', '19', required);
+    await sql`update products set source_data = source_data || '{"merchantMinimum":5}'::jsonb where id = ${bulk}`.execute(database);
     await addSku(shopOne, '月卡 不支持离线，支持多轨导出', '15', required);
     await addSku(shopOne, '仅支持离线', '18', [required[0]!]);
     await addSku(shopOne, '离线 多轨导出', '8');
@@ -524,6 +526,8 @@ describe('catalog SQL read model', () => {
     assert.equal(result.offerTotal, 1);
     assert.equal(result.items[0]?.minPrice, '29.00');
     assert.equal(result.items[0]?.offers[0]?.productId, String(source));
+    const assistant = await service.getReferenceOffers({ standardProductId: String(standardOne), tags: required, quantity: 1 });
+    assert.deepEqual(assistant.map(offer => [offer.productId, offer.price]), [[String(source), '29']]);
     await database.updateTable('products').set({ spec: '多轨导出不可用' }).where('id', '=', source).execute();
     assert.equal((await repository.search({ tags: required, quantity: 1, limit: 20 })).offerTotal, 0);
   });

@@ -262,8 +262,12 @@ test('MCP accepts typed tag values and advertises only current fields', async t 
   assert.equal('warrantyDaysMin' in schema.properties, false);
   assert.deepEqual([...schema.properties.tags.items.properties.name.enum].sort(), [
     'access_channel', 'bulk_purchase', 'duration', 'region', 'sms_verification',
-    'subscription_override', 'subscription_warranty', 'supported_client', 'usage_warranty',
+    'subscription_override', 'subscription_warranty', 'supported_client', 'supported_feature', 'usage_warranty',
   ]);
+  const features = ['离线', '多轨导出'].map(value => ({ name: 'supported_feature', value }));
+  assert.equal((await call('search_products', { tags: features, quantity: 1 })).json().result.isError, undefined);
+  assert.deepEqual(queries.at(-1)?.tags, features.toReversed());
+  assert.equal(queries.at(-1)?.quantity, 1);
   for (const value of [0.5, 30, { kind: 'range', min: 30, max: 90 }, { kind: 'min', days: 30 },
     { kind: 'max', days: 90 }, { kind: 'approx', days: 30 }, { kind: 'permanent' }]) {
     const tags = [{ name: 'duration', value }];

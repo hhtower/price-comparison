@@ -358,6 +358,7 @@ export class CatalogRepository {
         and mk.policy_version = ${MEMBERSHIP_POLICY_VERSION}
       where r.standard_product_id = ${input.standardProductId}::bigint
         and ${membershipScope(input, ai, kind, failed)}
+        ${input.quantity !== undefined ? sql`and ${verifiedCheckout(input.quantity)}` : sql``}
         and ${price} >= 0 and ${price} < 'Infinity'::numeric
         ${input.currency ? sql`and r.currency = ${input.currency}` : sql``}
         ${input.priceMax !== undefined ? sql`and ${price} <= ${input.priceMax}::numeric` : sql``}

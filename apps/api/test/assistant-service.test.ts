@@ -2201,7 +2201,7 @@ test('a large evidence pool shrinks without truncating the preferred complementa
 test('mixed recommendation trims complete candidates again when follow-up observations grow', async () => {
   const fixture = shoppingFixture();
   const offers = Array.from({ length: 4 }, (_, index) => ({
-    ...fixture.offer, productId: String(index + 1), price: String(index + 30), spec: 'x'.repeat(5100),
+    ...fixture.offer, productId: String(index + 1), price: String(index + 30), spec: 'x'.repeat(4500),
   }));
   let initialCount = 0;
   let originalCandidates: unknown[] = [];

@@ -890,7 +890,7 @@ export class AssistantService {
       signal.throwIfAborted();
       const offers = await this.catalog.getReferenceOffers({ standardProductId: product.id,
         currency: needs.budget?.currency ?? 'CNY', priceMax: needs.budget?.amount,
-        tags: needs.requiredTags,
+        tags: needs.requiredTags, quantity: 1,
         newcomer: needs.newcomer ?? true, membershipKinds: needs.membershipKinds ?? undefined });
       signal.throwIfAborted();
       const productCandidates = offers.map(offer => ({

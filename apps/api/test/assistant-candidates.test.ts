@@ -92,6 +92,13 @@ test('duration filters compare numeric days and preserve every qualifier without
     fixture('2', { tags: [{ name: 'duration', value: 360 }] })], needs, now).map(candidate => candidate.offer.productId), ['2', '1']);
 });
 
+test('all requested features must be proven by the same offer', () => {
+  const requiredTags = ['离线', '多轨导出'].map(value => ({ name: 'supported_feature', value }));
+  const offers = requiredTags.map((feature, index) => fixture(String(index + 1), { tags: [feature] }));
+  offers.push(fixture('3', { price: '29.00', tags: requiredTags }));
+  assert.deepEqual(selectCandidates(offers, { ...needs, requiredTags }, now).map(item => item.offer.productId), ['3']);
+});
+
 test('regions use OR within the dimension and AND with other canonical requirements', () => {
   const request = { ...needs, requiredTags: [
     { name: 'region', value: 'us' }, { name: 'region', value: 'jp' }, { name: 'duration', value: 30 },

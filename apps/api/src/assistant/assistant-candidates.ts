@@ -127,6 +127,7 @@ export function selectCandidates(candidates: AssistantCandidate[], needs: Shoppi
       || !needs.requiredTags.every(required => {
         const matches = (item: typeof required) => offer.tags.some(actual => isCanonicalProductTag(actual)
           && actual.name === item.name && isDeepStrictEqual(actual.value, item.value));
+        if (required.name === 'supported_feature') return matches(required);
         return PRODUCT_TAG_RULES[required.name]!.multiple
           ? needs.requiredTags.filter(item => item.name === required.name).some(matches)
           : isDeepStrictEqual(tag(candidate, required.name), required.value);
