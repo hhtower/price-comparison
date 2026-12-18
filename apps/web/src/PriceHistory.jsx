@@ -35,7 +35,7 @@ function HistoryPreview({ points, currency, startDate }) {
         </g>;
       })}
     </svg>
-    {points[hovered] && <span style={{ left: offset(positions[hovered].day) }}>{points[hovered].date.slice(5)} · {formatMoney(points[hovered].price, currency)}</span>}
+    {points[hovered] && <span style={{ left: `clamp(60px, ${offset(positions[hovered].day)}, 100% - 60px)` }}>{points[hovered].date.slice(5)} · {formatMoney(points[hovered].price, currency)}</span>}
   </span>;
 }
 

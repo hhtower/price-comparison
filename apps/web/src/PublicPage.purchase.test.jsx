@@ -136,6 +136,39 @@ test('removing the checkout filter expands both quotes and history without chang
   expect(window.location.search).not.toContain('checkoutKey');
 });
 
+test.each([
+  ['支付宝（免手续费）', 'verified', '无手续费'],
+  ['支付宝-2%手续费', 'verified', '含手续费'],
+  ['支付宝（手续费0%）', 'verified', '无手续费'],
+  ['支付宝（不含手续费）', 'verified', ''],
+  ['支付宝（含手续费）', 'estimated', ''],
+  ['pay', 'verified', ''],
+])('quote cards keep the listed price and only label explicit fees for %s', async (paymentMethod, priceStatus, fee) => {
+  window.history.replaceState({}, '', '/products/42');
+  mockApi({ paymentMethod, priceStatus, listedPrice: fee === '含手续费' ? '12' : quote.price });
+  await renderWithOffers();
+  const card = await screen.findByRole('article');
+  expect(card.querySelector('.offer-listed-price')).toHaveTextContent(fee === '含手续费' ? '标价 ¥12' : '标价 ¥12.5');
+  expect(card.querySelector('.quote-fee')?.textContent || '').toBe(fee);
+});
+
+test('feature shortcut filters quotes and history by tag and can be cleared', async () => {
+  window.history.replaceState({}, '', '/products/42');
+  const feature = { name: 'supported_feature', value: '离线' };
+  const calls = mockApi({ pair: true, tags: [feature] });
+  await renderWithOffers();
+  const shortcut = await screen.findByRole('button', { name: '支持离线' });
+  expect(screen.getAllByRole('article').map(card => card.querySelector('.offer-rank').textContent)).toEqual(['1', '2']);
+  fireEvent.click(shortcut);
+  await waitFor(() => expect(shortcut).toHaveAttribute('aria-pressed', 'true'));
+  for (const path of ['/api/catalog', '/api/catalog/products/42/price-history']) {
+    expect(calls.some(url => url.pathname === path && url.searchParams.get('tag') === JSON.stringify(feature))).toBe(true);
+  }
+  fireEvent.click(shortcut);
+  await waitFor(() => expect(shortcut).toHaveAttribute('aria-pressed', 'false'));
+  expect(new URLSearchParams(window.location.search).has('tag')).toBe(false);
+});
+
 test('single checkout shortcut applies and clears quantity for quotes and daily minima', async () => {
   window.history.replaceState({}, '', '/products/42');
   const calls = mockApi({ settlementQuantity: 1 });
