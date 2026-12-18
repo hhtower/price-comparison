@@ -26,12 +26,29 @@ test('two compact observations retain the different offers and verification deta
   const other = { ...point, date: '2026-10-15', price: '8', shop: '商铺乙', name: '另一套餐', paymentMethod: '微信' };
   vi.stubGlobal('fetch', vi.fn(async () => response([point, other])));
   mount({ compact: true });
-  fireEvent.click(await screen.findByRole('button', { name: /近30天最低.*¥8.*2 天有记录/ }));
+  const toggle = await screen.findByRole('button', { name: /近30天最低.*¥8.*2 天有记录/ });
+  expect(screen.queryByRole('table')).toBeNull();
+  expect(toggle.querySelectorAll('circle')).toHaveLength(2);
+  expect(toggle.querySelector('line[stroke-width="2"]')).toBeNull();
+  fireEvent.pointerEnter(toggle.querySelector('g'));
+  expect(toggle).toHaveTextContent('10-12 · ¥10.3');
+  fireEvent.click(toggle);
   const rows = screen.getAllByRole('row');
   expect(rows).toHaveLength(3);
   expect(rows[1]).toHaveTextContent(/2026-10-12.*¥10.3.*商铺甲.*Alipay/);
   expect(rows[2]).toHaveTextContent(/2026-10-15.*¥8.*商铺乙.*另一套餐.*微信/);
   expect(screen.queryByRole('img')).toBeNull();
+});
+
+test('compact trend joins only consecutive observations and expands the full chart', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => response([point, { ...point, date: '2026-10-13' }, { ...point, date: '2026-10-15' }])));
+  mount({ compact: true });
+  const toggle = await screen.findByRole('button', { name: /近30天最低/ });
+  expect(toggle.querySelectorAll('line[stroke-width="2"]')).toHaveLength(1);
+  expect(toggle.innerHTML).not.toMatch(/NaN|Infinity/);
+  fireEvent.click(toggle);
+  expect(screen.getByRole('img')).toHaveTextContent('10-15');
+  expect(screen.getByText('查看每日记录').closest('details')).not.toHaveAttribute('open');
 });
 
 test('pointer activation clears the history focus ring while keyboard activation keeps focus', async () => {

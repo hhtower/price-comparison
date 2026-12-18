@@ -187,7 +187,8 @@ test('changing feature clears old quotes, counts, history and facets during load
   expect(screen.queryByText('商家原名0-0')).not.toBeInTheDocument();
   expect(screen.queryByText('¥100.25')).not.toBeInTheDocument();
   expect(screen.queryByRole('checkbox', { name: '地区：美区' })).not.toBeInTheDocument();
-  expect(screen.getByRole('heading', { name: '… 条报价' })).toBeInTheDocument();
+  expect(screen.getByText('正在加载报价…')).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: /条报价/ })).toBeNull();
   await act(async () => { resume(); });
   await screen.findByText('筛选条件加载失败');
   const filters = screen.getByRole('region', { name: '筛选报价' });

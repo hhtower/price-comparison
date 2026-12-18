@@ -608,7 +608,7 @@ test('merged product replaces URL and a list return restores filters and scroll 
   if (title.getAttribute('aria-expanded') !== 'true') fireEvent.click(title);
   fireEvent.click(within(title.closest('article')).getByRole('link', { name: `更多报价：${product.name}` }));
   await screen.findByRole('heading', { level: 1, name: product.name });
-  fireEvent.click(screen.getByRole('link', { name: '返回商品列表' }));
+  fireEvent.click(screen.getByRole('link', { name: '返回' }));
   await waitFor(() => expect(window.location.pathname).toBe('/'));
   expect(new URLSearchParams(window.location.search).get('platform')).toBe('openai');
   expect(new URLSearchParams(window.location.search).get('sort')).toBe('price');

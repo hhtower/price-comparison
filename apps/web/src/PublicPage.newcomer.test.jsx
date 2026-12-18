@@ -581,7 +581,8 @@ test.each([['', ['报价1', '报价2', '报价3', '报价6', '报价7']], ['&mem
   window.history.replaceState({}, '', '/products/10?newcomer=false&detailKind=shops' + query);
   mount('10');
   const row = await screen.findByRole('button', { name: /会员店/ });
-  expect(screen.getByText('1 家商铺')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '按商铺' })).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.getAllByRole('button', { name: /会员店/ })).toHaveLength(1);
   fireEvent.click(row);
   for (const name of names) await screen.findByText(new RegExp('^' + name));
   expect(requests.filter(url => url.searchParams.has('shopId')).at(-1).searchParams.getAll('membershipKind'))

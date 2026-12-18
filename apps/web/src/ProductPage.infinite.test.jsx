@@ -53,7 +53,9 @@ test('compact product page hides site navigation and appends quotes until all ar
   const toolbar = document.querySelector('.product-page-details > .detail-query-panel');
   expect(toolbar).toContainElement(screen.getByRole('textbox', { name: '搜索商铺或报价' }));
   expect(toolbar).not.toContainElement(controls);
-  expect(toolbar).not.toContainElement(screen.getByRole('group', { name: '报价视图' }));
+  expect(toolbar).toContainElement(screen.getByRole('group', { name: '报价视图' }));
+  expect(screen.queryByRole('button', { name: '重置' })).toBeNull();
+  expect(controls.querySelector('.dialog-header')).toBeNull();
   expect(controls).toContainElement(screen.getByRole('button', { name: '官网正价参考' }));
   expect(screen.getByRole('heading', { level: 1, name: product.name }).querySelector('.product-platform-icon')).toHaveAttribute('alt', '');
   expect(document.querySelector('.shop-offer .product-platform-icon')).toBeNull();
