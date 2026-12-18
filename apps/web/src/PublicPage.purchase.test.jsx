@@ -194,6 +194,7 @@ test.each([5, undefined])('bulk checkout shows one minimum and the original tota
   expect(card.textContent.match(/¥19/g)).toHaveLength(1);
   expect(card.textContent.match(/起购/g)).toHaveLength(1);
   expect(card).toHaveTextContent('5 件起购 · 合计 ¥95');
+  expect(card.querySelector('.bulk-note strong')).toHaveTextContent('¥95');
   fireEvent.click(within(card.querySelector('.quote-price')).getByRole('button'));
   expect(screen.getByRole('tooltip')).toHaveTextContent('标价 ¥19/件');
   expect(screen.getByRole('tooltip')).toHaveTextContent('核价于');
@@ -246,15 +247,16 @@ test('quantity filter applies and clears for quotes and daily minima', async () 
     return fallback(input);
   });
   await renderWithOffers();
-  await screen.findByText('¥15', { selector: 'strong' });
+  fireEvent.click(await screen.findByRole('button', { name: '价格走势' }));
+  await screen.findByRole('cell', { name: '¥15' });
   expect(screen.queryByRole('button', { name: '仅单件实测' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '筛选' }));
   fireEvent.change(await screen.findByLabelText('实测结算数量'), { target: { value: '1' } });
   fireEvent.click(screen.getByRole('button', { name: '应用筛选（1）' }));
-  await screen.findByText('¥29', { selector: 'strong' });
+  await screen.findByRole('cell', { name: '¥29' });
   expect(new URLSearchParams(window.location.search).get('quantity')).toBe('1');
   fireEvent.click(screen.getByRole('button', { name: '实测 1 件 ×' }));
-  await screen.findByText('¥15', { selector: 'strong' });
+  await screen.findByRole('cell', { name: '¥15' });
   expect(new URLSearchParams(window.location.search).has('quantity')).toBe(false);
   expect(calls.some(url => url.pathname === '/api/catalog' && url.searchParams.get('quantity') === '1')).toBe(true);
 });
@@ -285,7 +287,7 @@ test.each(['/', '/products/42'])('shows verified checkout quantity once in cards
   if (path === '/') expect(screen.queryByText(/件起购/)).not.toBeInTheDocument();
   const tile = facts.closest('.shop-offer');
   expect(within(tile).getByText('¥2', { exact: true })).toBeInTheDocument();
-  expect(within(tile).getByText(path === '/' ? '5件合计 ¥10.01' : '5 件起购 · 合计 ¥10.01')).toBeInTheDocument();
+  expect(tile).toHaveTextContent(path === '/' ? '5件合计 ¥10.01' : '5 件起购 · 合计 ¥10.01');
   if (path === '/products/42') expect(tile).toHaveTextContent('标价 ¥9/件');
   fireEvent.click(within(tile).getByRole('checkbox', { name: /对比报价/ }));
   openComparison();
@@ -482,9 +484,11 @@ test('detail rows keep the full merchant title and only add missing facts', asyn
   const heading = card.getByTitle(offerName);
   expect(heading.textContent).toBe(offerName);
   expect(heading.querySelector('.quote-prefix')).toHaveTextContent(product.name);
-  expect(card.getByRole('button', { name: '商品说明' })).not.toHaveTextContent('商品说明');
+  expect(heading).toBe(card.getByRole('button', { name: `${offerName}，查看商品说明` }));
+  expect(heading).toHaveAttribute('aria-haspopup', 'dialog');
+  expect(card.queryByRole('button', { name: '商品说明' })).toBeNull();
   expect(card.getByLabelText('商品标签')).toHaveTextContent(/^美区$/);
-  fireEvent.click(card.getByRole('button', { name: '商品说明' }));
+  fireEvent.click(heading);
   expect(screen.getByRole('dialog')).toHaveTextContent(offerName);
   expect(screen.getByRole('dialog')).toHaveTextContent('1个月');
 });
@@ -494,7 +498,7 @@ test('detail badges distinguish use duration from a complete warranty promise', 
   mockApi({ tags: [{ name: 'duration', value: 30 }, { name: 'subscription_warranty', value: '质保 2 天' }] });
   await renderWithOffers(); await screen.findByText('¥12.5');
   expect(screen.getByLabelText('商品标签')).toHaveTextContent('订阅质保2天1个月');
-  fireEvent.click(screen.getByRole('button', { name: '商品说明', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: /查看商品说明$/ }));
   expect(screen.getByRole('dialog')).toHaveTextContent('1个月');
 });
 
@@ -508,7 +512,7 @@ test.each([
   await renderWithOffers();
   const facts = await screen.findByLabelText('商品标签');
   expect(facts).toHaveTextContent(/^使用质保7天$/);
-  fireEvent.click(screen.getAllByRole('button', { name: '商品说明', exact: true })[0]);
+  fireEvent.click(screen.getAllByRole('button', { name: /商品说明$/ })[0]);
   const details = screen.getByRole('dialog', { name: quote.name });
   expect(within(details).getByText('使用质保7天')).toBeVisible();
   expect(within(details).queryByRole('heading', { name: '订阅保障' })).not.toBeInTheDocument();
@@ -900,7 +904,7 @@ test.each(['/', '/products/42'])('opens SKU details without data requests and ke
   const calls = mockApi({ pair: true, tags: [{ name: 'bulk_purchase', value: 'supported' }, { name: 'sms_verification', value: 'unverified' }, { name: 'duration', value: 30 }, { name: 'subscription_warranty', value: '质保 12 天' }] });
   await renderWithOffers(); await screen.findAllByText('¥12.5');
   expect(screen.queryByRole('button', { name: '举报此报价' })).not.toBeInTheDocument();
-  const trigger = screen.getAllByRole('button', { name: '商品说明', exact: true })[0]; trigger.focus();
+  const trigger = screen.getAllByRole('button', { name: /商品说明$/ })[0]; trigger.focus();
   const dataCalls = () => calls.filter(url => url.pathname !== '/api/analytics/collect');
   const before = dataCalls().length; fireEvent.click(trigger);
   let details = screen.getByRole('dialog', { name: quote.name });

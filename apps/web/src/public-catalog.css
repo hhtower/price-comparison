@@ -1250,12 +1250,11 @@
 .quote-list .product-offer-row { margin-inline: var(--row-inset); }
 .quote-list :not(:last-child) > .product-offer-row { border-bottom: 1px solid var(--catalog-line); }
 .compact-catalog .quote-row.shop-offer {
-  display: grid; align-items: center; grid-template-columns: 152px minmax(0, 1fr) 60px 38px 38px 100px;
-  grid-template-areas: 'price spec compare history details buy' 'price shop compare history details buy';
+  display: grid; align-items: center; grid-template-columns: 152px minmax(0, 1fr) 60px 46px 112px;
+  grid-template-areas: 'price spec compare history buy' 'price shop compare history buy';
   gap: 8px; min-height: 104px; padding: 19px 0; border-radius: 0; font-size: 13px; font-variant-numeric: tabular-nums;
 }
 .quote-list .product-offer-row:has(:checked) { background: var(--detail-soft); }
-.quote-row > * { min-width: 0; overflow-wrap: anywhere; }
 .quote-row > * { min-width: 0; overflow-wrap: anywhere; }
 .quote-row .offer-check { grid-area: compare; display: flex; align-items: center; min-height: 38px; cursor: pointer; color: var(--catalog-muted); }
 .quote-row .offer-check:has(:checked) { color: var(--catalog-accent); }
@@ -1263,7 +1262,8 @@
 .quote-price { grid-area: price; display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 6px; font-size: 26px; line-height: 1.22; font-weight: 700; white-space: normal; }
 .quote-price.best { color: var(--catalog-accent); }
 .quote-price > :is(small, .offer-listed-price), .quote-stock small { color: var(--catalog-muted); font-size: 12px; font-weight: 400; }
-.quote-price > .bulk-note { color: var(--detail-emphasis); }
+.quote-price > .bulk-note { color: var(--detail-emphasis); font-size: 13px; font-weight: 500; line-height: 1.45; }
+.bulk-note strong { font-size: 14px; font-weight: 700; }
 .quote-price > :is(.offer-listed-price, .bulk-note) { flex-basis: 100%; }
 .quote-price .offer-price-separator { display: none; }
 .offer-hint { position: relative; }
@@ -1276,9 +1276,14 @@
 .offer-hint [role=tooltip] { position: absolute; bottom: calc(100% + 4px); left: 0; width: min(224px, 80vw); z-index: 4; border-radius: 8px; background: #193535; color: white; font-size: 13px; line-height: 1.6; padding: 10px 12px; text-align: left; }
 .quote-spec, .quote-shop, .quote-stock { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
 .quote-spec { grid-area: spec; align-self: end; }
-.quote-spec strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--catalog-ink); font-size: 17px; font-weight: 600; line-height: 1.4; }
+.quote-spec .offer-name {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-width: 0;
+  border: 0; padding: 0; background: transparent; color: var(--catalog-ink); text-align: left; font: inherit; font-size: 17px; font-weight: 600; line-height: 1.4; cursor: pointer;
+}
+.quote-spec .offer-name:is(:hover, :focus-visible), .quote-spec .offer-name:is(:hover, :focus-visible) .quote-prefix { color: var(--catalog-accent); }
 .quote-shop > strong { display: flex; align-items: center; gap: 6px; font-weight: 500; }
 .quote-shop > strong svg { flex: none; }
+.quote-shop .offer-shop-badge { border-color: #e8e1d6; background: #f8f5ef; color: #735e40; font-weight: 500; }
 .quote-prefix { font-weight: 400; color: #384e59; }
 .quote-shop { grid-area: shop; align-self: start; color: var(--catalog-muted); font-size: 12px; }
 .compact-catalog .quote-spec .offer-facts { margin-top: 0; }
@@ -1287,12 +1292,11 @@
 .quote-row .price-history-content { grid-column: 1 / -1; margin-top: 6px; border-top: 1px solid var(--catalog-line); }
 .quote-row .price-history-summary { align-items: baseline; margin-top: 6px; }
 .quote-row .price-history-chart { max-height: 170px; }
-.quote-row .price-history-toggle, .quote-row .offer-details-button, .quote-row > a { display: flex; align-items: center; justify-content: center; min-height: 38px; padding: 6px 3px; font: inherit; color: var(--catalog-muted); background: transparent; border: 0; border-radius: 8px; cursor: pointer; }
+.quote-row .price-history-toggle, .quote-row > a { display: flex; align-items: center; justify-content: center; min-height: 38px; padding: 6px 3px; font: inherit; color: var(--catalog-muted); background: transparent; border: 0; border-radius: 8px; cursor: pointer; }
 .quote-row > a::after { content: ''; width: 5px; height: 5px; margin-left: 8px; border: solid currentColor; border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); }
-.quote-row .price-history-individual .price-history-toggle { grid-area: history; color: var(--catalog-muted); }
-.quote-row .offer-details-button { grid-area: details; }
-.quote-row button:is(.offer-details-button, .price-history-toggle):is(:hover, :focus-visible, [aria-expanded=true]) { background: var(--detail-soft); box-shadow: inset 0 0 0 1px #b6dfd9; }
-.quote-row > a { grid-area: buy; background: var(--catalog-accent); color: white; font-weight: 600; text-decoration: none; }
+.quote-row .price-history-toggle { grid-area: history; }
+.quote-row .price-history-toggle:is(:hover, :focus-visible, [aria-expanded=true]) { background: var(--detail-soft); box-shadow: inset 0 0 0 1px #b6dfd9; }
+.quote-row > a { grid-area: buy; min-height: 40px; border-radius: 12px; background: var(--catalog-accent); color: white; font-weight: 600; text-decoration: none; }
 .quote-row > a:hover { background: var(--detail-emphasis); }
 .comparison-bar {
   position: fixed; z-index: 20; bottom: calc(12px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
@@ -1309,12 +1313,13 @@
 @media (max-width: 960px) {
   .quote-list { --row-inset: 14px; }
   .compact-catalog .quote-row.shop-offer {
-    grid-template-columns: minmax(0, 1fr) 40px 40px minmax(80px, 1fr); gap: 6px; padding: 14px 0; font-size: 12px;
-    grid-template-areas: 'price price price price' 'spec spec spec spec' 'shop shop shop shop' 'compare history details buy';
+    grid-template-columns: auto 40px minmax(0, 1fr); gap: 6px; padding: 14px 0; font-size: 12px;
+    grid-template-areas: 'price price price' 'spec spec spec' 'shop shop shop' 'compare history buy';
   }
+  .quote-row > a { justify-self: end; width: min(100%, 144px); }
   .quote-price { font-size: 22px; }
   .quote-price > .bulk-note { flex-basis: auto; }
-  .quote-spec strong { font-size: 16px; }
+  .quote-spec .offer-name { font-size: 16px; }
   .quote-shop, .quote-stock { column-gap: 6px; }
   .quote-stock { border: 0; padding: 0; }
   .quote-price, .quote-shop { position: relative; }

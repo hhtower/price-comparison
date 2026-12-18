@@ -160,7 +160,10 @@ test.each(kinds.filter(kind => kind !== 'unclassified'))('%s cards, both dialogs
   await screen.findByText(values[0].name, { selector: '.offer-name' });
   assertOnlyFeature(document.querySelector('.product-page-details'), kind);
   const heading = document.querySelector('.product-page-heading');
-  await within(heading).findByRole('button', { name: `近30天最低 ¥${Number(values[0].price) + 0.25}` });
+  const trend = await within(heading).findByRole('button', { name: '价格走势' });
+  fireEvent.click(trend);
+  expect(await within(heading).findByRole('table')).toHaveTextContent(`¥${Number(values[0].price) + 0.25}`);
+  fireEvent.click(trend);
   fireEvent.click(screen.getByRole('button', { name: '加载更多报价' }));
   await screen.findByText(`已显示全部 ${values.length} 条报价`);
   expect(document.querySelectorAll('.product-page-details .shop-offer')).toHaveLength(values.length);
@@ -174,7 +177,8 @@ test('changing feature clears old quotes, counts, history and facets during load
   window.history.replaceState({}, '', '/products/42/features/account');
   render(<App />);
   await screen.findByText('商家原名0-0', { selector: '.offer-name' });
-  await screen.findByText('¥100.25', { selector: 'strong' });
+  fireEvent.click(await screen.findByRole('button', { name: '价格走势' }));
+  await screen.findByRole('cell', { name: '¥100.25' });
   fireEvent.click(screen.getByRole('button', { name: '筛选', exact: true }));
   fireEvent.change(await screen.findByRole('combobox', { name: '地区' }), { target: { value: '美' } }); expect(screen.getByRole('option', { name: '美区' })).toBeVisible();
   let resume;
@@ -195,7 +199,9 @@ test('changing feature clears old quotes, counts, history and facets during load
   const filters = screen.getByRole('region', { name: '筛选报价' });
   expect(within(filters).queryByRole('checkbox')).not.toBeInTheDocument();
   await screen.findByText('商家原名4-0', { selector: '.offer-name' });
-  await screen.findByText('¥500.25', { selector: 'strong' });
+  const trend = screen.getByRole('button', { name: '价格走势' });
+  if (trend.getAttribute('aria-expanded') === 'false') fireEvent.click(trend);
+  await screen.findByRole('cell', { name: '¥500.25' });
   assertOnlyFeature(document.querySelector('.product-page-details'), 'short_term');
   control.failFacets = false;
   fireEvent.click(within(filters).getByRole('button', { name: '重试筛选' }));

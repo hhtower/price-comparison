@@ -224,7 +224,7 @@ function OfferPrice({ offer, className = '', starting = false, detailed = false 
       : <span aria-label={available ? `${label} ${amount}${hint ? `，${hint}` : ''}` : '暂无报价'}>{amount}</span>}
     {measuredBulk && <span className="offer-price-suffix">/件</span>}
     {detailed && measuredBulk && <small className="bulk-note">{minimum} 件起购{total && <>
-      {' · '}{minimum !== offer.settlementQuantity && `${offer.settlementQuantity} 件`}合计 {total}
+      {' · '}{minimum !== offer.settlementQuantity && `${offer.settlementQuantity} 件`}合计 <strong>{total}</strong>
     </>}</small>}
     {!detailed && total && <span className="offer-listed-price">{offer.settlementQuantity}件合计 {total}</span>}
     {!starting && available && estimated && (detailed
@@ -527,18 +527,14 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, b
   const fullName = offer.name || item.name;
   const details = () => onOfferDetails(offer, item);
   const compare = onCompare && <label className="offer-check"><input type="checkbox" aria-label={`对比报价 ${fullName} ${offer.shop || ''}`} checked={Boolean(checked)} disabled={!checked && comparison.length >= 3} onChange={() => onCompare(offer, item)} />对比</label>;
-  const actions = <>
-    <button type="button" className="offer-details-button" onClick={details} aria-label="商品说明" title={row ? '商品说明' : undefined}>
-      {row ? <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5m0-9v.5" /></svg> : '商品说明'}
-    </button>
-    {offer.productUrl && currentInventory(offer) ? <a href={offer.productUrl} target="_blank" rel="noreferrer" onClick={() => trackUsage('outbound', item.id ? { standardProductId: item.id } : undefined)}>去商家</a> : null}
-  </>;
+  const merchantLink = offer.productUrl && currentInventory(offer) ? <a href={offer.productUrl} target="_blank" rel="noreferrer" onClick={() => trackUsage('outbound', item.id ? { standardProductId: item.id } : undefined)}>去商家</a> : null;
   const stock = Number.isSafeInteger(offer.stockQuantity) && offer.stockQuantity > 0 ? `库存 ${offer.stockQuantity}` : '有货';
   const sales = Number.isSafeInteger(offer.soldCount) && offer.soldCount > 0 ? <span className="offer-sales" title="商家公示商品总销量，仅供参考">已售 {offer.soldCount.toLocaleString('zh-CN')}</span> : null;
   const history = showHistory && offer.productId ? <PriceHistory standardProductId={item.id} productId={String(offer.productId)} currency={offer.currency} quantity={offer.priceStatus === 'verified' ? offer.settlementQuantity : undefined} membershipKinds={membershipKinds} newcomer={newcomer} /> : null;
   if (row) return <article className="shop-offer quote-row">
     <OfferPrice offer={offer} detailed className={`quote-price ${best && offer.priceStatus === 'verified' ? 'best' : ''}`} />
-    <div className="quote-spec"><strong className="offer-name" title={fullName}>{merchantTitle(fullName, item.name)}</strong>
+    <div className="quote-spec">
+      <button type="button" className="offer-name" title={fullName} aria-label={`${fullName}，查看商品说明`} aria-haspopup="dialog" onClick={details}>{merchantTitle(fullName, item.name)}</button>
       <OfferFacts heading={fullName} formatValue={displayPurchaseValue} tags={offer.tags} merchantMinimum={verifiedBulk(offer) ? undefined : offer.merchantMinimum} membershipKind={offer.membershipKind} limit={factLimit} onOpenDetails={details} />
     </div>
     <div className="quote-shop">
@@ -547,7 +543,7 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, b
       {offer.independentShop && <OfferHint className="offer-shop-badge" note="商家独立运营，风险相对更高。付款前请核对商家身份、售后条款和支付保障。">⚠ 自建站</OfferHint>}
       <div className="quote-stock"><span title="采集时库存，实际数量以商家页面为准">{stock}</span>{sales}<small>{formatRelativeTime(offer.capturedAt)}</small></div>
     </div>
-    {compare}{history}{actions}
+    {compare}{history}{merchantLink}
   </article>;
   const rankClass = `rank-${Math.min(rank, 4)}`;
   return (
@@ -565,7 +561,7 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, b
         <OfferFacts formatValue={displayPurchaseValue} tags={offer.tags} merchantMinimum={offer.merchantMinimum} settlementQuantity={offer.settlementQuantity} priceStatus={offer.priceStatus} membershipKind={offer.membershipKind} limit={factLimit} onOpenDetails={() => onOfferDetails(offer, item)} />
         <span className="offer-footer">
           <OfferPrice offer={offer} className={`tile-price ${best && availableOffer(offer) ? 'best' : ''}`} />
-          <span className="offer-actions">{compare}{actions}</span>
+          <span className="offer-actions">{compare}<button type="button" className="offer-details-button" onClick={details}>商品说明</button>{merchantLink}</span>
         </span>
         {history}
       </div>

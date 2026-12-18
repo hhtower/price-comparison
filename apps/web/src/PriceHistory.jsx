@@ -68,6 +68,7 @@ export default function PriceHistory({ standardProductId, productId, currency = 
   if (compact && query.isSuccess && !points.length) return null;
   const minimum = points.length ? formatMoney(Math.min(...points.map(point => Number(point.price))), currency) : null;
   const recordsOnly = (compact || productId) && points.length > 0 && points.length <= 2;
+  const fullCoverage = points.length === query.data?.days;
   const Records = recordsOnly ? 'div' : 'details';
   const individual = Boolean(productId);
   return <section className={`price-history${individual ? ' price-history-individual' : ''}`} aria-label={individual ? '商家报价价格历史' : '商品价格历史'}>
@@ -77,7 +78,7 @@ export default function PriceHistory({ standardProductId, productId, currency = 
     }}>
       {(individual || compact) && <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 4v16h18M7 14l4-5 4 3 6-7" /></svg>}
       {!individual && <>
-        {compact && minimum ? <span className="history-preview">近30天最低 <strong>{minimum}</strong></span> : <span>近30天价格走势</span>}
+        {compact && fullCoverage ? <span className="history-preview">近30天最低 <strong>{minimum}</strong></span> : <span>{compact ? '价格走势' : '近30天价格走势'}</span>}
         <span className="history-disclosure" aria-hidden="true">{!compact && (open ? '收起' : '展开')}</span>
       </>}
     </button>

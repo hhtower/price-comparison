@@ -169,7 +169,7 @@ test.each(['catalog', 'product', 'quote dialog', 'shop dialog'])('attributes mer
   expect(link).toHaveAttribute('href', 'https://private.example/buy');
   expect(events('outbound')).toHaveLength(0);
   clickLink(link);
-  fireEvent.click(screen.getByRole('button', { name: '商品说明', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: /商品说明$/ }));
   fireEvent.click(screen.getByRole('button', { name: '关闭商品说明' }));
   fireEvent.click(within(link.closest('.shop-offer')).getByRole('checkbox', { name: /对比报价/ }));
   if (context === 'product') {

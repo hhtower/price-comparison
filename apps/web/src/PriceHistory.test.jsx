@@ -15,10 +15,10 @@ function response(points) { return Response.json({ currency: 'CNY', days: 30, st
 test('compact history shows a single record without drawing a trend', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => response([point])));
   mount({ compact: true });
-  const toggle = await screen.findByRole('button', { name: '近30天最低 ¥10.3' });
+  const toggle = await screen.findByRole('button', { name: '价格走势' });
   expect(toggle).toHaveAttribute('aria-expanded', 'false');
   fireEvent.click(toggle);
-  expect(screen.getByRole('table')).toHaveTextContent(point.shop);
+  expect(await screen.findByRole('table')).toHaveTextContent(point.shop);
   expect(screen.queryByRole('img')).toBeNull();
 });
 
@@ -26,12 +26,12 @@ test('two compact observations retain the different offers and verification deta
   const other = { ...point, date: '2026-10-15', price: '8', shop: '商铺乙', name: '另一套餐', paymentMethod: '微信' };
   vi.stubGlobal('fetch', vi.fn(async () => response([point, other])));
   mount({ compact: true });
-  const toggle = await screen.findByRole('button', { name: '近30天最低 ¥8' });
+  const toggle = await screen.findByRole('button', { name: '价格走势' });
   expect(screen.queryByRole('table')).toBeNull();
   expect(toggle.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
   expect(toggle).not.toHaveTextContent(/有记录|10-12|10-15/);
   fireEvent.click(toggle);
-  const rows = screen.getAllByRole('row');
+  const rows = await screen.findAllByRole('row');
   expect(rows).toHaveLength(3);
   expect(rows[1].querySelector('details')).not.toHaveAttribute('open');
   expect(rows[1]).toHaveTextContent(/2026-10-12.*¥10.3.*商铺甲.*Alipay/);
@@ -39,13 +39,25 @@ test('two compact observations retain the different offers and verification deta
   expect(screen.queryByRole('img')).toBeNull();
 });
 
+test.each([29, 30])('compact minimum requires full coverage, with %i daily records', async days => {
+  const points = Array.from({ length: days }, (_, index) => ({ ...point,
+    date: new Date(Date.UTC(2026, 8, 16 + index)).toISOString().slice(0, 10), price: String(index + 8) }));
+  vi.stubGlobal('fetch', vi.fn(async () => response(points)));
+  mount({ compact: true });
+  const toggle = screen.getByRole('button');
+  fireEvent.click(toggle);
+  await screen.findByRole('img');
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAccessibleName(days === 30 ? '近30天最低 ¥8' : '价格走势');
+});
+
 test('compact history only shows the trend on demand and joins consecutive observations', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => response([point, { ...point, date: '2026-10-13' }, { ...point, date: '2026-10-15' }])));
   mount({ compact: true });
-  const toggle = await screen.findByRole('button', { name: /近30天最低/ });
+  const toggle = await screen.findByRole('button', { name: '价格走势' });
   expect(toggle.querySelector('line')).toBeNull();
   fireEvent.click(toggle);
-  expect(screen.getByRole('img').querySelectorAll('.price-history-segment')).toHaveLength(1);
+  expect((await screen.findByRole('img')).querySelectorAll('.price-history-segment')).toHaveLength(1);
   expect(screen.getByRole('img')).toHaveTextContent('10-15');
   expect(screen.getByText('查看每日记录').closest('details')).not.toHaveAttribute('open');
 });
