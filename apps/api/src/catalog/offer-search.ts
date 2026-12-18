@@ -23,5 +23,9 @@ export const standardSearchText = sql`lower(normalize(concat_ws(' ', sp.name, sp
 export function wordCondition(word: string, identity: RawBuilder<unknown>, title?: RawBuilder<unknown>, shop?: RawBuilder<unknown>) {
   const term = `%${word.replace(/[\\%_]/gu, '\\$&')}%`;
   const matches = sql`${identity} like lower(${term})`;
-  return title && shop ? sql`(${matches} or lower(normalize(${title}, NFKC)) like lower(${term}) or ${shop} like lower(${term}))` : matches;
+  if (!title || !shop) return matches;
+  const normalized = sql`lower(normalize(${title}, NFKC))`;
+  const searchable = word.startsWith('支持')
+    ? sql`regexp_replace(${normalized}, '(不|未|暂不|暂未)[[:space:]]*支持', '', 'g')` : normalized;
+  return sql`(${matches} or ${searchable} like lower(${term}) or ${shop} like lower(${term}))`;
 }

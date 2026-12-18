@@ -826,7 +826,8 @@ describe('membership catalog features share standard identities', { skip: !proce
         ['top_up', 'top_up', 200, 60], ['top_up_half_price', 'top_up_half_price', 80, 60], ['rental', 'rental', 10, 90],
         ['short_term', 'short_term', 50, 120], ['unknown', null, 1, 120],
       ] as const) {
-        const name = `Original merchant quote ${merchant}/${key}${merchant === 0 ? ' 长效' : ''}`;
+        const capability = ['支持离线', '不支持离线', '暂不支持离线', '未支持离线', '不支持同步 支持离线'][merchant];
+        const name = `Original merchant quote ${merchant}/${key}${merchant === 0 ? ' 长效' : ''} ${capability}`;
         const source = await db.insertInto('products').values({ shop_id: shop.id, external_id: key, name,
           normalized_key: `${merchant}/${key}`, url: `https://scoped${merchant}.invalid/${key}`,
         }).returning('id').executeTakeFirstOrThrow();
@@ -880,6 +881,10 @@ describe('membership catalog features share standard identities', { skip: !proce
         checkOffer(detailKind === 'shops' ? entry.offer : entry, samples.filter(sample => sample.kind === membershipKind && sample.name.includes('长效')));
         assert.deepEqual((await read('', { ...scope, q: 'ChatGPT Scoped 长效' })).items, page.items);
         assert.equal((await read('', { ...scope, q: '长效%' })).total, 0);
+        const positive = await read('', { ...scope, q: '支持离线' });
+        assert.equal(positive.offerTotal, 2);
+        assert.equal(positive.items[0].detail.total, 2);
+        assert.equal((await read('', { ...scope, q: '不支持离线' })).offerTotal, 2);
       }
       for (const kind of [...groups, ...groups.toReversed()]) {
         const expected = samples.filter(sample => sample.kind === kind);

@@ -28,10 +28,9 @@ test('two compact observations retain the different offers and verification deta
   mount({ compact: true });
   const toggle = await screen.findByRole('button', { name: /近30天最低.*¥8.*2 天有记录/ });
   expect(screen.queryByRole('table')).toBeNull();
-  expect(toggle.querySelectorAll('circle')).toHaveLength(2);
-  expect(toggle.querySelector('line[stroke-width="2"]')).toBeNull();
-  fireEvent.pointerEnter(toggle.querySelector('g'));
+  expect(toggle.querySelector('svg')).toBeNull();
   expect(toggle).toHaveTextContent('10-12 · ¥10.3');
+  expect(toggle).toHaveTextContent('10-15 · ¥8');
   fireEvent.click(toggle);
   const rows = screen.getAllByRole('row');
   expect(rows).toHaveLength(3);
@@ -113,6 +112,14 @@ test('loads aggregate daily history with purchase conditions and accessible data
   expect(screen.getByRole('table', { name: '每日价格记录' })).toHaveTextContent('¥2');
   expect(screen.getByRole('table')).toHaveTextContent('按5件实测');
   expect(screen.getByRole('table')).toHaveTextContent('5件起购会员');
+});
+
+test('a single merchant observation opens directly as a dated record', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => response([point])));
+  mount({ productId: '9', quantity: 1 });
+  fireEvent.click(screen.getByText('价格历史'));
+  expect(await screen.findByRole('table')).toHaveTextContent(/2026-10-12.*¥10.3/);
+  expect(screen.queryByRole('img')).toBeNull();
 });
 
 test('fetches individual history only when expanded and does not join changed conditions or missing days', async () => {

@@ -28,9 +28,9 @@ function HistoryPreview({ points, currency, startDate }) {
         const previous = positions[index - 1];
         const position = offset(day);
         return <g key={points[index].date} onPointerEnter={() => setHovered(index)} onPointerLeave={() => setHovered(null)}>
-          {points.length > 2 && previous?.day === day - 1 && <line x1={offset(previous.day)} y1={previous.height} x2={position} y2={height} stroke="currentColor" strokeWidth="2" />}
+          {previous?.day === day - 1 && <line x1={offset(previous.day)} y1={previous.height} x2={position} y2={height} stroke="currentColor" strokeWidth="2" />}
           <line x1={position} y1={height} x2={position} y2="30" stroke="currentColor" strokeOpacity=".2" strokeWidth="3" />
-          <circle cx={position} cy={height} r={index === hovered || points.length <= 2 ? 4 : 2.5} fill="currentColor" />
+          <circle cx={position} cy={height} r={index === hovered ? 4 : 2.5} fill="currentColor" />
           <rect x={`${day / 30 * 100}%`} width="3.333%" height="32" fill="transparent" />
         </g>;
       })}
@@ -98,7 +98,7 @@ export default function PriceHistory({ standardProductId, productId, currency = 
   const points = query.data?.points || [];
   if (compact && query.isSuccess && !points.length) return null;
   const minimum = points.length ? formatMoney(Math.min(...points.map(point => Number(point.price))), currency) : null;
-  const recordsOnly = compact && points.length > 0 && points.length <= 2;
+  const recordsOnly = (compact || productId) && points.length > 0 && points.length <= 2;
   const Records = recordsOnly ? 'div' : 'details';
   const individual = Boolean(productId);
   return <section className={`price-history${individual ? ' price-history-individual' : ''}`} aria-label={individual ? '商家报价价格历史' : '商品价格历史'}>
@@ -108,7 +108,8 @@ export default function PriceHistory({ standardProductId, productId, currency = 
     }}>
       {compact && minimum ? <>
         <span className="history-preview">近30天最低 <strong>{minimum}</strong><small>{points.length} 天有记录</small></span>
-        {!open && <HistoryPreview points={points} currency={currency} startDate={query.data.startDate} />}
+        {!open && (recordsOnly ? <span className="history-dates">{points.map(point => <span key={point.date}><time dateTime={point.date}>{point.date.slice(5)}</time> · <b>{formatMoney(point.price, currency)}</b></span>)}</span>
+          : <HistoryPreview points={points} currency={currency} startDate={query.data.startDate} />)}
       </>
         : <span>{individual ? '价格历史' : '近30天价格走势'}</span>}
       <span className="history-disclosure" aria-hidden="true">{open ? '收起' : compact ? '详情' : '展开'}</span>
@@ -116,8 +117,8 @@ export default function PriceHistory({ standardProductId, productId, currency = 
     {open ? <div id={id} className="price-history-content">
       {query.isPending ? <p role="status">正在加载价格历史…</p> : query.isError ? <div role="alert">价格历史加载失败 <button type="button" className="text-button" onClick={() => query.refetch()}>重试</button></div>
         : !points.length ? <p>{quantity ? '近30天暂无同条件的已核验价格。' : '近30天暂无已记录的结算价格，后续核验后会逐步积累。'}</p> : <>
-          {quantity && !recordsOnly && <p>{compact ? `同规格、同支付 · ${quantity} 件 · 缺失留空` : `按当前最低价的规格和支付方式比较，每次购买 ${quantity} 件。缺少核验记录的日期留空。`}</p>}
-          {!compact && <div className="price-history-summary"><span>记录内最低 <strong>{minimum}</strong></span><span>{points.length} 天有记录 · {currency}</span></div>}
+          {quantity && !recordsOnly && <p>{individual ? `按 ${quantity} 件实测` : compact ? `同规格、同支付 · ${quantity} 件 · 缺失留空` : `按当前最低价的规格和支付方式比较，每次购买 ${quantity} 件。缺少核验记录的日期留空。`}</p>}
+          {!compact && !recordsOnly && <div className="price-history-summary"><span>记录内最低 <strong>{minimum}</strong></span><span>{points.length} 天有记录 · {currency}</span></div>}
           {!recordsOnly && <HistoryChart points={points} currency={currency} individual={individual} startDate={query.data.startDate} endDate={query.data.endDate} wide={wide} />}
           <Records className={recordsOnly ? 'history-observations' : 'price-history-records'}>{!recordsOnly && <summary>查看每日记录</summary>}<div className="price-history-table"><table aria-label="每日价格记录">
             <thead><tr><th scope="col">日期</th><th scope="col">最低单价</th><th scope="col">对应报价与条件</th></tr></thead>

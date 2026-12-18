@@ -171,11 +171,16 @@ test.each(['catalog', 'product', 'quote dialog', 'shop dialog'])('attributes mer
   clickLink(link);
   fireEvent.click(screen.getByRole('button', { name: '商品说明', exact: true }));
   fireEvent.click(screen.getByRole('button', { name: '关闭商品说明' }));
-  fireEvent.click(within(link.closest('.shop-tile')).getByRole('checkbox', { name: /对比报价/ }));
-  fireEvent.click(screen.getAllByRole('button', { name: '对比（1）' })[0]);
+  fireEvent.click(within(link.closest('.shop-offer')).getByRole('checkbox', { name: /对比报价/ }));
+  if (context === 'product') {
+    fireEvent.click(screen.getByRole('button', { name: '加载更多报价' }));
+    await waitFor(() => expect(screen.getAllByRole('checkbox', { name: /对比报价/ })).toHaveLength(2));
+    fireEvent.click(screen.getAllByRole('checkbox', { name: /对比报价/ })[1]);
+  }
+  fireEvent.click(screen.getAllByRole('button', { name: context === 'product' ? '开始对比' : '对比（1）' })[0]);
   const comparison = within(screen.getByRole('dialog', { name: '报价对比' }));
-  clickLink(comparison.getByRole('link', { name: '去商家' }));
-  fireEvent.click(comparison.getByRole('button', { name: '商品说明' }));
+  clickLink(comparison.getAllByRole('link', { name: '去商家' })[0]);
+  fireEvent.click(comparison.getAllByRole('button', { name: '商品说明' })[0]);
   expect(events('outbound')).toEqual([
     expect.objectContaining({ standardProductId: product.id }), expect.objectContaining({ standardProductId: product.id }),
   ]);

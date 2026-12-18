@@ -131,7 +131,7 @@ test.each(kinds.filter(kind => kind !== 'unclassified'))('%s cards, both dialogs
   const first = modal.getByText(values[0].name, { selector: '.offer-name' }).closest('.shop-offer');
   expect(within(first).getByLabelText(/^结算价/)).toHaveTextContent(`¥${values[0].price}`);
   fireEvent.click(within(first).getByRole('button', { name: /价格历史/ }));
-  await within(first).findByText(`¥${Number(values[0].price) + 0.5}`, { selector: 'strong' });
+  await within(first).findByText(`¥${Number(values[0].price) + 0.5}`, { selector: 'td' });
   expect(requests.some(url => url.searchParams.get('productId') === values[0].productId
     && url.searchParams.get('membershipKind') === kind)).toBe(true);
   fireEvent.click(within(first).getByRole('button', { name: '商品说明' }));
