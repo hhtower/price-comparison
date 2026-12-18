@@ -22,6 +22,18 @@ test('compact history shows a single record without drawing a trend', async () =
   expect(screen.queryByRole('img')).toBeNull();
 });
 
+test('two compact observations retain the different offers and verification details', async () => {
+  const other = { ...point, date: '2026-10-15', price: '8', shop: '商铺乙', name: '另一套餐', paymentMethod: '微信' };
+  vi.stubGlobal('fetch', vi.fn(async () => response([point, other])));
+  mount({ compact: true });
+  fireEvent.click(await screen.findByRole('button', { name: /近30天最低.*¥8.*2 天有记录/ }));
+  const rows = screen.getAllByRole('row');
+  expect(rows).toHaveLength(3);
+  expect(rows[1]).toHaveTextContent(/2026-10-12.*¥10.3.*商铺甲.*Alipay/);
+  expect(rows[2]).toHaveTextContent(/2026-10-15.*¥8.*商铺乙.*另一套餐.*微信/);
+  expect(screen.queryByRole('img')).toBeNull();
+});
+
 test('pointer activation clears the history focus ring while keyboard activation keeps focus', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => response([])));
   mount();

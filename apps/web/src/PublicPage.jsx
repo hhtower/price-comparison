@@ -822,11 +822,11 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
       {loading ? <p role="status" className="detail-loading">正在加载{label}…</p> : error ? <div role="alert" className="catalog-error"><span>报价加载失败，请重试</span><button type="button" onClick={() => detailQuery.refetch()}>重试</button></div> : !visible.length ? standalone ? (
         <div className="product-no-quotes">
           <svg viewBox="0 0 128 90" width="128" height="90" fill="none" aria-hidden="true">
-            <ellipse cx="64" cy="79" rx="53" ry="6" fill="#e5efff" />
-            <rect x="24" y="17" width="72" height="57" rx="10" fill="#dae8ff" transform="rotate(-9 24 17)" />
-            <rect x="30" y="16" width="72" height="60" rx="10" fill="white" stroke="#92b9ff" strokeWidth="2" />
-            <path d="M43 33h31M43 44h19M43 55h12" stroke="#87adf7" strokeWidth="4" strokeLinecap="round" />
-            <circle cx="86" cy="54" r="16" fill="#eff6ff" stroke="currentColor" strokeWidth="4" />
+            <ellipse cx="64" cy="79" rx="53" ry="6" fill="var(--detail-soft)" />
+            <rect x="24" y="17" width="72" height="57" rx="10" fill="currentColor" opacity=".16" transform="rotate(-9 24 17)" />
+            <rect x="30" y="16" width="72" height="60" rx="10" fill="white" stroke="currentColor" strokeOpacity=".45" strokeWidth="2" />
+            <path d="M43 33h31M43 44h19M43 55h12" stroke="currentColor" opacity=".5" strokeWidth="4" strokeLinecap="round" />
+            <circle cx="86" cy="54" r="16" fill="var(--detail-soft)" stroke="currentColor" strokeWidth="4" />
             <path d="m98 66 11 11M80 54h12" stroke="currentColor" strokeWidth="4" strokeLinecap="round" />
           </svg>
           <strong role="status">没有匹配的{label}</strong>
