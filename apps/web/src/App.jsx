@@ -63,7 +63,7 @@ export default function App({ catalogPage }) {
   return <>
     {route === 'guide' ? <PurchaseGuidePage /> : route === 'tools' ? <QualityToolsPage referenceRef={setReferenceTarget} />
       : <PublicPage catalogPage={catalog} productId={route.startsWith('/products/') ? productRoute?.[1] || route.slice('/products/'.length) : undefined} membershipKind={membershipKind} invalidProductRoute={invalidProductRoute} onPlatformChange={setCatalogPlatform} assistantEnabled={assistantEnabled} referenceRef={setReferenceTarget} />}
-    {route !== 'guide' && <OfficialReference target={referenceTarget} />}
+    {route !== 'guide' && !catalog && <OfficialReference target={referenceTarget} />}
     <AssistantWidget catalogPlatform={route === 'public' ? catalogPlatform : null} onEnabledChange={setAssistantEnabled} />
   </>;
 }
