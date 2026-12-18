@@ -159,7 +159,8 @@ test.each(kinds.filter(kind => kind !== 'unclassified'))('%s cards, both dialogs
   checkHint(within(document.querySelector('.product-page-details')));
   await screen.findByText(values[0].name, { selector: '.offer-name' });
   assertOnlyFeature(document.querySelector('.product-page-details'), kind);
-  await within(screen.getByRole('region', { name: '商品价格历史' })).findByText(`¥${Number(values[0].price) + 0.25}`, { selector: 'strong' });
+  const heading = document.querySelector('.product-page-heading');
+  await within(heading).findByRole('button', { name: `近30天最低 ¥${Number(values[0].price) + 0.25}` });
   fireEvent.click(screen.getByRole('button', { name: '加载更多报价' }));
   await screen.findByText(`已显示全部 ${values.length} 条报价`);
   expect(document.querySelectorAll('.product-page-details .shop-offer')).toHaveLength(values.length);

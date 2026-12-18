@@ -8,37 +8,6 @@ function sameConditions(a, b) {
     && a.quantity === b.quantity && a.paymentMethod === b.paymentMethod;
 }
 
-function HistoryPreview({ points, currency, startDate }) {
-  const [hovered, setHovered] = useState(null);
-  const prices = points.map(point => Number(point.price));
-  const low = Math.min(...prices);
-  const high = Math.max(...prices);
-  const start = Date.parse(startDate);
-  if (!Number.isFinite(start)) return null;
-  const positions = points.map((point, index) => ({
-    day: (Date.parse(point.date) - start) / 86400000,
-    height: high === low ? 16 : 5 + 22 * (high - prices[index]) / (high - low),
-  }));
-  const offset = day => `${(day + 0.5) / 30 * 100}%`;
-  return <span className="history-spark" aria-hidden="true" onPointerLeave={() => setHovered(null)}>
-    <svg width="100%" height="32" fill="none">
-      <line x2="100%" y1="30" y2="30" stroke="var(--catalog-line)" />
-      {Array.from({ length: 30 }, (_, day) => <line key={day} x1={offset(day)} x2={offset(day)} y1="27" y2="30" stroke="var(--catalog-line)" />)}
-      {positions.map(({ day, height }, index) => {
-        const previous = positions[index - 1];
-        const position = offset(day);
-        return <g key={points[index].date} onPointerEnter={() => setHovered(index)} onPointerLeave={() => setHovered(null)}>
-          {previous?.day === day - 1 && <line x1={offset(previous.day)} y1={previous.height} x2={position} y2={height} stroke="currentColor" strokeWidth="2" />}
-          <line x1={position} y1={height} x2={position} y2="30" stroke="currentColor" strokeOpacity=".2" strokeWidth="3" />
-          <circle cx={position} cy={height} r={index === hovered ? 4 : 2.5} fill="currentColor" />
-          <rect x={`${day / 30 * 100}%`} width="3.333%" height="32" fill="transparent" />
-        </g>;
-      })}
-    </svg>
-    {points[hovered] && <span style={{ left: `clamp(60px, ${offset(positions[hovered].day)}, 100% - 60px)` }}>{points[hovered].date.slice(5)} · {formatMoney(points[hovered].price, currency)}</span>}
-  </span>;
-}
-
 function HistoryChart({ points, currency, individual, startDate, endDate, wide }) {
   const start = Date.parse(startDate);
   const end = Date.parse(endDate);
@@ -106,11 +75,9 @@ export default function PriceHistory({ standardProductId, productId, currency = 
       setOpen(value => !value);
       if (event.detail > 0) event.currentTarget.blur();
     }}>
-      {individual ? <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 4v16h18M7 14l4-5 4 3 6-7" /></svg> : <>
-        {compact && minimum ? <>
-          <span className="history-preview">近30天最低 <strong>{minimum}</strong></span>
-          {!open && !recordsOnly && <HistoryPreview points={points} currency={currency} startDate={query.data.startDate} />}
-        </> : <span>近30天价格走势</span>}
+      {(individual || compact) && <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 4v16h18M7 14l4-5 4 3 6-7" /></svg>}
+      {!individual && <>
+        {compact && minimum ? <span className="history-preview">近30天最低 <strong>{minimum}</strong></span> : <span>近30天价格走势</span>}
         <span className="history-disclosure" aria-hidden="true">{!compact && (open ? '收起' : '展开')}</span>
       </>}
     </button>

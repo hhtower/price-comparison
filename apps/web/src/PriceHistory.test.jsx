@@ -28,7 +28,7 @@ test('two compact observations retain the different offers and verification deta
   mount({ compact: true });
   const toggle = await screen.findByRole('button', { name: '近30天最低 ¥8' });
   expect(screen.queryByRole('table')).toBeNull();
-  expect(toggle.querySelector('svg')).toBeNull();
+  expect(toggle.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
   expect(toggle).not.toHaveTextContent(/有记录|10-12|10-15/);
   fireEvent.click(toggle);
   const rows = screen.getAllByRole('row');
@@ -39,13 +39,13 @@ test('two compact observations retain the different offers and verification deta
   expect(screen.queryByRole('img')).toBeNull();
 });
 
-test('compact trend joins only consecutive observations and expands the full chart', async () => {
+test('compact history only shows the trend on demand and joins consecutive observations', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => response([point, { ...point, date: '2026-10-13' }, { ...point, date: '2026-10-15' }])));
   mount({ compact: true });
   const toggle = await screen.findByRole('button', { name: /近30天最低/ });
-  expect(toggle.querySelectorAll('line[stroke-width="2"]')).toHaveLength(1);
-  expect(toggle.innerHTML).not.toMatch(/NaN|Infinity/);
+  expect(toggle.querySelector('line')).toBeNull();
   fireEvent.click(toggle);
+  expect(screen.getByRole('img').querySelectorAll('.price-history-segment')).toHaveLength(1);
   expect(screen.getByRole('img')).toHaveTextContent('10-15');
   expect(screen.getByText('查看每日记录').closest('details')).not.toHaveAttribute('open');
 });

@@ -57,7 +57,8 @@ test('compact product page hides site navigation and appends quotes until all ar
   expect(screen.queryByRole('button', { name: '重置' })).toBeNull();
   expect(controls.querySelector('.dialog-header')).toBeNull();
   expect(controls).toContainElement(screen.getByRole('button', { name: '官网正价参考' }));
-  expect(screen.getByRole('heading', { level: 1, name: product.name }).querySelector('.product-platform-icon')).toHaveAttribute('alt', '');
+  expect(controls.querySelector('.product-platform-icon')).toHaveAttribute('alt', '');
+  expect(screen.getByRole('button', { name: '全部报价' })).toHaveTextContent('全部报价25');
   expect(document.querySelector('.shop-offer .product-platform-icon')).toBeNull();
   expect(calls.some(({ url }) => url.pathname === '/api/catalog/coverage')).toBe(false);
   await act(async () => virtual.endReached());

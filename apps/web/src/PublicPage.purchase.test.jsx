@@ -219,7 +219,11 @@ test('feature filters stay in the filter panel and apply to history too', async 
   const feature = { name: 'supported_feature', value: '离线' };
   const calls = mockApi({ pair: true, tags: [feature], facets: [feature] });
   await renderWithOffers();
-  expect((await screen.findAllByRole('article')).map(card => card.querySelector('.offer-rank').textContent)).toEqual(['1', '2']);
+  const rows = await screen.findAllByRole('article');
+  expect(rows).toHaveLength(2);
+  expect(document.querySelector('.quote-row .offer-rank')).toBeNull();
+  expect(rows[0].querySelector('.quote-price')).toHaveClass('best');
+  expect(rows[1].querySelector('.quote-price')).not.toHaveClass('best');
   expect(screen.queryByRole('button', { name: '支持离线' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '筛选' }));
   fireEvent.click(await screen.findByRole('checkbox', { name: /离线/ }));
@@ -459,13 +463,26 @@ test.each(['personal', 'enterprise'])('shows duration in cards and comparison wh
   expect(within(row).getByRole('cell')).toHaveTextContent('1个月');
 });
 
+test('a similar model number does not split the merchant title', async () => {
+  window.history.replaceState({}, '', '/products/42');
+  const offerName = `${product.name}2 月付`;
+  mockApi({ offerName });
+  await renderWithOffers();
+  const heading = within(await screen.findByRole('article')).getByTitle(offerName);
+  expect(heading.textContent).toBe(offerName);
+  expect(heading.querySelector('.quote-prefix')).toBeNull();
+});
+
 test('detail rows keep the full merchant title and only add missing facts', async () => {
   window.history.replaceState({}, '', '/products/42');
   const offerName = `${product.name} 个人月付 【支持离线】`;
   mockApi({ offerName, tags: [{ name: 'supported_feature', value: '离线' }, { name: 'duration', value: 30 }, { name: 'region', value: 'us' }] });
   await renderWithOffers();
   const card = within(await screen.findByRole('article'));
-  expect(card.getByText(offerName, { selector: '.offer-name' })).toHaveAttribute('title', offerName);
+  const heading = card.getByTitle(offerName);
+  expect(heading.textContent).toBe(offerName);
+  expect(heading.querySelector('.quote-prefix')).toHaveTextContent(product.name);
+  expect(card.getByRole('button', { name: '商品说明' })).not.toHaveTextContent('商品说明');
   expect(card.getByLabelText('商品标签')).toHaveTextContent(/^美区$/);
   fireEvent.click(card.getByRole('button', { name: '商品说明' }));
   expect(screen.getByRole('dialog')).toHaveTextContent(offerName);
