@@ -533,6 +533,23 @@ test('product quote pages have unique canonicals and crawlable previous and next
   }
 });
 
+test('a separate catalog page owns its canonical, pagination and trailing slash', async t => {
+  const cursor = encodeCatalogCursor({ sortOrder: 0n, standardProductId: 42n });
+  const server = setup(t, { renderHome: () => '<h1>首页</h1>',
+    catalogPage: { path: '/catalog', title: '商品目录', description: '按平台浏览' },
+    getCatalog: async () => ({ ...page, nextCursor: cursor }) });
+  assert.doesNotMatch((await server.inject('/')).body, /ChatGPT Plus/);
+  const response = await server.inject('/catalog?sort=price');
+  assert.equal(response.statusCode, 200);
+  const document = new JSDOM(response.body).window.document;
+  assert.equal(document.title, '商品目录');
+  assert.equal(document.querySelector('link[rel=canonical]')?.getAttribute('href'), 'https://price.yufu.pub/catalog');
+  assert.equal(document.querySelector('a[rel=next]')?.getAttribute('href'), '/catalog?cursor=' + encodeURIComponent(cursor));
+  assert.equal((await server.inject('/catalog/?sort=price')).headers.location, '/catalog?sort=price');
+  assert.equal((await server.inject('/catalog?cursor=bad')).statusCode, 404);
+  assert.match((await server.inject('/sitemap.xml')).body, /pub\/catalog<\/loc>/);
+});
+
 test('custom home owns the root for every query without invoking the catalog', async t => {
   const cursor = encodeCatalogCursor({ sortOrder: 0n, standardProductId: 42n });
   let renders = 0;

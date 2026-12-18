@@ -23,7 +23,7 @@ import {
 const DEFAULT_PORT = 3000;
 const DEFAULT_BODY_LIMIT = 1_048_576;
 
-export async function createApp({ renderHome }: Pick<PublicPagesOptions, 'renderHome'> = {}): Promise<NestFastifyApplication> {
+export async function createApp({ renderHome, catalogPage }: Pick<PublicPagesOptions, 'renderHome' | 'catalogPage'> = {}): Promise<NestFastifyApplication> {
   const adapter = new FastifyAdapter({ logger: true, bodyLimit: DEFAULT_BODY_LIMIT });
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
@@ -62,6 +62,7 @@ export async function createApp({ renderHome }: Pick<PublicPagesOptions, 'render
   if (existsSync(resolve(clientRoot, 'index.html'))) {
     registerPublicPages(adapter, {
       renderHome,
+      catalogPage,
       template: readFileSync(resolve(clientRoot, 'index.html'), 'utf8'),
       siteUrl: process.env.PUBLIC_SITE_URL,
       getCatalog: input => app.get(CatalogService).getCatalog(input ?? { limit: 20 }),

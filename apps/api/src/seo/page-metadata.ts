@@ -36,9 +36,11 @@ export function productPagePath(id: string, page = 1, membershipKind?: Membershi
   return '/products/' + id + (membershipKind ? '/features/' + membershipKind : '') + (page > 1 ? '?page=' + page : '');
 }
 
-export function catalogPageMetadata(cursor?: string) {
-  return { ...PAGE_METADATA.public, path: cursor ? '/?cursor=' + encodeURIComponent(cursor) : '/',
-    title: cursor ? 'AI 商品价格比较（目录续页） - ' + SITE_NAME : PAGE_METADATA.public.title };
+export function catalogPageMetadata(cursor?: string, page?: { path: string; title: string; description: string }) {
+  const base = page ?? PAGE_METADATA.public;
+  if (!cursor) return base;
+  return { ...base, path: base.path + '?cursor=' + encodeURIComponent(cursor),
+    title: page ? page.title + '（目录续页）' : 'AI 商品价格比较（目录续页） - ' + SITE_NAME };
 }
 
 export function productPageMetadata(product: Pick<PublicCatalogProduct, 'id' | 'name' | 'identity'>, page = 1, membershipKind?: MembershipGroup) {

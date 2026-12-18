@@ -112,8 +112,21 @@ function catalogParams(search, platform, selectedTags, standardProductId = '', n
   return params;
 }
 
-function readCatalogLocation(params = new URLSearchParams(window.location.search)) {
-  const mode = readBrowsingMode();
+const preferenceKeys = ['platform', 'sort', 'tag', 'membershipKind', 'standardProductId'];
+
+function catalogPreferences(params) {
+  return new URLSearchParams([...params].filter(([key]) => preferenceKeys.includes(key)));
+}
+
+function initialCatalogParams(catalogPage) {
+  const params = new URLSearchParams(window.location.search);
+  if (!catalogPage?.preferencesKey || params.size || window.history.state?.catalogNewcomer !== undefined) return params;
+  try { return catalogPreferences(new URLSearchParams(localStorage.getItem(catalogPage.preferencesKey) || '')); }
+  catch { return params; }
+}
+
+function readCatalogLocation(params, catalogPage) {
+  const mode = catalogPage ? 'browse' : readBrowsingMode();
   const explicitMode = ['true', 'false'].includes(params.get('newcomer'));
   let invalidFilters = params.has('warrantyDaysMin');
   const tags = params.getAll('tag').slice(0, 50).flatMap(value => {
@@ -128,7 +141,7 @@ function readCatalogLocation(params = new URLSearchParams(window.location.search
     sort: ['price', 'updated', 'sales'].includes(params.get('sort')) ? params.get('sort') : 'default',
     tags: new Set(tags), invalidFilters, product: params.get('standardProductId') || '', cursor: params.get('cursor') || '',
     membershipKinds: MEMBERSHIP_GROUPS.filter(kind => params.getAll('membershipKind').includes(kind)),
-    newcomer: explicitMode ? params.get('newcomer') === 'true'
+    newcomer: catalogPage ? false : explicitMode ? params.get('newcomer') === 'true'
       : params.has('cursor') ? false
         : typeof window.history.state?.catalogNewcomer === 'boolean' ? window.history.state.catalogNewcomer : mode === 'newcomer' };
 }
@@ -877,7 +890,7 @@ const CatalogList = memo(function CatalogList({ items, activeTagLabels, onOpenDe
   return <div className="catalog-list-surface"><Virtuoso useWindowScroll data={items} computeItemKey={catalogItemKey} itemContent={renderItem} endReached={onEndReached} totalListHeightChanged={onHeightChanged} increaseViewportBy={CATALOG_OVERSCAN} /></div>;
 });
 
-function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatformChange, assistantEnabled, referenceRef, restoreCatalogScroll }) {
+function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductRoute, onPlatformChange, assistantEnabled, referenceRef, restoreCatalogScroll }) {
   usePageAnalytics('catalog');
   const [loadedProductId, setLoadedProductId] = useState(null);
   useEffect(() => {
@@ -893,7 +906,7 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
   }, [loadedProductId]);
   const requestedProductPage = publicPageNumber(new URLSearchParams(window.location.search).getAll('page'));
   const invalidProductPage = Boolean(productId && requestedProductPage === null);
-  const [initial] = useState(readCatalogLocation);
+  const [initial] = useState(() => readCatalogLocation(initialCatalogParams(catalogPage), catalogPage));
   const [restorePosition] = useState(() => {
     const saved = window.history.state?.catalogScroll;
     const historyNavigation = window.performance.getEntriesByType?.('navigation')?.[0]?.type === 'back_forward';
@@ -903,10 +916,10 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
   const scrollRestored = useRef(false);
   const [newcomer, setNewcomer] = useState(initial.newcomer);
   useEffect(() => {
-    if (productId) return;
+    if (productId || catalogPage) return;
     try { localStorage.setItem(BROWSING_MODE_KEY, newcomer ? 'newcomer' : 'browse'); }
     catch { /* Storage restrictions should not prevent browsing. */ }
-  }, [newcomer, productId]);
+  }, [newcomer, productId, catalogPage]);
   const [query, setQuery] = useState(initial.query);
   const [search, setSearch] = useState(initial.query);
   const pendingSearch = useRef(null);
@@ -992,7 +1005,7 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
 
   const queryClient = useQueryClient();
   const coverageQuery = useQuery({
-    queryKey: ['catalog-coverage'], staleTime: 5_000, enabled: !productId,
+    queryKey: ['catalog-coverage'], staleTime: 5_000, enabled: !productId && !catalogPage,
     queryFn: ({ signal }) => fetchCatalog('/api/catalog/coverage', signal),
   });
   const lookupProductId = productId || selectedProduct;
@@ -1034,7 +1047,7 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
   const unfilteredCatalog = !search && platform === '全部' && !selectedTags.size && !selectedProduct && !newcomer && !membershipKinds.length && sort === 'default';
   const startCursor = unfilteredCatalog ? cursor : '';
   useEffect(() => {
-    if (productId || !membershipReady || window.location.pathname !== '/') return;
+    if (productId || !membershipReady || (window.location.pathname.replace(/\/$/, '') || '/') !== (catalogPage?.path ?? '/')) return;
     const next = new URL(window.location.href);
     for (const key of ['q', 'platform', 'tag', 'warrantyDaysMin', 'sort', 'standardProductId', 'newcomer', 'cursor', 'membershipKind']) next.searchParams.delete(key);
     if (startCursor) next.searchParams.set('cursor', startCursor);
@@ -1045,7 +1058,8 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
     next.searchParams.delete('membershipKind');
     if (!selectedNonAi) for (const kind of membershipKinds) next.searchParams.append('membershipKind', kind);
     if (sort !== 'default') next.searchParams.set('sort', sort);
-    if (newcomer || new URLSearchParams(window.location.search).has('newcomer')) next.searchParams.set('newcomer', String(effectiveNewcomer));
+    if (catalogPage) next.searchParams.delete('newcomer');
+    else if (newcomer || new URLSearchParams(window.location.search).has('newcomer')) next.searchParams.set('newcomer', String(effectiveNewcomer));
     const historyState = { ...window.history.state, catalogNewcomer: newcomer };
     if (next.href !== window.location.href) {
       window.history[locationReady.current ? 'pushState' : 'replaceState'](historyState, '', next);
@@ -1053,11 +1067,15 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
       window.history.replaceState(historyState, '', next);
     }
     locationReady.current = true;
-    updatePageMetadata('public');
-  }, [request, sort, productId, newcomer, effectiveNewcomer, search, membershipKinds, selectedNonAi, membershipReady, startCursor, unfilteredCatalog, cursor]);
+    updatePageMetadata(catalogPage ?? 'public');
+    if (catalogPage?.preferencesKey && !startCursor) {
+      try { localStorage.setItem(catalogPage.preferencesKey, catalogPreferences(next.searchParams).toString()); }
+      catch { return; }
+    }
+  }, [catalogPage, request, sort, productId, newcomer, effectiveNewcomer, search, membershipKinds, selectedNonAi, membershipReady, startCursor, unfilteredCatalog, cursor]);
   useEffect(() => {
     const restore = () => {
-      const value = readCatalogLocation();
+      const value = readCatalogLocation(new URLSearchParams(window.location.search), catalogPage);
       pendingSearch.current = null;
       setSelectedProduct(value.product); setDraftProduct(value.product);
       setQuery(value.query); setSearch(value.query); setPlatform(value.platform); setSort(value.sort);
@@ -1069,7 +1087,7 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
     };
     window.addEventListener('popstate', restore);
     return () => window.removeEventListener('popstate', restore);
-  }, []);
+  }, [catalogPage]);
   const catalogQuery = useInfiniteQuery({
     queryKey: ['catalog', request, sort, startCursor],
     enabled: !productId && membershipReady,
@@ -1252,7 +1270,7 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
   return (
     <main className={`public-layout compact-catalog${productId ? ' product-detail-layout' : ''}`}>
       {!productId ? <>
-      <header ref={brandHeader} className="site-header community-header">
+      {!catalogPage && <header ref={brandHeader} className="site-header community-header">
         <div className="brand-block"><div className="public-brand-row"><Brand /><CatalogCoverage data={coverageQuery.data} /></div></div>
         <div className="public-header-actions">
           <span className="community-links">
@@ -1294,7 +1312,7 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
           <span aria-hidden="true">·</span>
           <PurchaseGuideLink>选购指南 →</PurchaseGuideLink>
         </div>
-      </header>
+      </header>}
       <div ref={catalogToolbar} className="catalog-sticky-header">
       <section className="search-panel" aria-label="搜索和筛选">
         <div className="catalog-search-row">
@@ -1308,7 +1326,7 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
           {desktopFilters ? <div className="platform-tabs" role="group" aria-label="商品平台">{platforms.map((item) => <button key={item} type="button" aria-pressed={item === platform} className={item === platform ? 'active' : ''} onClick={() => changePlatform(item)}>{displayPlatform(item)}</button>)}</div>
             : <button type="button" className={`platform-picker-trigger${platform !== '全部' ? ' has-selection' : ''}`} aria-label={`选择平台：${platformLabel}`} aria-haspopup="dialog" aria-expanded={platformPickerOpen} aria-controls="catalog-platform-picker" onClick={() => setPlatformPickerOpen(true)}><span>{platformLabel}</span><span className="filter-chevron" aria-hidden="true" /></button>}
           <div className="catalog-actions">
-            <label className="catalog-newcomer-toggle"><input type="checkbox" role="switch" aria-label="新手" checked={effectiveNewcomer} onChange={event => changeNewcomer(event.target.checked)} /><span>新手</span></label>
+            {!catalogPage && <label className="catalog-newcomer-toggle"><input type="checkbox" role="switch" aria-label="新手" checked={effectiveNewcomer} onChange={event => changeNewcomer(event.target.checked)} /><span>新手</span></label>}
             <label className="sort-control"><select value={sort} onChange={changeSort} aria-label="商品排序" title={sort === 'sales' ? '按商品公示销量排序' : undefined}><option value="default">默认顺序</option><option value="price">起价最低</option><option value="sales">销量优先</option><option value="updated">最近更新</option></select></label>
             <button type="button" className={`filter-open-button ${selectedCount ? 'has-selection' : ''}`} aria-busy={facetLoading} aria-expanded={filterOpen && !facetLoading} aria-controls="catalog-purchase-filters" onClick={() => { if (filterOpen) setFilterOpen(false); else { setDraftTags(new Set(selectedTags)); setDraftProduct(selectedProduct); setDraftMembershipKinds(effectiveKinds); setFilterOpen(true); } }}>筛选{selectedCount ? `（${selectedCount}）` : ''}<span className="filter-chevron" aria-hidden="true" /></button>
           </div>
@@ -1389,7 +1407,7 @@ function PublicCatalog({ productId, membershipKind, invalidProductRoute, onPlatf
 }
 
 
-export default function PublicPage({ productId, membershipKind, invalidProductRoute = false, onPlatformChange, assistantEnabled = false, referenceRef }) {
+export default function PublicPage({ catalogPage, productId, membershipKind, invalidProductRoute = false, onPlatformChange, assistantEnabled = false, referenceRef }) {
   const previousProductId = useRef(productId);
   const restoreCatalogScroll = !productId && Boolean(previousProductId.current);
   useEffect(() => { previousProductId.current = productId; }, [productId]);
@@ -1397,5 +1415,5 @@ export default function PublicPage({ productId, membershipKind, invalidProductRo
     staleTime: 5_000, gcTime: 300_000, retry: false, refetchOnWindowFocus: false,
   } } }));
   useEffect(() => () => client.clear(), [client]);
-  return <QueryClientProvider client={client}><PublicCatalog key={productId ? `${productId}:${membershipKind || ''}:${invalidProductRoute}` : 'catalog'} productId={productId} membershipKind={membershipKind} invalidProductRoute={invalidProductRoute} onPlatformChange={onPlatformChange} assistantEnabled={assistantEnabled} referenceRef={referenceRef} restoreCatalogScroll={restoreCatalogScroll} /></QueryClientProvider>;
+  return <QueryClientProvider client={client}><PublicCatalog catalogPage={catalogPage} key={productId ? `${productId}:${membershipKind || ''}:${invalidProductRoute}` : 'catalog'} productId={productId} membershipKind={membershipKind} invalidProductRoute={invalidProductRoute} onPlatformChange={onPlatformChange} assistantEnabled={assistantEnabled} referenceRef={referenceRef} restoreCatalogScroll={restoreCatalogScroll} /></QueryClientProvider>;
 }

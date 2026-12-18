@@ -35,6 +35,32 @@ function mockCatalog(overrides = {}) {
   return requests;
 }
 
+test('an embedded catalog saves only filters and sort, respecting explicit links and the default catalog mode', async () => {
+  const catalogPage = { path: '/catalog', title: '商品目录', description: '按平台浏览', preferencesKey: 'catalog-test' };
+  localStorage.setItem(storageKey, 'newcomer');
+  localStorage.setItem(catalogPage.preferencesKey, 'platform=openai&sort=price');
+  history.replaceState({}, '', '/catalog');
+  mockCatalog();
+  const first = render(<App catalogPage={catalogPage} />);
+  const sort = await screen.findByLabelText('商品排序');
+  expect(sort).toHaveValue('price');
+  expect(document.title).toBe('商品目录');
+  expect(location.search).toContain('platform=openai');
+  expect(screen.queryByRole('switch', { name: '新手' })).toBeNull();
+  fireEvent.change(sort, { target: { value: 'sales' } });
+  expect(location.pathname + location.search).toBe('/catalog?platform=openai&sort=sales');
+  expect(localStorage.getItem(catalogPage.preferencesKey)).toBe('platform=openai&sort=sales');
+  first.unmount();
+  history.replaceState({}, '', '/catalog?q=cloud&sort=updated&newcomer=true');
+  render(<App catalogPage={catalogPage} />);
+  expect(screen.getByLabelText('商品排序')).toHaveValue('updated');
+  expect(screen.getByLabelText('搜索商品')).toHaveValue('cloud');
+  expect(localStorage.getItem(catalogPage.preferencesKey)).toBe('sort=updated');
+  expect(localStorage.getItem(storageKey)).toBe('newcomer');
+  localStorage.removeItem(catalogPage.preferencesKey);
+  localStorage.removeItem(storageKey);
+});
+
 test('first visit defaults to browse with collapsed membership kinds and four offers when expanded', async () => {
   localStorage.removeItem(storageKey);
   const requests = mockMembershipCatalog({ offersPerKind: 4 });

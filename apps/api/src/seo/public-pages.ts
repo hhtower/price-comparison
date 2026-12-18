@@ -16,6 +16,7 @@ export interface PublicPagesOptions {
   readonly template: string;
   readonly siteUrl?: string;
   readonly renderHome?: () => string | Promise<string>;
+  readonly catalogPage?: { path: string; title: string; description: string };
   readonly getCatalog: (input?: CatalogQueryInput) => Promise<CatalogPage>;
   readonly getProducts: () => Promise<PublicCatalogProducts>;
   readonly getProduct: (id: string) => Promise<PublicCatalogProduct | null>;
@@ -55,7 +56,7 @@ function seoFaq(product = false): string {
     + '</section>';
 }
 
-function catalogContent(page: CatalogPage): string {
+function catalogContent(page: CatalogPage, metadata?: PublicPagesOptions['catalogPage']): string {
   const cards = page.items.flatMap<CatalogPage['items'][number] & { membershipKind?: MembershipGroup }>(item => item.isAiMembership || item.membershipGroups
     ? (item.membershipGroups ?? []).filter(group => group.productCount > 0 && group.kind !== 'unclassified')
       .map(group => ({ ...item, offers: group.offers, membershipKind: group.kind }))
@@ -65,7 +66,7 @@ function catalogContent(page: CatalogPage): string {
       + escapeHtml(standardProductDisplayName(item.name) + (item.membershipKind ? ' · ' + membershipKindLabel(item.membershipKind, item.identity) : '')) + '</a></h3><p>平台：'
       + escapeHtml(item.platform) + '</p><ul>' + item.offers.map(renderOffer).join('') + '</ul></article>').join('')
       : '<p>暂无可用报价，请稍后再试。</p>')
-    + (page.nextCursor ? '<nav aria-label="商品分页"><a rel="next" href="' + escapeHtml(catalogPageMetadata(page.nextCursor).path) + '">下一页商品</a></nav>' : '')
+    + (page.nextCursor ? '<nav aria-label="商品分页"><a rel="next" href="' + escapeHtml(catalogPageMetadata(page.nextCursor, metadata).path) + '">下一页商品</a></nav>' : '')
     + '<p>以上为商品报价摘要。启用 JavaScript 可搜索、筛选及加载更多商品和报价。</p>'
     + '<section class="catalog-seo-panel" aria-label="比价说明与常见问题">' + seoIntroduction() + seoFaq() + '</section>';
 }
@@ -130,6 +131,7 @@ function renderPage(template: string, kind: PageKind, origin: string, content: s
 
 export function registerPublicPages(adapter: FastifyAdapter, options: PublicPagesOptions): void {
   const server = adapter.getInstance();
+  const catalogPaths = options.catalogPage ? [options.catalogPage.path] : [];
   const origin = siteOrigin(options.siteUrl);
   const resourceSitemap = options.getOfficialReference
     ? registerResourcePages(adapter, origin, options.getOfficialReference) : undefined;
@@ -162,7 +164,7 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
       }
       return reply.type('application/xml; charset=utf-8').header('Cache-Control', 'no-cache')
         .send('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-          + ['/', '/tools', '/guide', ...products.items.map(product => '/products/' + product.id), ...resources]
+          + ['/', ...catalogPaths, '/tools', '/guide', ...products.items.map(product => '/products/' + product.id), ...resources]
             .map(path => '<url><loc>' + escapeHtml(origin + path) + '</loc></url>').join('') + '</urlset>');
     } catch {
       request.log.warn('public product sitemap unavailable');
@@ -218,9 +220,11 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
         .send(renderPage(options.template, 'public', origin, '<h1>商品报价暂时不可用</h1><p>请稍后重试。</p>', true));
     }
   });
-  server.get('/', async (request, reply) => {
+  for (const path of ['/', ...catalogPaths]) server.get(path, async (request, reply) => {
     reply.type('text/html; charset=utf-8').header('Cache-Control', 'no-cache');
-    const cursor = options.renderHome ? undefined : (request.query as Record<string, unknown>).cursor;
+    const renderHome = path === '/' && options.renderHome;
+    const metadata = path === '/' ? undefined : options.catalogPage;
+    const cursor = renderHome ? undefined : (request.query as Record<string, unknown>).cursor;
     if (cursor !== undefined) {
       try {
         if (typeof cursor !== 'string' || cursor.length > 1024 || decodeCatalogCursor(cursor).sort) throw new Error();
@@ -230,8 +234,8 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
       }
     }
     try {
-      if (options.renderHome) {
-        return reply.send(renderPage(options.template, 'public', origin, await options.renderHome(), false, {
+      if (renderHome) {
+        return reply.send(renderPage(options.template, 'public', origin, await renderHome(), false, {
           page: PAGE_METADATA.public,
           schema: { '@context': 'https://schema.org', '@type': 'WebPage', url: origin + '/', name: PAGE_METADATA.public.title },
         }));
@@ -240,8 +244,8 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
       const catalog = await options.getCatalog(cursor ? { cursor: cursor as string, limit: 20 } : undefined);
       if (cursor && !catalog.items.length) return reply.code(404).header('X-Robots-Tag', 'noindex, nofollow')
         .send(renderPage(options.template, 'public', origin, '<h1>商品分页不存在</h1>', true));
-      return reply.send(renderPage(options.template, 'public', origin, catalogContent(catalog), false,
-        { page: catalogPageMetadata(cursor as string | undefined) }));
+      return reply.send(renderPage(options.template, 'public', origin, catalogContent(catalog, metadata), false,
+        { page: catalogPageMetadata(cursor as string | undefined, metadata) }));
     } catch {
       request.log.warn('public catalog HTML unavailable');
       return reply.code(503).header('Retry-After', '60').header('X-Robots-Tag', 'noindex, nofollow')
@@ -261,7 +265,7 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
     .send(renderPage(options.template, 'public', origin,
       '<h1>Skill / MCP 接入</h1><p>一次申请，共用密钥。通过 Skill 或 MCP 查询商品、商铺报价与价格历史，统一审核、限流和有效期。</p><p><a href="/assets/access/skill.md">Skill 接入说明</a> · <a href="/assets/access/mcp.md">MCP 接入说明</a></p><p>启用 JavaScript 后登录、提交申请或领取密钥。</p>',
       true, { page: { path: '/mcp', title: 'Skill / MCP 接入 - ' + SITE_NAME, description: '一次申请，共用密钥，通过 Skill 或 MCP 查询商品、商铺报价与价格历史。' } })));
-  for (const path of ['/tools', '/admin', '/guide', '/assistant', '/mcp']) server.get(path + '/', async (request, reply) => {
+  for (const path of [...catalogPaths, '/tools', '/admin', '/guide', '/assistant', '/mcp']) server.get(path + '/', async (request, reply) => {
     const queryIndex = request.url.indexOf('?');
     return reply.code(308).redirect(path + (queryIndex < 0 ? '' : request.url.slice(queryIndex)));
   });
