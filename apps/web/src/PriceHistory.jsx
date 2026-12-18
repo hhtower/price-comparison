@@ -102,27 +102,33 @@ export default function PriceHistory({ standardProductId, productId, currency = 
   const Records = recordsOnly ? 'div' : 'details';
   const individual = Boolean(productId);
   return <section className={`price-history${individual ? ' price-history-individual' : ''}`} aria-label={individual ? '商家报价价格历史' : '商品价格历史'}>
-    <button type="button" className="price-history-toggle" aria-expanded={open} aria-controls={id} onClick={event => {
+    <button type="button" className="price-history-toggle" aria-label={individual ? '价格历史' : undefined} title={individual ? '价格历史' : undefined} aria-expanded={open} aria-controls={id} onClick={event => {
       setOpen(value => !value);
       if (event.detail > 0) event.currentTarget.blur();
     }}>
-      {compact && minimum ? <>
-        <span className="history-preview">近30天最低 <strong>{minimum}</strong><small>{points.length} 天有记录</small></span>
-        {!open && (recordsOnly ? <span className="history-dates">{points.map(point => <span key={point.date}><time dateTime={point.date}>{point.date.slice(5)}</time> · <b>{formatMoney(point.price, currency)}</b></span>)}</span>
-          : <HistoryPreview points={points} currency={currency} startDate={query.data.startDate} />)}
-      </>
-        : <span>{individual ? '价格历史' : '近30天价格走势'}</span>}
-      <span className="history-disclosure" aria-hidden="true">{open ? '收起' : compact ? '详情' : '展开'}</span>
+      {individual ? <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 4v16h18M7 14l4-5 4 3 6-7" /></svg> : <>
+        {compact && minimum ? <>
+          <span className="history-preview">近30天最低 <strong>{minimum}</strong></span>
+          {!open && !recordsOnly && <HistoryPreview points={points} currency={currency} startDate={query.data.startDate} />}
+        </> : <span>近30天价格走势</span>}
+        <span className="history-disclosure" aria-hidden="true">{!compact && (open ? '收起' : '展开')}</span>
+      </>}
     </button>
     {open ? <div id={id} className="price-history-content">
       {query.isPending ? <p role="status">正在加载价格历史…</p> : query.isError ? <div role="alert">价格历史加载失败 <button type="button" className="text-button" onClick={() => query.refetch()}>重试</button></div>
-        : !points.length ? <p>{quantity ? '近30天暂无同条件的已核验价格。' : '近30天暂无已记录的结算价格，后续核验后会逐步积累。'}</p> : <>
-          {quantity && !recordsOnly && <p>{individual ? `按 ${quantity} 件实测` : compact ? `同规格、同支付 · ${quantity} 件 · 缺失留空` : `按当前最低价的规格和支付方式比较，每次购买 ${quantity} 件。缺少核验记录的日期留空。`}</p>}
-          {!compact && !recordsOnly && <div className="price-history-summary"><span>记录内最低 <strong>{minimum}</strong></span><span>{points.length} 天有记录 · {currency}</span></div>}
+        : !points.length ? <p>{quantity ? '近30天暂无同条件记录' : '近30天暂无价格记录'}</p> : <>
+          {quantity && !recordsOnly && !individual && <p>{compact ? `同规格、同支付 · ${quantity} 件` : `按当前最低价的规格和支付方式比较，每次购买 ${quantity} 件。缺少核验记录的日期留空。`}</p>}
+          {!compact && !recordsOnly && <div className="price-history-summary"><span>近30天最低 <strong>{minimum}</strong></span>{individual ? quantity > 1 && <span>按 {quantity} 件核价</span> : <span>{points.length} 天有记录 · {currency}</span>}</div>}
           {!recordsOnly && <HistoryChart points={points} currency={currency} individual={individual} startDate={query.data.startDate} endDate={query.data.endDate} wide={wide} />}
           <Records className={recordsOnly ? 'history-observations' : 'price-history-records'}>{!recordsOnly && <summary>查看每日记录</summary>}<div className="price-history-table"><table aria-label="每日价格记录">
             <thead><tr><th scope="col">日期</th><th scope="col">最低单价</th><th scope="col">对应报价与条件</th></tr></thead>
-            <tbody>{points.map(point => <tr key={point.date}><td><time dateTime={point.date}>{point.date}</time></td><td>{formatMoney(point.price, currency)}</td><td>{point.shop} · {point.name}<br />按{point.quantity}件实测 · {point.paymentMethod}{point.spec ? ` · ${point.spec}` : ''}<br /><time dateTime={point.verifiedAt}>{new Date(point.verifiedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })} 核验</time></td></tr>)}</tbody>
+            <tbody>{points.map(point => {
+              const source = `${point.shop} · ${point.name}`;
+              const verification = <>按{point.quantity}件实测 · {point.paymentMethod}{point.spec ? ` · ${point.spec}` : ''}<br /><time dateTime={point.verifiedAt}>{new Date(point.verifiedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })} 核验</time></>;
+              return <tr key={point.date}><td><time dateTime={point.date}>{point.date}</time></td><td>{formatMoney(point.price, currency)}</td>
+                <td>{recordsOnly ? <details><summary>{individual ? '核价明细' : source}</summary>{individual && <>{source}<br /></>}{verification}</details> : <>{source}<br />{verification}</>}</td>
+              </tr>;
+            })}</tbody>
           </table></div></Records>
         </>}
     </div> : null}

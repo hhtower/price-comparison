@@ -16,7 +16,7 @@ const identity = { id: '42', name: 'ChatGPT Plus', platform: 'openai', isAiMembe
   identity: { family: 'openai', product: 'chatgpt', tier: 'plus' } };
 const offers = kinds.flatMap((kind, group) => Array.from({ length: 13 + group }, (_, index) => ({
   productId: `${kind}-${index}`, membershipKind: kind === 'unclassified' ? null : kind,
-  name: index === 1 ? `原商家${group} · ${labels[group]}` : `商家原名${group}-${index}`,
+  name: index === 1 ? `${identity.name} 原商家${group} · ${labels[group]}` : `商家原名${group}-${index}`,
   shopId: `${kind}-${index < 12 ? 'main' : 'other'}`, shop: `${labels[group]}店${index < 12 ? '甲' : '乙'}`,
   price: String((group + 1) * 100 + index), currency: 'CNY', priceStatus: 'verified', inStock: true,
   tags: [{ name: 'region', value: regions[group] }],

@@ -174,12 +174,17 @@ function availableOffer(offer) {
   return ['verified', 'expired', 'estimated'].includes(offer?.priceStatus) && !offer.stale && offer.inStock !== false && offer.price != null && Number.isFinite(Number(offer.price)) && Number(offer.price) >= 0;
 }
 
-function OfferHint({ children, note, className }) {
+function verifiedBulk(offer) {
+  return offer?.priceStatus === 'verified' && offer.settlementQuantity > 1 && availableOffer(offer);
+}
+
+function OfferHint({ children, note, className, label, openOnHover = true }) {
   const [open, setOpen] = useState(false);
   const id = React.useId();
-  return <span className="offer-hint" onMouseLeave={() => setOpen(false)}>
-    <button type="button" className={className} aria-expanded={open} aria-describedby={open ? id : undefined}
-      onMouseEnter={() => setOpen(true)} onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} onClick={() => setOpen(true)}
+  return <span className="offer-hint" onPointerLeave={event => { if (event.pointerType !== 'touch') setOpen(false); }}>
+    <button type="button" className={className} aria-label={label} aria-expanded={open} aria-describedby={open ? id : undefined}
+      onPointerEnter={event => { if (openOnHover && event.pointerType !== 'touch') setOpen(true); }}
+      onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} onClick={() => setOpen(true)}
       onKeyDown={event => { if (open && event.key === 'Escape') { event.stopPropagation(); setOpen(false); } }}>{children}</button>
     {open && <span role="tooltip" id={id}>{note}</span>}
   </span>;
@@ -191,6 +196,8 @@ function checkoutFeeLabel(method = '') {
   return statement[1] === '含手续费' || Number(statement[2] ?? statement[3]) > 0 ? '含手续费' : '无手续费';
 }
 
+const ESTIMATE_NOTE = '按标价估算，以商家为准';
+
 function OfferPrice({ offer, className = '', starting = false, detailed = false }) {
   const available = availableOffer(offer);
   const amount = available ? formatMoney(offer.price, offer.currency) : '—';
@@ -200,24 +207,31 @@ function OfferPrice({ offer, className = '', starting = false, detailed = false 
   const estimated = offer?.priceStatus === 'estimated';
   const expired = offer?.priceStatus === 'expired';
   const showListed = !starting && listedAmount !== '—' && (!available || amount !== formatMoney(listed, offer.currency));
-  const measured = available && offer.priceStatus === 'verified';
-  const fee = detailed && measured && checkoutFeeLabel(offer.paymentMethod);
-  const matchesList = detailed && measured && !fee && listedAmount !== '—' && Number(offer.price) === listed;
-  const measuredBulk = !starting && measured && offer.settlementQuantity > 1;
+  const fee = detailed && available && offer.priceStatus === 'verified' && checkoutFeeLabel(offer.paymentMethod);
+  const measuredBulk = !starting && verifiedBulk(offer);
+  const minimum = measuredBulk && (offer.merchantMinimum ?? offer.settlementQuantity);
+  const total = measuredBulk && offer.settlementTotalAmount != null ? formatMoney(offer.settlementTotalAmount, offer.currency) : null;
   const hint = available ? [offer.paymentMethod,
     offer.priceVerifiedAt ? `核价于 ${new Date(offer.priceVerifiedAt).toLocaleString('zh-CN')}` : null].filter(Boolean).join(' · ') : undefined;
-  return <span className={`offer-price ${className}${available ? '' : ' price-unavailable'}`} title={hint}>
-    <span aria-label={available ? `${expired ? '上次实测' : estimated ? '预估价' : measuredBulk ? '结算单价' : '结算价'} ${amount}，${hint}` : '暂无报价'}>{amount}</span>
+  const label = expired ? '上次实测' : estimated ? '预估价' : measuredBulk ? '结算单价' : '结算价';
+  const details = detailed && available && [
+    estimated ? ESTIMATE_NOTE : expired && '上次核价已过期。',
+    listedAmount !== '—' && `商家标价 ${formatMoney(listed, offer.currency)}${measuredBulk ? '/件' : ''}`,
+    fee && !hint.includes(fee) && fee, hint,
+  ].filter(Boolean).join(' · ');
+  return <span className={`offer-price ${className}${available ? '' : ' price-unavailable'}`} title={detailed ? undefined : hint}>
+    {details ? <OfferHint className="price-details" openOnHover={false} label={`${label} ${amount}，查看价格明细`} note={details}>{amount}</OfferHint>
+      : <span aria-label={available ? `${label} ${amount}${hint ? `，${hint}` : ''}` : '暂无报价'}>{amount}</span>}
     {measuredBulk && <span className="offer-price-suffix">/件</span>}
-    {fee && <small className="quote-fee">{fee}</small>}
-    {detailed && available && !expired && (measuredBulk ? <OfferHint className="bulk-note" note="按本次实测数量折算，单买价格和最低起购量请核对商家说明。">{offer.settlementQuantity} 件实测{offer.settlementTotalAmount != null && `合计 ${formatMoney(offer.settlementTotalAmount, offer.currency)}`} ⓘ</OfferHint>
-      : estimated ? <OfferHint className="estimate-note" note="尚未核实结算金额，实际付款可能有差异。">预估 ⓘ</OfferHint>
-      : !fee && offer.settlementQuantity === 1 && <small>单件实测</small>)}
-    {!detailed && measuredBulk && offer.settlementTotalAmount != null && <span className="offer-listed-price">{offer.settlementQuantity}件合计 {formatMoney(offer.settlementTotalAmount, offer.currency)}</span>}
-    {!detailed && !starting && available && estimated ? <span className="offer-price-suffix price-estimate">预估</span> : null}
-    {expired && <small>价格已过期{offer.priceVerifiedAt && ` · ${new Date(offer.priceVerifiedAt).toLocaleDateString('zh-CN')}`}</small>}
+    {detailed && measuredBulk && <small className="bulk-note">{minimum} 件起购{total && <>
+      {' · '}{minimum !== offer.settlementQuantity && `${offer.settlementQuantity} 件`}合计 {total}
+    </>}</small>}
+    {!detailed && total && <span className="offer-listed-price">{offer.settlementQuantity}件合计 {total}</span>}
+    {!starting && available && estimated && (detailed
+      ? <OfferHint className="price-estimate" note={ESTIMATE_NOTE}>预估</OfferHint>
+      : <span className="offer-price-suffix price-estimate">预估</span>)}
+    {!detailed && expired && <small>价格已过期{offer.priceVerifiedAt && ` · ${new Date(offer.priceVerifiedAt).toLocaleDateString('zh-CN')}`}</small>}
     {starting && available ? <span className="offer-price-suffix"> 起</span> : null}
-    {matchesList && <OfferHint className="listed-note" note={`商家标价 ${amount}${measuredBulk ? '/件' : ''}，本次实测单价相同。暂无单独的手续费明细。`}>与标价一致 ⓘ</OfferHint>}
     {showListed && <span className="offer-listed-price"><span className="offer-price-separator" aria-hidden="true"> / </span>标价 {detailed ? formatMoney(listed, offer.currency) : listedAmount}{measuredBulk && '/件'}</span>}
   </span>;
 }
@@ -504,7 +518,6 @@ function ShopBadge({ offer }) {
 function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, best = rank === 1, showHistory = false, membershipKinds = EMPTY_LIST, newcomer = false, factLimit = 2, row = false }) {
   const checked = comparison?.some(entry => offerIdentity(entry.offer) === offerIdentity(offer));
   const fullName = offer.name || item.name;
-  const heading = row && fullName.startsWith(`${item.name} `) ? fullName.slice(item.name.length).trim() || fullName : fullName;
   const details = () => onOfferDetails(offer, item);
   const compare = onCompare && <label className="offer-check"><input type="checkbox" aria-label={`对比报价 ${fullName} ${offer.shop || ''}`} checked={Boolean(checked)} disabled={!checked && comparison.length >= 3} onChange={() => onCompare(offer, item)} />对比</label>;
   const actions = <><button type="button" className="offer-details-button" onClick={details}>商品说明</button>{offer.productUrl && currentInventory(offer) ? <a href={offer.productUrl} target="_blank" rel="noreferrer" onClick={() => trackUsage('outbound', item.id ? { standardProductId: item.id } : undefined)}>去商家</a> : null}</>;
@@ -514,11 +527,15 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, b
   if (row) return <article className="shop-offer quote-row">
     <span className="offer-rank" aria-label={`第 ${rank} 条报价`}>{rank}</span>
     <OfferPrice offer={offer} detailed className={`quote-price ${best && offer.priceStatus === 'verified' ? 'best' : ''}`} />
-    <div className="quote-spec"><strong className="offer-name" title={fullName}>{heading}</strong>
-      <OfferFacts heading={heading} formatValue={displayPurchaseValue} tags={offer.tags} merchantMinimum={offer.merchantMinimum} membershipKind={offer.membershipKind} limit={factLimit} onOpenDetails={details} />
+    <div className="quote-spec"><strong className="offer-name" title={fullName}>{fullName}</strong>
+      <OfferFacts heading={fullName} formatValue={displayPurchaseValue} tags={offer.tags} merchantMinimum={verifiedBulk(offer) ? undefined : offer.merchantMinimum} membershipKind={offer.membershipKind} limit={factLimit} onOpenDetails={details} />
     </div>
-    <div className="quote-shop"><strong>{offer.shop || '未知商铺'}</strong><ShopScore offer={offer} />{offer.independentShop && <OfferHint className="offer-shop-badge" note="商家独立运营，风险相对更高。付款前请核对商家身份、售后条款和支付保障。">⚠ 自建站</OfferHint>}</div>
-    <div className="quote-stock"><span title="采集时库存，实际数量以商家页面为准">{stock}</span>{sales}<small>{formatRelativeTime(offer.capturedAt)}</small></div>
+    <div className="quote-shop">
+      <strong>{offer.shop || '未知商铺'}</strong>
+      <ShopScore offer={offer} />
+      {offer.independentShop && <OfferHint className="offer-shop-badge" note="商家独立运营，风险相对更高。付款前请核对商家身份、售后条款和支付保障。">⚠ 自建站</OfferHint>}
+      <div className="quote-stock"><span title="采集时库存，实际数量以商家页面为准">{stock}</span>{sales}<small>{formatRelativeTime(offer.capturedAt)}</small></div>
+    </div>
     {compare}{history}{actions}
   </article>;
   const rankClass = `rank-${Math.min(rank, 4)}`;
@@ -533,7 +550,7 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, b
           </span>
           <span className="offer-updated">{formatRelativeTime(offer.capturedAt)}</span>
         </span>
-        <strong className="offer-name" title={offer.name || item.name}>{offer.name || item.name}</strong>
+        <strong className="offer-name" title={fullName}>{fullName}</strong>
         <OfferFacts formatValue={displayPurchaseValue} tags={offer.tags} merchantMinimum={offer.merchantMinimum} settlementQuantity={offer.settlementQuantity} priceStatus={offer.priceStatus} membershipKind={offer.membershipKind} limit={factLimit} onOpenDetails={() => onOfferDetails(offer, item)} />
         <span className="offer-footer">
           <OfferPrice offer={offer} className={`tile-price ${best && availableOffer(offer) ? 'best' : ''}`} />
@@ -625,6 +642,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const [scrollElement, setScrollElement] = useState(null);
   const controls = useRef(null);
   const toolbar = useRef(null);
+  const [queryPinned, setQueryPinned] = useState(false);
   const shopListState = useRef(null);
   const restoreScroll = useRef(null);
   const scrollFrame = useRef(null);
@@ -701,6 +719,12 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const missingPage = standalone && state.page > 1 && detailQuery.data !== undefined
     && !firstDetailItems.some(item => item.detail?.entries?.length && (state.page - 1) * state.pageSize < item.detail.total);
   const loadedProductId = standalone && detailQuery.isSuccess && !missingPage ? firstDetailItems[0]?.id : null;
+  useEffect(() => {
+    if (!controls.current || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(([entry]) => setQueryPinned(!entry.isIntersecting && entry.boundingClientRect.bottom < 1), { rootMargin: '-1px 0px 0px' });
+    observer.observe(controls.current);
+    return () => observer.disconnect();
+  }, [standalone, missingPage]);
   useEffect(() => {
     if (loadedProductId) onProductLoaded?.(loadedProductId);
   }, [loadedProductId, onProductLoaded]);
@@ -781,19 +805,8 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   }
   const field = (name, value) => { setDraft(current => ({ ...current, [name]: value })); setRangeError(''); };
   const extraFilters = values => Number(Boolean(values.priceMin || values.priceMax)) + Number(Boolean(values.quantity)) + (fixedMembershipKind ? 0 : values.membershipKinds.length);
-  const feature = useMemo(() => {
-    if (!standalone) return null;
-    const selected = state.tags.map(key => JSON.parse(key)).find(tag => tag.name === 'supported_feature');
-    if (selected) return selected;
-    const offers = entries.slice(0, state.pageSize).map(entry => entry.offer || entry);
-    return uniqueTags(offers.map(offer => offer.tags)).find(tag => tag.name === 'supported_feature'
-      && offers.some(offer => !offer.tags?.some(other => other.name === tag.name && other.value === tag.value)));
-  }, [standalone, state.tags, entries, state.pageSize]);
-  const featureKey = feature && tagKey(feature);
-  const quickSingle = standalone && !feature && state.quantity === '1';
-  const quickActive = feature ? state.tags.includes(featureKey) : quickSingle;
-  const selectedCount = state.tags.length + extraFilters(state) - Number(quickSingle);
-  const filtered = quickSingle || selectedCount > 0 || state.newcomer || state.keyword || state.checkoutKey || state.invalidFilters;
+  const selectedCount = state.tags.length + extraFilters(state);
+  const filtered = selectedCount > 0 || state.newcomer || state.keyword || state.checkoutKey || state.invalidFilters;
   function resetFilters() {
     navigate({ keyword: '', tags: [], priceMin: '', priceMax: '', quantity: '', offerSort: 'price', membershipKinds: [],
       ...(standalone && { checkoutKey: null, newcomer: false, invalidFilters: false }) });
@@ -817,9 +830,10 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const showMarket = ProductMarket && !state.invalidFilters && !state.newcomer && !state.membershipKinds.length && !state.keyword && !state.shopId && !state.priceMin && !state.priceMax;
   const singlePrices = !showMarket && !isShops && state.page === 1 && (state.offerSort === 'price' || visible.length === total)
     ? visible.filter(offer => offer.priceStatus === 'verified' && offer.settlementQuantity === 1 && availableOffer(offer)).map(offer => Number(offer.price)) : [];
-  const conditions = (state.checkoutKey || (state.quantity && !quickSingle)) && <div className="detail-conditions">
+  const conditions = (state.checkoutKey || state.quantity || (standalone && state.tags.length > 0)) && <div className="detail-conditions">
     {state.checkoutKey && <button type="button" aria-label="仅看相同规格和支付方式 ×" onClick={() => update({ checkoutKey: null })}>同规格和支付方式 ×</button>}
-    {state.quantity && !quickSingle && <button type="button" onClick={() => update({ quantity: '' })}>实测 {state.quantity} 件 ×</button>}
+    {state.quantity && <button type="button" onClick={() => update({ quantity: '' })}>实测 {state.quantity} 件 ×</button>}
+    {standalone && state.tags.map(key => <button type="button" key={key} onClick={() => update({ tags: state.tags.filter(tag => tag !== key) })}>{displayPurchaseTagText(JSON.parse(key))} ×</button>)}
   </div>;
   const views = standalone && <div className="detail-kind-tabs" role="group" aria-label="报价视图">
     <button type="button" aria-label="全部报价" title="全部报价" aria-pressed={!isShops} onClick={() => navigate({ kind: 'offers', shopId: '', shopName: '' })}>
@@ -865,15 +879,19 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
       if (event.key === 'Escape' && filterOpen) { event.preventDefault(); event.stopPropagation(); setFilterOpen(false); }
     }}>
       <form id="detail-query-form" className="detail-toolbar" aria-label="详情查询" onSubmit={event => { event.preventDefault(); if (keyword.trim() !== state.keyword) update({ keyword: keyword.trim() }); }} noValidate>
-        <label className="search-field"><span aria-hidden="true">⌕</span><input aria-label="搜索商铺或报价" placeholder="搜商铺或报价" maxLength={500} value={keyword} onChange={event => setKeyword(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault(); }} />{keyword ? <button type="button" className="text-button" aria-label="清除搜索" onClick={() => setKeyword('')}>×</button> : null}</label>
+        {standalone && queryPinned && <a className="detail-back" aria-label="返回" href={window.history.state?.catalogUrl || '/'} onClick={returnToCatalog}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7" /></svg>
+        </a>}
+        <label className="search-field">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5" /><path d="m16 16 5 5" /></svg>
+          <input aria-label="搜索商铺或报价" placeholder={mobile && selectedCount ? '搜索' : '搜商铺或报价'} maxLength={500} value={keyword} onChange={event => setKeyword(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault(); }} />
+          {keyword ? <button type="button" className="text-button" aria-label="清除搜索" onClick={() => setKeyword('')}>×</button> : null}
+        </label>
         <label className="detail-sort">
           {mobile && <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 4h9M3 9h6M3 14h3M15 4v12m-3-3 3 3 3-3" /></svg>}
           <select aria-label="报价排序" value={state.offerSort} onChange={event => update({ offerSort: event.target.value })}><option value="price">价格从低到高</option><option value="priceDesc">价格从高到低</option><option value="sales">销量优先</option><option value="updated">最近更新</option></select>
         </label>
         {!mobile && newcomerToggle}
-        {standalone && <button type="button" className="quick-quote-filter" title={feature ? displayPurchaseTagText(feature) : undefined} aria-pressed={quickActive} onClick={() => update(feature
-          ? { tags: quickActive ? state.tags.filter(key => key !== featureKey) : [...state.tags, featureKey] }
-          : { quantity: quickSingle ? '' : '1' })}>{feature ? displayPurchaseTagText(feature) : '仅单件实测'}</button>}
         <button type="button" className={`filter-open-button ${selectedCount ? 'has-selection' : ''}`} aria-busy={filterOpen && facets.isPending} aria-expanded={filterOpen && !facets.isPending} aria-controls="detail-purchase-filters" onClick={() => { if (filterOpen) setFilterOpen(false); else { setDraft({ ...state, tags: new Set(state.tags) }); setRangeError(''); setFilterOpen(true); } }}>筛选{selectedCount ? `（${selectedCount}）` : ''}<span className="filter-chevron" aria-hidden="true" /></button>
         {(!standalone || filtered || state.offerSort !== 'price') && <button type="button" className="text-button" onClick={resetFilters}>重置</button>}
         {!mobile && views}

@@ -11,7 +11,8 @@ function Editor({ initial = { name: 'duration', value: 30 } }) {
 }
 test('offers current fields and submits fractional numeric days', () => {
   render(<Editor />);
-  expect(screen.getByRole('combobox', { name: '标签名称 1' }).options).toHaveLength(10);
+  expect(screen.getByRole('combobox', { name: '标签名称 1' }).options).toHaveLength(11);
+  expect(screen.getByRole('option', { name: '支持功能' })).toHaveValue('supported_feature');
   fireEvent.change(screen.getByRole('spinbutton', { name: '使用天数 1' }), { target: { value: '0.5' } });
   expect(JSON.parse(screen.getByLabelText('结果').textContent)).toEqual({ name: 'duration', value: 0.5 });
   expect(screen.getByLabelText('有效')).toHaveTextContent('true');

@@ -31,10 +31,15 @@ const OFFER_SUMMARY_PRIORITY = { subscription_warranty: -4, usage_warranty: -3, 
 
 export function OfferFacts({ tags, merchantMinimum, settlementQuantity, priceStatus, membershipKind, formatValue = displayPurchaseTagValue, limit = 2, onOpenDetails, heading }) {
   const facts = offerConditions({ tags, merchantMinimum, settlementQuantity, priceStatus, membershipKind }, formatValue);
+  const titleParts = heading?.split(/[\s·|｜,，、【】()（）]+/u);
   const values = facts.sort((a, b) => (OFFER_SUMMARY_PRIORITY[a.name] ?? a.summaryPriority)
     - (OFFER_SUMMARY_PRIORITY[b.name] ?? b.summaryPriority)).map(fact => ({
     key: `${fact.name}:${fact.value}`, name: fact.name, text: displayPurchaseTagText(fact, fact.value), group: fact.displayGroup, warranty: ['subscription_warranty', 'usage_warranty'].includes(fact.name),
-  })).filter(fact => fact.text !== heading);
+  })).filter(fact => {
+    if (!titleParts) return true;
+    if (fact.name === 'duration' && fact.text === '1个月' && titleParts.some(part => /^(?:个人|按)?月付$/u.test(part))) return false;
+    return fact.text !== heading && !titleParts.includes(fact.text);
+  });
   return values.length ? <div className="offer-facts" role="group" tabIndex={0} aria-label="商品标签">
     {values.slice(0, limit).map(value => <span key={value.key} className={value.warranty ? 'offer-warranty' : undefined} data-field={value.name} data-group={value.group} title={value.text}>{value.text}</span>)}
     {values.length > limit ? <button type="button" className="offer-facts-more" aria-label={`查看全部商品条件，另有 ${values.length - limit} 项`} onClick={onOpenDetails}>+{values.length - limit}</button> : null}

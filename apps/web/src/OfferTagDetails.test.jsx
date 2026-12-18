@@ -10,6 +10,14 @@ const offer = { productId: '9', shop: '甲店', name: 'AI 会员账号', spec: '
   { name: 'usage_warranty', value: '首登' },
 ] };
 
+test('similar words in merchant titles do not hide different conditions', () => {
+  const tags = [{ name: 'duration', value: 30 }, { name: 'supported_feature', value: '离线' }];
+  render(<OfferFacts heading="会员 11个月 非月付 不支持离线" tags={tags} />);
+  const facts = screen.getByLabelText('商品标签');
+  expect(facts).toHaveTextContent('1个月');
+  expect(facts).toHaveTextContent('支持离线');
+});
+
 test('conditions deduplicate values while preserving multiple regions and actual settlement quantity', () => {
   const conditions = offerConditions(offer);
   expect(conditions[0].name).toBe('settlement_quantity');

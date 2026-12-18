@@ -15,7 +15,7 @@ function response(points) { return Response.json({ currency: 'CNY', days: 30, st
 test('compact history shows a single record without drawing a trend', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => response([point])));
   mount({ compact: true });
-  const toggle = await screen.findByRole('button', { name: /近30天最低.*¥10.3.*1 天有记录/ });
+  const toggle = await screen.findByRole('button', { name: '近30天最低 ¥10.3' });
   expect(toggle).toHaveAttribute('aria-expanded', 'false');
   fireEvent.click(toggle);
   expect(screen.getByRole('table')).toHaveTextContent(point.shop);
@@ -26,14 +26,14 @@ test('two compact observations retain the different offers and verification deta
   const other = { ...point, date: '2026-10-15', price: '8', shop: '商铺乙', name: '另一套餐', paymentMethod: '微信' };
   vi.stubGlobal('fetch', vi.fn(async () => response([point, other])));
   mount({ compact: true });
-  const toggle = await screen.findByRole('button', { name: /近30天最低.*¥8.*2 天有记录/ });
+  const toggle = await screen.findByRole('button', { name: '近30天最低 ¥8' });
   expect(screen.queryByRole('table')).toBeNull();
   expect(toggle.querySelector('svg')).toBeNull();
-  expect(toggle).toHaveTextContent('10-12 · ¥10.3');
-  expect(toggle).toHaveTextContent('10-15 · ¥8');
+  expect(toggle).not.toHaveTextContent(/有记录|10-12|10-15/);
   fireEvent.click(toggle);
   const rows = screen.getAllByRole('row');
   expect(rows).toHaveLength(3);
+  expect(rows[1].querySelector('details')).not.toHaveAttribute('open');
   expect(rows[1]).toHaveTextContent(/2026-10-12.*¥10.3.*商铺甲.*Alipay/);
   expect(rows[2]).toHaveTextContent(/2026-10-15.*¥8.*商铺乙.*另一套餐.*微信/);
   expect(screen.queryByRole('img')).toBeNull();
@@ -53,7 +53,7 @@ test('compact trend joins only consecutive observations and expands the full cha
 test('pointer activation clears the history focus ring while keyboard activation keeps focus', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => response([])));
   mount();
-  await screen.findByText(/暂无已记录的结算价格/);
+  await screen.findByText('近30天暂无价格记录');
   const toggle = screen.getByRole('button', { name: '近30天价格走势' });
   toggle.focus();
   fireEvent.click(toggle, { detail: 1 });
@@ -117,7 +117,10 @@ test('loads aggregate daily history with purchase conditions and accessible data
 test('a single merchant observation opens directly as a dated record', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => response([point])));
   mount({ productId: '9', quantity: 1 });
-  fireEvent.click(screen.getByText('价格历史'));
+  const toggle = screen.getByRole('button', { name: '价格历史' });
+  expect(toggle).toHaveTextContent(/^$/);
+  expect(toggle.querySelector('svg')).toBeInTheDocument();
+  fireEvent.click(toggle);
   expect(await screen.findByRole('table')).toHaveTextContent(/2026-10-12.*¥10.3/);
   expect(screen.queryByRole('img')).toBeNull();
 });
@@ -132,7 +135,7 @@ test('fetches individual history only when expanded and does not join changed co
   const { container } = mount({ productId: '9' });
   expect(screen.queryByRole('img')).not.toBeInTheDocument();
   expect(fetcher).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByText('价格历史'));
+  fireEvent.click(screen.getByRole('button', { name: '价格历史' }));
   await screen.findByRole('img');
   expect(fetcher.mock.calls[0][0]).toBe('/api/catalog/products/42/price-history?currency=CNY&productId=9&newcomer=false');
   expect(container.querySelectorAll('svg line.price-history-segment')).toHaveLength(1);
@@ -141,7 +144,7 @@ test('fetches individual history only when expanded and does not join changed co
 test('shows empty and single-point states without inventing a trend', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => response([])));
   mount();
-  expect(await screen.findByText(/暂无已记录的结算价格/)).toBeInTheDocument();
+  expect(await screen.findByText('近30天暂无价格记录')).toBeInTheDocument();
   expect(screen.queryByRole('img')).not.toBeInTheDocument();
   cleanup();
   vi.stubGlobal('fetch', vi.fn(async () => response([point])));

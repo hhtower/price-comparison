@@ -313,9 +313,9 @@ test.each([false, true])('visibility refresh rechecks every batch; only a withdr
   await waitFor(() => expect(pages).toEqual([0, 1, 0, 1]));
   if (withdrawn) {
     await waitFor(() => expect(screen.queryByText('¥22')).not.toBeInTheDocument());
-    expect(document.querySelector('.tile-price.best')).toBeNull();
+    expect(document.querySelector('.quote-price.best')).toBeNull();
   } else {
     expect(screen.getByText('¥22')).toBeInTheDocument();
-    expect(document.querySelector('.tile-price.best')).not.toBeNull();
+    expect(document.querySelector('.quote-price.best')).toHaveTextContent('¥10');
   }
 });

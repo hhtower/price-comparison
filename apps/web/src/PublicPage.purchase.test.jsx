@@ -13,7 +13,7 @@ const product = { id: '42', name: 'Codex 手机接码', platform: 'openai', kind
 const quote = { productId: '9', shop: '示例店', name: '接码服务', spec: '月付 · 已接码 · 质保30天', price: '12.50', listedPrice: '9.00', currency: 'CNY',
   priceStatus: 'verified', priceVerifiedAt: new Date().toISOString(), priceExpiresAt: new Date(Date.now() + 3600000).toISOString(),
   inventoryExpiresAt: new Date(Date.now() + 3600000).toISOString(), paymentMethod: '支付宝', productUrl: 'https://example.com/buy', tags: [], capturedAt: new Date().toISOString() };
-function mockApi({ pair = false, secondTags, status = 200, merged = false, expires = false, inventoryExpiresAt = quote.inventoryExpiresAt, priceStatus = quote.priceStatus, tags = [], membershipKind, settlementQuantity, settlementTotalAmount, paymentMethod = quote.paymentMethod, price = quote.price, listedPrice = quote.listedPrice, facets = [{ name: 'bulk_purchase', value: 'supported' }], products = [product, { id: '43', name: 'Claude Max 20x', platform: 'anthropic', kind: '账号与订阅' }] } = {}) {
+function mockApi({ pair = false, offerName = quote.name, secondTags, status = 200, merged = false, expires = false, inventoryExpiresAt = quote.inventoryExpiresAt, priceStatus = quote.priceStatus, tags = [], membershipKind, merchantMinimum, settlementQuantity, settlementTotalAmount, paymentMethod = quote.paymentMethod, price = quote.price, listedPrice = quote.listedPrice, facets = [{ name: 'bulk_purchase', value: 'supported' }], products = [product, { id: '43', name: 'Claude Max 20x', platform: 'anthropic', kind: '账号与订阅' }] } = {}) {
   let reads = 0;
   const calls = [];
   vi.stubGlobal('fetch', vi.fn(async input => {
@@ -25,7 +25,7 @@ function mockApi({ pair = false, secondTags, status = 200, merged = false, expir
     if (url.pathname === '/api/catalog') {
       reads++;
       if (url.searchParams.has('detailKind') && url.searchParams.get('standardProductId') !== product.id) return Response.json({ error: 'standardProductId required for detail' }, { status: 400 });
-      const offer = expires ? { ...quote, inventoryExpiresAt, priceExpiresAt: new Date(Date.now() + (reads === 1 ? 200 : -1)).toISOString() } : { ...quote, inventoryExpiresAt, priceStatus, tags, membershipKind, settlementQuantity, settlementTotalAmount, price, listedPrice, paymentMethod };
+      const offer = expires ? { ...quote, inventoryExpiresAt, priceExpiresAt: new Date(Date.now() + (reads === 1 ? 200 : -1)).toISOString() } : { ...quote, name: offerName, inventoryExpiresAt, priceStatus, tags, membershipKind, merchantMinimum, settlementQuantity, settlementTotalAmount, price, listedPrice, paymentMethod };
       return Response.json({ nextExpiryAt: expires && reads === 1 ? offer.priceExpiresAt : offer.inventoryExpiresAt, total: 1, platformFacets: ['openai', 'anthropic'], items: [{ ...product, offers: [offer, { ...quote, inventoryExpiresAt, tags: secondTags, productId: '10', price: '18.00', listedPrice: '18.00', priceStatus: 'estimated', paymentMethod: '支付价（预估：售价）' }], minPrice: '12.50', productCount: 25, shopCount: 2,
         ...(url.searchParams.has('detailKind') ? { detail: { kind: url.searchParams.get('detailKind'), page: Number(url.searchParams.get('detailPage')),
           pageSize: Number(url.searchParams.get('detailPageSize')), entries: pair ? [offer, { ...quote, name: '另一报价', productId: '11', price: '35', productUrl: null }] : [offer], total: 25 } } : {}) }] });
@@ -109,7 +109,7 @@ test('hides empty aggregate history and keeps individual history available on de
   await waitFor(() => expect(screen.queryByRole('region', { name: '商品价格历史' })).toBeNull());
   expect(screen.getByRole('region', { name: '商家报价价格历史' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: /价格历史/ }));
-  expect(await within(screen.getByRole('region', { name: '商家报价价格历史' })).findByText(/暂无已记录的结算价格/)).toBeInTheDocument();
+  expect(await within(screen.getByRole('region', { name: '商家报价价格历史' })).findByText('近30天暂无价格记录')).toBeInTheDocument();
 });
 
 test('aggregate history keeps shop, literal keyword and price range in sync with the detail query', async () => {
@@ -145,47 +145,93 @@ test.each([
   ['pay', 'verified', ''],
 ])('quote cards show distinct prices and only label explicit fees for %s', async (paymentMethod, priceStatus, fee) => {
   window.history.replaceState({}, '', '/products/42');
-  mockApi({ paymentMethod, priceStatus, listedPrice: fee === '含手续费' ? '12' : quote.price });
+  mockApi({ paymentMethod, priceStatus, settlementQuantity: 1, listedPrice: fee === '含手续费' ? '12' : quote.price });
   await renderWithOffers();
   const card = await screen.findByRole('article');
   if (fee === '含手续费') expect(card.querySelector('.offer-listed-price')).toHaveTextContent('标价 ¥12');
   else expect(card.querySelector('.offer-listed-price')).toBeNull();
-  expect(Boolean(card.querySelector('.listed-note'))).toBe(!fee && priceStatus === 'verified');
-  expect(card.querySelector('.quote-fee')?.textContent || '').toBe(fee);
+  const price = card.querySelector('.quote-price');
+  expect(price).not.toHaveTextContent(/单件实测|与标价一致|手续费|ⓘ/);
+  expect(Boolean(within(price).queryByText('预估'))).toBe(priceStatus === 'estimated');
+  const amount = within(price).getByRole('button', { name: /查看价格明细/ });
+  fireEvent.pointerEnter(amount, { pointerType: 'mouse' });
+  expect(screen.queryByRole('tooltip')).toBeNull();
+  expect(amount.closest('[title]')).toBeNull();
+  fireEvent.click(amount);
+  expect(screen.getByRole('tooltip')).toHaveTextContent(paymentMethod);
+  if (fee) expect(screen.getByRole('tooltip')).toHaveTextContent(fee);
+  fireEvent.keyDown(amount, { key: 'Escape' });
+  expect(screen.queryByRole('tooltip')).toBeNull();
 });
 
-test('matching bulk prices explain the unit on demand and selected quotes can be removed', async () => {
+test('only the estimate label explains pricing on hover, focus and tap', async () => {
   window.history.replaceState({}, '', '/products/42');
-  mockApi({ settlementQuantity: 5, settlementTotalAmount: '95', price: '19', listedPrice: '19' });
+  mockApi({ priceStatus: 'estimated', paymentMethod: '支付价（预估：售价）' });
+  await renderWithOffers();
+  const card = await screen.findByRole('article');
+  const estimate = within(card).getByRole('button', { name: '预估' });
+  const note = '按标价估算，以商家为准';
+  fireEvent.pointerEnter(estimate, { pointerType: 'mouse' });
+  expect(screen.getByRole('tooltip')).toHaveTextContent(note);
+  fireEvent.pointerLeave(estimate, { pointerType: 'mouse' });
+  expect(screen.queryByRole('tooltip')).toBeNull();
+  fireEvent.focus(estimate);
+  expect(estimate).toHaveAccessibleDescription(note);
+  fireEvent.keyDown(estimate, { key: 'Escape' });
+  expect(screen.queryByRole('tooltip')).toBeNull();
+  fireEvent.click(estimate);
+  fireEvent.mouseLeave(estimate);
+  expect(screen.getByRole('tooltip')).toHaveTextContent(note);
+  fireEvent.blur(estimate);
+  expect(screen.queryByRole('tooltip')).toBeNull();
+});
+
+test.each([5, undefined])('bulk checkout shows one minimum and the original total with merchant minimum %s', async merchantMinimum => {
+  window.history.replaceState({}, '', '/products/42');
+  mockApi({ merchantMinimum, settlementQuantity: 5, settlementTotalAmount: '95', price: '19', listedPrice: '19' });
   await renderWithOffers();
   const card = await screen.findByRole('article');
   expect(card.textContent.match(/¥19/g)).toHaveLength(1);
-  fireEvent.click(within(card).getByRole('button', { name: /与标价一致/ }));
+  expect(card.textContent.match(/起购/g)).toHaveLength(1);
+  expect(card).toHaveTextContent('5 件起购 · 合计 ¥95');
+  fireEvent.click(within(card.querySelector('.quote-price')).getByRole('button'));
   expect(screen.getByRole('tooltip')).toHaveTextContent('标价 ¥19/件');
+  expect(screen.getByRole('tooltip')).toHaveTextContent('核价于');
   fireEvent.click(within(card).getByRole('checkbox'));
   fireEvent.click(screen.getByRole('button', { name: /取消对比 示例店/ }));
   expect(within(card).getByRole('checkbox')).not.toBeChecked();
   expect(screen.queryByRole('region', { name: '已选报价' })).toBeNull();
 });
 
-test('feature shortcut filters quotes and history by tag and can be cleared', async () => {
+test.each(['estimated', 'expired', 'verified'])('a %s quote never overrides the merchant minimum with a conflicting quantity', async priceStatus => {
   window.history.replaceState({}, '', '/products/42');
-  const feature = { name: 'supported_feature', value: '离线' };
-  const calls = mockApi({ pair: true, tags: [feature] });
+  mockApi({ merchantMinimum: 3, settlementQuantity: 5, settlementTotalAmount: '95', price: '19', listedPrice: '19', priceStatus });
   await renderWithOffers();
-  const shortcut = await screen.findByRole('button', { name: '支持离线' });
-  expect(screen.getAllByRole('article').map(card => card.querySelector('.offer-rank').textContent)).toEqual(['1', '2']);
-  fireEvent.click(shortcut);
-  await waitFor(() => expect(shortcut).toHaveAttribute('aria-pressed', 'true'));
-  for (const path of ['/api/catalog', '/api/catalog/products/42/price-history']) {
-    expect(calls.some(url => url.pathname === path && url.searchParams.get('tag') === JSON.stringify(feature))).toBe(true);
-  }
-  fireEvent.click(shortcut);
-  await waitFor(() => expect(shortcut).toHaveAttribute('aria-pressed', 'false'));
-  expect(new URLSearchParams(window.location.search).has('tag')).toBe(false);
+  const card = await screen.findByRole('article');
+  expect(card).toHaveTextContent(/3\s*件起购/);
+  expect(card).not.toHaveTextContent(/5\s*件起购|价格已过期/);
+  if (priceStatus === 'verified') expect(card).toHaveTextContent('5 件合计 ¥95');
+  else expect(card).not.toHaveTextContent('¥95');
 });
 
-test('single checkout shortcut applies and clears quantity for quotes and daily minima', async () => {
+test('feature filters stay in the filter panel and apply to history too', async () => {
+  window.history.replaceState({}, '', '/products/42');
+  const feature = { name: 'supported_feature', value: '离线' };
+  const calls = mockApi({ pair: true, tags: [feature], facets: [feature] });
+  await renderWithOffers();
+  expect((await screen.findAllByRole('article')).map(card => card.querySelector('.offer-rank').textContent)).toEqual(['1', '2']);
+  expect(screen.queryByRole('button', { name: '支持离线' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '筛选' }));
+  fireEvent.click(await screen.findByRole('checkbox', { name: /离线/ }));
+  fireEvent.click(screen.getByRole('button', { name: '应用筛选（1）' }));
+  for (const path of ['/api/catalog', '/api/catalog/products/42/price-history']) {
+    await waitFor(() => expect(calls.some(url => url.pathname === path && url.searchParams.get('tag') === JSON.stringify(feature))).toBe(true));
+  }
+  fireEvent.click(screen.getByRole('button', { name: '支持离线 ×' }));
+  await waitFor(() => expect(new URLSearchParams(window.location.search).has('tag')).toBe(false));
+});
+
+test('quantity filter applies and clears for quotes and daily minima', async () => {
   window.history.replaceState({}, '', '/products/42');
   const calls = mockApi({ settlementQuantity: 1 });
   const fallback = fetch.getMockImplementation();
@@ -196,14 +242,16 @@ test('single checkout shortcut applies and clears quantity for quotes and daily 
     return fallback(input);
   });
   await renderWithOffers();
-  const shortcut = await screen.findByRole('button', { name: '仅单件实测' });
   await screen.findByText('¥15', { selector: 'strong' });
-  for (const quantity of ['1', null]) {
-    fireEvent.click(shortcut);
-    await screen.findByText(quantity ? '¥29' : '¥15', { selector: 'strong' });
-    expect(new URLSearchParams(window.location.search).get('quantity')).toBe(quantity);
-    expect(shortcut).toHaveAttribute('aria-pressed', String(Boolean(quantity)));
-  }
+  expect(screen.queryByRole('button', { name: '仅单件实测' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '筛选' }));
+  fireEvent.change(await screen.findByLabelText('实测结算数量'), { target: { value: '1' } });
+  fireEvent.click(screen.getByRole('button', { name: '应用筛选（1）' }));
+  await screen.findByText('¥29', { selector: 'strong' });
+  expect(new URLSearchParams(window.location.search).get('quantity')).toBe('1');
+  fireEvent.click(screen.getByRole('button', { name: '实测 1 件 ×' }));
+  await screen.findByText('¥15', { selector: 'strong' });
+  expect(new URLSearchParams(window.location.search).has('quantity')).toBe(false);
   expect(calls.some(url => url.pathname === '/api/catalog' && url.searchParams.get('quantity') === '1')).toBe(true);
 });
 
@@ -230,10 +278,10 @@ test.each(['/', '/products/42'])('shows verified checkout quantity once in cards
   const facts = await screen.findByRole('group', { name: '商品标签' });
   expect(within(facts).queryAllByText('按5件实测')).toHaveLength(path === '/' ? 1 : 0);
   expect(facts).toHaveTextContent('支持批量购买');
-  expect(screen.queryByText(/件起购/)).not.toBeInTheDocument();
+  if (path === '/') expect(screen.queryByText(/件起购/)).not.toBeInTheDocument();
   const tile = facts.closest('.shop-offer');
   expect(within(tile).getByText('¥2', { exact: true })).toBeInTheDocument();
-  expect(within(tile).getByText(path === '/' ? '5件合计 ¥10.01' : /5 件实测合计 ¥10.01/)).toBeInTheDocument();
+  expect(within(tile).getByText(path === '/' ? '5件合计 ¥10.01' : '5 件起购 · 合计 ¥10.01')).toBeInTheDocument();
   if (path === '/products/42') expect(tile).toHaveTextContent('标价 ¥9/件');
   fireEvent.click(within(tile).getByRole('checkbox', { name: /对比报价/ }));
   openComparison();
@@ -409,6 +457,19 @@ test.each(['personal', 'enterprise'])('shows duration in cards and comparison wh
   const comparison = within(screen.getByRole('dialog', { name: '报价对比' }));
   const row = comparison.getByRole('rowheader', { name: '使用期限', exact: true }).closest('tr');
   expect(within(row).getByRole('cell')).toHaveTextContent('1个月');
+});
+
+test('detail rows keep the full merchant title and only add missing facts', async () => {
+  window.history.replaceState({}, '', '/products/42');
+  const offerName = `${product.name} 个人月付 【支持离线】`;
+  mockApi({ offerName, tags: [{ name: 'supported_feature', value: '离线' }, { name: 'duration', value: 30 }, { name: 'region', value: 'us' }] });
+  await renderWithOffers();
+  const card = within(await screen.findByRole('article'));
+  expect(card.getByText(offerName, { selector: '.offer-name' })).toHaveAttribute('title', offerName);
+  expect(card.getByLabelText('商品标签')).toHaveTextContent(/^美区$/);
+  fireEvent.click(card.getByRole('button', { name: '商品说明' }));
+  expect(screen.getByRole('dialog')).toHaveTextContent(offerName);
+  expect(screen.getByRole('dialog')).toHaveTextContent('1个月');
 });
 
 test('detail badges distinguish use duration from a complete warranty promise', async () => {
@@ -604,6 +665,28 @@ test('direct product page is nonmodal, defaults to CNY and loads batches with de
   expect(document.title).toContain('Codex 手机接码价格比较');
   expect(document.querySelector('link[rel="canonical"]').href).toContain('/products/42');
   expect(new URLSearchParams(window.location.search).has('detailPage')).toBe(false);
+});
+
+test('pinned search keeps the catalog return link before the input', async () => {
+  window.history.replaceState({ catalogUrl: '/?q=plus' }, '', '/products/42');
+  mockApi();
+  let updateHeader;
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback) { this.callback = callback; }
+    observe(target) {
+      if (target.matches('.product-detail-controls')) updateHeader = bottom => this.callback([{ isIntersecting: bottom > 0, boundingClientRect: { bottom } }]);
+    }
+    disconnect() {}
+  });
+  await renderWithOffers();
+  const form = await screen.findByRole('form', { name: '详情查询' });
+  expect(within(form).queryByRole('link')).toBeNull();
+  act(() => updateHeader(0));
+  const back = within(form).getByRole('link', { name: '返回' });
+  expect(back).toHaveAttribute('href', '/?q=plus');
+  expect(back.nextElementSibling).toContainElement(within(form).getByRole('textbox'));
+  act(() => updateHeader(80));
+  expect(back).not.toBeInTheDocument();
 });
 
 test.each([[120, 500], [-120, 380]])('product search returns to the sticky origin only after scrolling past it at %i', async (bottom, target) => {
