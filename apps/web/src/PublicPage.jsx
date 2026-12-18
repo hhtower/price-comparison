@@ -199,9 +199,11 @@ function OfferPrice({ offer, className = '', starting = false, detailed = false 
     ? formatMoney(listed, available ? '' : offer.currency) : '—';
   const estimated = offer?.priceStatus === 'estimated';
   const expired = offer?.priceStatus === 'expired';
-  const showListed = !starting && listedAmount !== '—' && (detailed || !available || amount !== formatMoney(listed, offer.currency));
-  const fee = detailed && available && offer.priceStatus === 'verified' && checkoutFeeLabel(offer.paymentMethod);
-  const measuredBulk = !starting && available && offer.priceStatus === 'verified' && offer.settlementQuantity > 1;
+  const showListed = !starting && listedAmount !== '—' && (!available || amount !== formatMoney(listed, offer.currency));
+  const measured = available && offer.priceStatus === 'verified';
+  const fee = detailed && measured && checkoutFeeLabel(offer.paymentMethod);
+  const matchesList = detailed && measured && !fee && listedAmount !== '—' && Number(offer.price) === listed;
+  const measuredBulk = !starting && measured && offer.settlementQuantity > 1;
   const hint = available ? [offer.paymentMethod,
     offer.priceVerifiedAt ? `核价于 ${new Date(offer.priceVerifiedAt).toLocaleString('zh-CN')}` : null].filter(Boolean).join(' · ') : undefined;
   return <span className={`offer-price ${className}${available ? '' : ' price-unavailable'}`} title={hint}>
@@ -215,7 +217,8 @@ function OfferPrice({ offer, className = '', starting = false, detailed = false 
     {!detailed && !starting && available && estimated ? <span className="offer-price-suffix price-estimate">预估</span> : null}
     {expired && <small>价格已过期{offer.priceVerifiedAt && ` · ${new Date(offer.priceVerifiedAt).toLocaleDateString('zh-CN')}`}</small>}
     {starting && available ? <span className="offer-price-suffix"> 起</span> : null}
-    {showListed && <span className="offer-listed-price"><span className="offer-price-separator" aria-hidden="true"> / </span>标价 {detailed ? formatMoney(listed, offer.currency) : listedAmount}</span>}
+    {matchesList && <OfferHint className="listed-note" note={`商家标价 ${amount}${measuredBulk ? '/件' : ''}，本次实测单价相同。暂无单独的手续费明细。`}>与标价一致 ⓘ</OfferHint>}
+    {showListed && <span className="offer-listed-price"><span className="offer-price-separator" aria-hidden="true"> / </span>标价 {detailed ? formatMoney(listed, offer.currency) : listedAmount}{measuredBulk && '/件'}</span>}
   </span>;
 }
 
@@ -1458,8 +1461,12 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
       </section>
       </>}
       {toast ? <div className="catalog-toast" role="status" aria-live="polite">{toast}</div> : null}
-      {comparison.length ? <div className="comparison-bar">
-        {productId && <><strong aria-live="polite">已选 {comparison.length} / 3</strong>{comparison.map(({ offer, item }) => <button className="comparison-remove" type="button" key={offerIdentity(offer)} onClick={() => toggleComparison(offer, item)}>{offer.shop || offer.name} ×</button>)}</>}
+      {comparison.length ? <div className="comparison-bar" role="region" aria-label="已选报价">
+        {productId && <><strong aria-live="polite">已选 {comparison.length} / 3</strong><div className="comparison-picks">
+          {comparison.map(({ offer, item }) => <button className="comparison-remove" type="button" key={offerIdentity(offer)} aria-label={`取消对比 ${offer.shop || ''} ${offer.name || item.name}`} onClick={() => toggleComparison(offer, item)}>
+            <span>{offer.shop || offer.name}</span> ×
+          </button>)}
+        </div></>}
         <button type="button" className="text-button" onClick={() => setComparison([])}>清空</button>
         <button type="button" className="primary-button" disabled={Boolean(productId) && comparison.length < 2} onClick={() => setComparisonOpen(true)}>{productId ? comparison.length < 2 ? '再选一条' : '开始对比' : `对比（${comparison.length}）`}</button>
       </div> : null}

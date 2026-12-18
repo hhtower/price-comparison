@@ -143,13 +143,29 @@ test.each([
   ['支付宝（不含手续费）', 'verified', ''],
   ['支付宝（含手续费）', 'estimated', ''],
   ['pay', 'verified', ''],
-])('quote cards keep the listed price and only label explicit fees for %s', async (paymentMethod, priceStatus, fee) => {
+])('quote cards show distinct prices and only label explicit fees for %s', async (paymentMethod, priceStatus, fee) => {
   window.history.replaceState({}, '', '/products/42');
   mockApi({ paymentMethod, priceStatus, listedPrice: fee === '含手续费' ? '12' : quote.price });
   await renderWithOffers();
   const card = await screen.findByRole('article');
-  expect(card.querySelector('.offer-listed-price')).toHaveTextContent(fee === '含手续费' ? '标价 ¥12' : '标价 ¥12.5');
+  if (fee === '含手续费') expect(card.querySelector('.offer-listed-price')).toHaveTextContent('标价 ¥12');
+  else expect(card.querySelector('.offer-listed-price')).toBeNull();
+  expect(Boolean(card.querySelector('.listed-note'))).toBe(!fee && priceStatus === 'verified');
   expect(card.querySelector('.quote-fee')?.textContent || '').toBe(fee);
+});
+
+test('matching bulk prices explain the unit on demand and selected quotes can be removed', async () => {
+  window.history.replaceState({}, '', '/products/42');
+  mockApi({ settlementQuantity: 5, settlementTotalAmount: '95', price: '19', listedPrice: '19' });
+  await renderWithOffers();
+  const card = await screen.findByRole('article');
+  expect(card.textContent.match(/¥19/g)).toHaveLength(1);
+  fireEvent.click(within(card).getByRole('button', { name: /与标价一致/ }));
+  expect(screen.getByRole('tooltip')).toHaveTextContent('标价 ¥19/件');
+  fireEvent.click(within(card).getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: /取消对比 示例店/ }));
+  expect(within(card).getByRole('checkbox')).not.toBeChecked();
+  expect(screen.queryByRole('region', { name: '已选报价' })).toBeNull();
 });
 
 test('feature shortcut filters quotes and history by tag and can be cleared', async () => {
@@ -218,6 +234,7 @@ test.each(['/', '/products/42'])('shows verified checkout quantity once in cards
   const tile = facts.closest('.shop-offer');
   expect(within(tile).getByText('¥2', { exact: true })).toBeInTheDocument();
   expect(within(tile).getByText(path === '/' ? '5件合计 ¥10.01' : /5 件实测合计 ¥10.01/)).toBeInTheDocument();
+  if (path === '/products/42') expect(tile).toHaveTextContent('标价 ¥9/件');
   fireEvent.click(within(tile).getByRole('checkbox', { name: /对比报价/ }));
   openComparison();
   const comparison = within(screen.getByRole('dialog', { name: '报价对比' }));
