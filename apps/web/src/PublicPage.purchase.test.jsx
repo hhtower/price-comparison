@@ -524,7 +524,7 @@ test('direct product page is nonmodal, defaults to CNY and loads batches with de
   expect(new URLSearchParams(window.location.search).has('detailPage')).toBe(false);
 });
 
-test('product search keeps the query toolbar in view after debounced SEO intro pushes it down', async () => {
+test.each([[120, 500], [-120, 380]])('product search returns to the sticky origin only after scrolling past it at %i', async (bottom, target) => {
   window.history.replaceState({}, '', '/products/42');
   mockApi();
   const scrollTo = vi.fn();
@@ -532,9 +532,9 @@ test('product search keeps the query toolbar in view after debounced SEO intro p
   vi.spyOn(window, 'scrollY', 'get').mockReturnValue(500);
   await renderWithOffers();
   const input = await screen.findByRole('textbox', { name: '搜索商铺或报价' });
-  vi.spyOn(input.closest('.detail-query-panel'), 'getBoundingClientRect').mockReturnValue({ top: 120 });
+  vi.spyOn(document.querySelector('.product-detail-controls'), 'getBoundingClientRect').mockReturnValue({ bottom });
   fireEvent.change(input, { target: { value: '月付' } });
-  await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(0, 620));
+  await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(0, target));
 });
 
 test.each(['/', '/products/42'])('keeps buying notes on the catalog only after client rendering on %s', async path => {

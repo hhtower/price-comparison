@@ -577,6 +577,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const [filterOpen, setFilterOpen] = useState(false);
   const [rangeError, setRangeError] = useState('');
   const [scrollElement, setScrollElement] = useState(null);
+  const controls = useRef(null);
   const toolbar = useRef(null);
   const shopListState = useRef(null);
   const restoreScroll = useRef(null);
@@ -685,7 +686,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const loadNextPage = useCallback(() => {
     if (detailQuery.hasNextPage && !detailQuery.isFetching && !detailQuery.isError) void detailQuery.fetchNextPage({ cancelRefetch: false });
   }, [detailQuery.hasNextPage, detailQuery.isFetching, detailQuery.isError, detailQuery.fetchNextPage]);
-  const queryScrollTop = () => window.scrollY + (toolbar.current?.getBoundingClientRect().top ?? 0);
+  const queryScrollTop = () => window.scrollY + Math.min(0, controls.current?.getBoundingClientRect().bottom ?? 0);
   const update = patch => {
     restoreScroll.current = null;
     if (standalone) window.scrollTo(0, queryScrollTop());
@@ -753,26 +754,51 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   if (missingPage) return <section className="product-route-state" role="alert"><h1>商品分页不存在</h1><header className="product-page-heading"><a href={productPagePath(detail.item.id, 1, fixedMembershipKind)}>返回商品首页</a><a href="/" onClick={returnToCatalog}>返回商品列表</a><span className="official-reference-slot" ref={referenceRef} /></header></section>;
   const Container = standalone ? 'section' : ModalDialog;
   const Controls = standalone ? 'div' : React.Fragment;
+  const mobile = standalone && !desktop;
+  const sorting = <>
+    <select aria-label="报价排序" value={state.offerSort} onChange={event => update({ offerSort: event.target.value })}><option value="price">价格从低到高</option><option value="priceDesc">价格从高到低</option><option value="sales">销量优先</option><option value="updated">最近更新</option></select>
+    {detail.item.isAiMembership && !fixedMembershipKind ? <label className="catalog-newcomer-toggle"><input type="checkbox" role="switch" aria-label="新手" checked={state.newcomer && !state.membershipKinds.length}
+      onChange={event => update({ newcomer: event.target.checked, membershipKinds: [] })} /><span>新手</span></label> : null}
+  </>;
   return <Container {...(standalone ? {} : { open: true, onClose })} className={standalone ? 'product-page-details' : 'catalog-detail-dialog'} aria-labelledby="catalog-detail-title">
-    <Controls {...(standalone ? { className: 'product-detail-controls', id: 'catalog-quotes' } : {})}>
+    <Controls {...(standalone ? { ref: controls, className: 'product-detail-controls', id: 'catalog-quotes' } : {})}>
     {standalone && <header className="product-page-heading">
       <a className="product-back-link" href={window.history.state?.catalogUrl || '/'} onClick={returnToCatalog}>返回商品列表</a>
-      <div className="product-page-title"><h1><PlatformIcon platform={detail.item.platform} /><span>{title}</span></h1></div>
+      <div className="product-page-title">
+        <h1><PlatformIcon platform={detail.item.platform} /><span>{title}</span></h1>
+        {ProductMarket && !state.invalidFilters && !state.newcomer && !state.membershipKinds.length && !state.keyword && !state.shopId && !state.priceMin && !state.priceMax &&
+          <ProductMarket standardProductId={String(detail.item.id)} quantity={Number(state.quantity || 1)} currency={state.currency} tags={state.tags} checkoutKey={state.checkoutKey} />}
+      </div>
       <PurchaseGuideLink>选购指南</PurchaseGuideLink>
       <span className="official-reference-slot" ref={referenceRef} />
     </header>}
-    {standalone && ProductMarket && !state.invalidFilters && !state.newcomer && !state.membershipKinds.length && !state.keyword && !state.shopId && !state.priceMin && !state.priceMax &&
-      <ProductMarket standardProductId={String(detail.item.id)} quantity={Number(state.quantity || 1)} currency={state.currency} tags={state.tags} checkoutKey={state.checkoutKey} />}
     {state.invalidFilters && <p role="alert">部分筛选条件已失效，请重新选择。</p>}
-    <header className="dialog-header"><div>{state.shopId ? <button type="button" className="text-button" onClick={() => navigate(shopListState.current || { shopId: '', shopName: '', kind: 'shops' })}>← 返回商铺列表</button> : null}<h2 id="catalog-detail-title">{standalone ? label : title + ' · ' + label}{state.shopName ? ` · ${state.shopName}` : ''}</h2><p><MembershipHint kind={fixedMembershipKind} />{loading ? '…' : total} {countUnit}</p></div><div className="detail-header-actions">{comparison.length ? <button type="button" className="text-button" onClick={onOpenComparison}>对比（{comparison.length}）</button> : null}{standalone ? <div className="detail-kind-tabs" role="group" aria-label="报价视图"><button type="button" aria-pressed={!isShops} onClick={() => navigate({ kind: 'offers', shopId: '', shopName: '' })}>全部报价</button><button type="button" aria-pressed={isShops} onClick={() => navigate({ kind: 'shops', shopId: '', shopName: '' })}>按商铺</button></div> : <button type="button" aria-label={`关闭${label}详情`} onClick={onClose}>×</button>}</div></header>
+    <header className="dialog-header">
+      <div>
+        {state.shopId ? <button type="button" className="text-button" onClick={() => navigate(shopListState.current || { shopId: '', shopName: '', kind: 'shops' })}>← 返回商铺列表</button> : null}
+        <h2 id="catalog-detail-title">{standalone ? `${loading ? '…' : total} ${countUnit}` : title + ' · ' + label}{state.shopName ? ` · ${state.shopName}` : ''}</h2>
+        {(!standalone || fixedMembershipKind) && <p><MembershipHint kind={fixedMembershipKind} />{!standalone && `${loading ? '…' : total} ${countUnit}`}</p>}
+      </div>
+      {(state.checkoutKey || state.quantity) && <div className="detail-conditions">
+        {state.checkoutKey && <button type="button" aria-label="仅看相同规格和支付方式 ×" onClick={() => update({ checkoutKey: null })}>同规格和支付方式 ×</button>}
+        {state.quantity && <button type="button" onClick={() => update({ quantity: '' })}>实测 {state.quantity} 件 ×</button>}
+      </div>}
+      <div className="detail-header-actions">
+        {comparison.length ? <button type="button" className="text-button" onClick={onOpenComparison}>对比（{comparison.length}）</button> : null}
+        {standalone ? <div className="detail-kind-tabs" role="group" aria-label="报价视图">
+          <button type="button" aria-pressed={!isShops} onClick={() => navigate({ kind: 'offers', shopId: '', shopName: '' })}>全部报价</button>
+          <button type="button" aria-pressed={isShops} onClick={() => navigate({ kind: 'shops', shopId: '', shopName: '' })}>按商铺</button>
+        </div> : <button type="button" aria-label={`关闭${label}详情`} onClick={onClose}>×</button>}
+        {mobile && sorting}
+      </div>
+    </header>
+    </Controls>
     <div className="detail-query-panel" ref={toolbar} onKeyDown={event => {
       if (event.key === 'Escape' && filterOpen) { event.preventDefault(); event.stopPropagation(); setFilterOpen(false); }
     }}>
       <form id="detail-query-form" className="detail-toolbar" aria-label="详情查询" onSubmit={event => { event.preventDefault(); if (keyword.trim() !== state.keyword) update({ keyword: keyword.trim() }); }} noValidate>
-        <label className="search-field"><span aria-hidden="true">⌕</span><input aria-label="搜索商铺或报价" placeholder="搜索商铺名或报价标题" maxLength={500} value={keyword} onChange={event => setKeyword(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault(); }} />{keyword ? <button type="button" className="text-button" aria-label="清除搜索" onClick={() => setKeyword('')}>×</button> : null}</label>
-        <select aria-label="报价排序" value={state.offerSort} onChange={event => update({ offerSort: event.target.value })}><option value="price">价格从低到高</option><option value="priceDesc">价格从高到低</option><option value="sales">销量优先</option><option value="updated">最近更新</option></select>
-        {detail.item.isAiMembership && !fixedMembershipKind ? <label className="catalog-newcomer-toggle"><input type="checkbox" role="switch" aria-label="新手" checked={state.newcomer && !state.membershipKinds.length}
-          onChange={event => update({ newcomer: event.target.checked, membershipKinds: [] })} /><span>新手</span></label> : null}
+        <label className="search-field"><span aria-hidden="true">⌕</span><input aria-label="搜索商铺或报价" placeholder="搜商铺或报价" maxLength={500} value={keyword} onChange={event => setKeyword(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault(); }} />{keyword ? <button type="button" className="text-button" aria-label="清除搜索" onClick={() => setKeyword('')}>×</button> : null}</label>
+        {!mobile && sorting}
         <button type="button" className={`filter-open-button ${selectedCount ? 'has-selection' : ''}`} aria-busy={filterOpen && facets.isPending} aria-expanded={filterOpen && !facets.isPending} aria-controls="detail-purchase-filters" onClick={() => { if (filterOpen) setFilterOpen(false); else { setDraft({ ...state, tags: new Set(state.tags) }); setRangeError(''); setFilterOpen(true); } }}>筛选{selectedCount ? `（${selectedCount}）` : ''}<span className="filter-chevron" aria-hidden="true" /></button>
         <button type="button" className="text-button" onClick={resetFilters}>重置</button>
       </form>
@@ -789,13 +815,8 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
       </FilterPanel>
       </div>
     </div>
-    {(state.checkoutKey || state.quantity) && <div className="detail-conditions">
-      {state.checkoutKey && <button type="button" onClick={() => update({ checkoutKey: null })}>仅看相同规格和支付方式 ×</button>}
-      {state.quantity && <button type="button" onClick={() => update({ quantity: '' })}>实测 {state.quantity} 件 ×</button>}
-    </div>}
-    </Controls>
     <div className="detail-scroll" ref={setScrollElement}>
-      <PriceHistory hideEmpty={standalone} key={`${detail.item.id}:${state.currency}`} standardProductId={detail.item.id} currency={state.currency} quantity={state.quantity} checkoutKey={state.checkoutKey}
+      <PriceHistory compact={standalone} wide={standalone && desktop} key={`${detail.item.id}:${state.currency}`} standardProductId={detail.item.id} currency={state.currency} quantity={state.quantity} checkoutKey={state.checkoutKey}
         shopId={state.shopId} keyword={state.keyword} priceMin={state.priceMin} priceMax={state.priceMax}
         tags={state.tags} membershipKinds={state.membershipKinds} newcomer={state.newcomer} />
       {loading ? <p role="status" className="detail-loading">正在加载{label}…</p> : error ? <div role="alert" className="catalog-error"><span>报价加载失败，请重试</span><button type="button" onClick={() => detailQuery.refetch()}>重试</button></div> : !visible.length ? standalone ? (

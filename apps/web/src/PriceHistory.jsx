@@ -8,7 +8,7 @@ function sameConditions(a, b) {
     && a.quantity === b.quantity && a.paymentMethod === b.paymentMethod;
 }
 
-function HistoryChart({ points, currency, individual, startDate, endDate }) {
+function HistoryChart({ points, currency, individual, startDate, endDate, wide }) {
   const start = Date.parse(startDate);
   const end = Date.parse(endDate);
   const prices = points.map(point => Number(point.price));
@@ -20,13 +20,14 @@ function HistoryChart({ points, currency, individual, startDate, endDate }) {
   const bottom = Math.floor(low / step) * step;
   const top = Math.max(bottom + step, Math.ceil(high / step) * step);
   const priceTicks = Array.from({ length: Math.round((top - bottom) / step) + 1 }, (_, index) => bottom + index * step);
-  const x = date => 66 + (Date.parse(date) - start) / (end - start) * 452;
+  const width = wide ? 1000 : 540;
+  const x = date => 66 + (Date.parse(date) - start) / (end - start) * (width - 88);
   const y = price => 24 + (top - Number(price)) / (top - bottom) * 128;
   const label = individual ? '该报价每日最低结算单价走势' : '商品每日最低结算单价走势';
-  return <svg className="price-history-chart" viewBox="0 0 540 190" role="img" aria-label={label}>
+  return <svg className="price-history-chart" viewBox={`0 0 ${width} 190`} role="img" aria-label={label}>
     <title>{label}，最低 {formatMoney(low, currency)}，最高 {formatMoney(high, currency)}</title>
     {priceTicks.map(price => <g key={price}>
-      <line x1="66" y1={y(price)} x2="518" y2={y(price)} className="price-history-grid" />
+      <line x1="66" y1={y(price)} x2={width - 22} y2={y(price)} className="price-history-grid" />
       <text x="4" y={y(price) + 4}>{formatMoney(price, currency)}</text>
     </g>)}
     {[0, 7, 14, 21, 29].map((day, index) => {
@@ -47,8 +48,8 @@ function HistoryChart({ points, currency, individual, startDate, endDate }) {
   </svg>;
 }
 
-export default function PriceHistory({ standardProductId, productId, currency = 'CNY', quantity, checkoutKey, shopId, keyword, priceMin, priceMax, tags = [], membershipKinds = [], newcomer = false, hideEmpty = false }) {
-  const [open, setOpen] = useState(!productId);
+export default function PriceHistory({ standardProductId, productId, currency = 'CNY', quantity, checkoutKey, shopId, keyword, priceMin, priceMax, tags = [], membershipKinds = [], newcomer = false, compact = false, wide = false }) {
+  const [open, setOpen] = useState(!productId && !compact);
   const id = useId();
   const params = new URLSearchParams({ currency, ...(productId ? { productId } : {}) });
   if (quantity) params.set('quantity', String(quantity));
@@ -61,28 +62,35 @@ export default function PriceHistory({ standardProductId, productId, currency = 
   for (const kind of membershipKinds) params.append('membershipKind', kind);
   params.set('newcomer', String(newcomer && !membershipKinds.length));
   const url = `/api/catalog/products/${encodeURIComponent(standardProductId)}/price-history?${params}`;
-  const query = useQuery({ queryKey: ['price-history', url], enabled: open,
+  const query = useQuery({ queryKey: ['price-history', url], enabled: compact || open,
     queryFn: ({ signal }) => requestJson(url, { signal }), placeholderData: undefined, staleTime: 60000, retry: false });
   const points = query.data?.points || [];
-  if (hideEmpty && query.isSuccess && !points.length) return null;
+  if (compact && query.isSuccess && !points.length) return null;
+  const minimum = points.length ? formatMoney(Math.min(...points.map(point => Number(point.price))), currency) : null;
+  const singleDay = compact && points.length === 1;
+  const Records = singleDay ? 'div' : 'details';
   const individual = Boolean(productId);
   return <section className={`price-history${individual ? ' price-history-individual' : ''}`} aria-label={individual ? '商家报价价格历史' : '商品价格历史'}>
     <button type="button" className="price-history-toggle" aria-expanded={open} aria-controls={id} onClick={event => {
       setOpen(value => !value);
       if (event.detail > 0) event.currentTarget.blur();
     }}>
-      <span>{individual ? '价格历史' : '近30天价格走势'}</span><span aria-hidden="true">{open ? '收起 −' : '展开 +'}</span>
+      {compact && minimum ? <span className="history-preview">{singleDay ? '近30天最低' : '近30天走势'} <strong>{!singleDay && '最低 '}{minimum}</strong><small>{points.length} 天有记录</small>
+        {open && quantity && !singleDay && <small>同规格、同支付 · {quantity} 件 · 缺失留空</small>}
+      </span>
+        : <span>{individual ? '价格历史' : '近30天价格走势'}</span>}
+      <span aria-hidden="true">{open ? '收起 −' : singleDay ? '查看记录' : '展开 +'}</span>
     </button>
     {open ? <div id={id} className="price-history-content">
       {query.isPending ? <p role="status">正在加载价格历史…</p> : query.isError ? <div role="alert">价格历史加载失败 <button type="button" className="text-button" onClick={() => query.refetch()}>重试</button></div>
         : !points.length ? <p>{quantity ? '近30天暂无同条件的已核验价格。' : '近30天暂无已记录的结算价格，后续核验后会逐步积累。'}</p> : <>
-          {quantity ? <p>按当前最低价的规格和支付方式比较，每次购买 {quantity} 件。缺少核验记录的日期留空。</p> : null}
-          <div className="price-history-summary"><span>记录内最低 <strong>{formatMoney(Math.min(...points.map(point => Number(point.price))), currency)}</strong></span><span>{points.length} 天有记录 · {currency}</span></div>
-          <HistoryChart points={points} currency={currency} individual={individual} startDate={query.data.startDate} endDate={query.data.endDate} />
-          <details className="price-history-records"><summary>查看每日记录</summary><div className="price-history-table"><table aria-label="每日价格记录">
+          {quantity && !compact ? <p>按当前最低价的规格和支付方式比较，每次购买 {quantity} 件。缺少核验记录的日期留空。</p> : null}
+          {!compact && <div className="price-history-summary"><span>记录内最低 <strong>{minimum}</strong></span><span>{points.length} 天有记录 · {currency}</span></div>}
+          {!singleDay && <HistoryChart points={points} currency={currency} individual={individual} startDate={query.data.startDate} endDate={query.data.endDate} wide={wide} />}
+          <Records className="price-history-records">{!singleDay && <summary>查看每日记录</summary>}<div className="price-history-table"><table aria-label="每日价格记录">
             <thead><tr><th scope="col">日期</th><th scope="col">最低单价</th><th scope="col">对应报价与条件</th></tr></thead>
             <tbody>{points.map(point => <tr key={point.date}><td><time dateTime={point.date}>{point.date}</time></td><td>{formatMoney(point.price, currency)}</td><td>{point.shop} · {point.name}<br />按{point.quantity}件实测 · {point.paymentMethod}{point.spec ? ` · ${point.spec}` : ''}<br /><time dateTime={point.verifiedAt}>{new Date(point.verifiedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })} 核验</time></td></tr>)}</tbody>
-          </table></div></details>
+          </table></div></Records>
         </>}
     </div> : null}
   </section>;

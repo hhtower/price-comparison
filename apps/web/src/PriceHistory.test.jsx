@@ -12,6 +12,16 @@ function mount(props = {}) {
 }
 function response(points) { return Response.json({ currency: 'CNY', days: 30, startDate: '2026-09-16', endDate: '2026-10-15', points }); }
 
+test('compact history shows a single record without drawing a trend', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => response([point])));
+  mount({ compact: true });
+  const toggle = await screen.findByRole('button', { name: /近30天最低.*¥10.3.*1 天有记录/ });
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(toggle);
+  expect(screen.getByRole('table')).toHaveTextContent(point.shop);
+  expect(screen.queryByRole('img')).toBeNull();
+});
+
 test('pointer activation clears the history focus ring while keyboard activation keeps focus', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => response([])));
   mount();

@@ -50,7 +50,10 @@ test('compact product page hides site navigation and appends quotes until all ar
   expect(screen.queryByText('第1页')).not.toBeInTheDocument();
   const controls = document.querySelector('.product-detail-controls');
   expect(controls).toContainElement(screen.getByRole('heading', { level: 1, name: product.name }));
-  expect(controls).toContainElement(screen.getByRole('textbox', { name: '搜索商铺或报价' }));
+  const toolbar = document.querySelector('.product-page-details > .detail-query-panel');
+  expect(toolbar).toContainElement(screen.getByRole('textbox', { name: '搜索商铺或报价' }));
+  expect(toolbar).not.toContainElement(controls);
+  expect(toolbar).not.toContainElement(screen.getByRole('group', { name: '报价视图' }));
   expect(controls).toContainElement(screen.getByRole('button', { name: '官网正价参考' }));
   expect(screen.getByRole('heading', { level: 1, name: product.name }).querySelector('.product-platform-icon')).toHaveAttribute('alt', '');
   expect(document.querySelector('.shop-offer .product-platform-icon')).toBeNull();
