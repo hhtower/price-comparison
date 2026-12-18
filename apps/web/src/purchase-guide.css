@@ -9,7 +9,7 @@
 .purchase-guide-page {
   --catalog-ink: #253530;
   --catalog-muted: #53665e;
-  --catalog-accent: #23664f;
+  --catalog-accent: var(--accent);
   --guide-line: #dbe5df;
   max-width: 920px;
   padding: 16px clamp(20px, 4vw, 40px) 40px;

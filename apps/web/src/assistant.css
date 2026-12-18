@@ -1,5 +1,5 @@
 .assistant-shell{background:#f5f7f7;color:#14232c}
-.assistant-page{--assistant-accent:#0f8179;--assistant-line:#dce5e5;--assistant-muted:#62757a;box-sizing:border-box;max-width:960px;margin:0 auto;padding:24px 28px;color:#14232c}
+.assistant-page{--assistant-accent:var(--accent);--assistant-line:#dce5e5;--assistant-muted:#62757a;box-sizing:border-box;max-width:960px;margin:0 auto;padding:24px 28px;color:#14232c}
 .assistant-page a{color:var(--assistant-accent);text-underline-offset:3px}
 .assistant-page button{font:inherit;cursor:pointer;border:1px solid var(--assistant-line);border-radius:8px;padding:8px 12px;background:#fff;color:#176e67;min-height:44px}
 .assistant-page button:disabled{opacity:.45;cursor:default}
@@ -77,8 +77,8 @@
 .assistant-page .offer-tag-details-groups li{font-size:12px;font-weight:500;line-height:1.7}
 .assistant-page .offer-tag-details-groups li+li{margin:0;padding:0;border:0}
 .assistant-page .offer-tag-details-actions{padding:10px 18px}
-.assistant-page .assistant-detail-merchant-link{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 12px;border:1px solid #cfe2ef;border-radius:8px;background:#eef6fb;color:#427b9b;font-size:13px;text-decoration:none}
-.assistant-page .assistant-detail-merchant-link:hover{background:#e3f0f8}
+.assistant-page .assistant-detail-merchant-link{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 12px;border:1px solid var(--assistant-line);border-radius:8px;background:#f0f8f7;color:var(--accent-strong);font-size:13px;text-decoration:none}
+.assistant-page .assistant-detail-merchant-link:hover{background:var(--accent-soft)}
 @media (max-width:480px){.assistant-page .offer-tag-details-groups section{grid-template-columns:60px minmax(0,1fr);gap:8px}}
 .assistant-options{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .assistant-page :is(.assistant-options,.assistant-error,.assistant-clear,.assistant-fallback) :is(button,a){box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;min-height:32px;max-width:100%;padding:4px 10px;border:1px solid var(--assistant-line);border-radius:8px;background:#f5f8f7;color:#456b66;font-size:12px;line-height:1.5;text-decoration:none}

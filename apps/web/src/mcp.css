@@ -1,4 +1,4 @@
-.mcp-page{--mcp-accent:#0f766e;--mcp-line:#d7e3df;--mcp-muted:#536963;max-width:1160px;margin:0 auto;padding:20px 28px 24px;color:var(--ink,#17212b)}
+.mcp-page{--mcp-accent:var(--accent);--mcp-line:#d7e3df;--mcp-muted:#536963;max-width:1160px;margin:0 auto;padding:20px 28px 24px;color:var(--ink,#17212b)}
 .mcp-header,.mcp-header nav{display:flex;align-items:center;justify-content:space-between;gap:24px}
 .mcp-header .brand{color:inherit;font-size:22px;text-decoration:none;font-weight:800}
 .mcp-header nav{gap:20px;font-size:13px}.mcp-header nav a{color:var(--mcp-muted);text-decoration:none}.mcp-header nav a[aria-current]{color:var(--mcp-accent);font-weight:700}

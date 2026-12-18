@@ -221,7 +221,7 @@ body.admin-shell .admin-message{margin:0 0 10px;padding:9px 12px;border:1px soli
 #standard-products>.management-tabs{gap:2px;margin:0 0 18px;padding:0 4px;border-bottom:1px solid #d8e2e1}
 #standard-products>.management-tabs button{padding:12px 16px 11px;border-bottom:2px solid transparent;border-radius:8px 8px 0 0;color:#6c7c82;font-size:14px;font-weight:700;transition:color .15s,background-color .15s}
 #standard-products>.management-tabs button:hover{background:#eaf3f1;color:#146d66}
-#standard-products>.management-tabs button.active{border-bottom-color:#168178;background:#fff;color:#146d66}
+#standard-products>.management-tabs button.active{border-bottom-color:var(--accent);background:#fff;color:#146d66}
 
 :is(#standard-products,#pending-shops) .product-toolbar,#connected-shops .shop-toolbar{gap:14px;margin-bottom:14px;padding:14px 16px;border:1px solid #d9e3e2;border-radius:12px;background:#fff;box-shadow:0 4px 16px #27434b08}
 #standard-products .product-toolbar>input,#connected-shops .shop-search{height:38px;max-width:320px;padding:0 12px;border:1px solid #d5e0df;border-radius:8px;background:#fbfdfd;color:#203039;font-size:13px;transition:border-color .15s,box-shadow .15s}
@@ -430,7 +430,7 @@ body.admin-shell .admin-message{margin:0 0 10px;padding:9px 12px;border:1px soli
 }
 #standard-products .selection-column input{
   width:auto;
-  accent-color:#168178;
+  accent-color:var(--accent);
 }
 #standard-products .tag-batch-actions{
   border-radius:10px;
@@ -580,9 +580,9 @@ body.admin-shell .admin-message{margin:0 0 10px;padding:9px 12px;border:1px soli
   flex:0 0 auto;
   height:40px;
   padding:0 16px;
-  border:1px solid #147d76;
+  border:1px solid var(--accent);
   border-radius:9px;
-  background:#147d76;
+  background:var(--accent);
   color:#fff;
   font-size:13px;
   font-weight:700;
@@ -606,9 +606,9 @@ body.admin-shell .admin-message{margin:0 0 10px;padding:9px 12px;border:1px soli
 #standard-products .platform-create-field input{height:44px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink)}
 #standard-products .management-dialog .dialog-actions .dialog-submit{
   min-width:96px;
-  border:1px solid #147d76;
+  border:1px solid var(--accent);
   border-radius:8px;
-  background:#147d76;
+  background:var(--accent);
   color:#fff;
   font-weight:700;
 }

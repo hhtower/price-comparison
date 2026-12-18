@@ -1,4 +1,4 @@
-:root { color-scheme: light; font-family: "PingFang SC", "Microsoft YaHei", sans-serif; color: #203630; background: #fafbf9; line-height: 1.7; --accent: #147d76; --muted: #708079; --line: #e2e9e4; --header-height: 81px; }
+:root { color-scheme: light; font-family: "PingFang SC", "Microsoft YaHei", sans-serif; color: #203630; background: #fafbf9; line-height: 1.7; --accent: #0f8179; --muted: #708079; --line: #e2e9e4; --header-height: 81px; }
 * { box-sizing: border-box; }
 body { margin: 0; background: radial-gradient(ellipse at 90% 0, #eaf2ed80, transparent 460px); }
 a { color: var(--accent); text-decoration: none; }
