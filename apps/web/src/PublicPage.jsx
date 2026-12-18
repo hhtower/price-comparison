@@ -178,6 +178,24 @@ function verifiedBulk(offer) {
   return offer?.priceStatus === 'verified' && offer.settlementQuantity > 1 && availableOffer(offer);
 }
 
+function positionOfferHint(tooltip) {
+  const toolbar = tooltip.closest('.product-page-details')?.querySelector('.detail-query-panel');
+  function update() {
+    const anchor = tooltip.offsetParent?.getBoundingClientRect();
+    if (!anchor) return;
+    const above = anchor.top - (toolbar?.getBoundingClientRect().bottom ?? 0);
+    const below = window.innerHeight - anchor.bottom;
+    tooltip.toggleAttribute('data-below', above < tooltip.offsetHeight + 8 && below > above);
+  }
+  update();
+  window.addEventListener('scroll', update, { passive: true });
+  window.addEventListener('resize', update);
+  return () => {
+    window.removeEventListener('scroll', update);
+    window.removeEventListener('resize', update);
+  };
+}
+
 function OfferHint({ children, note, className, label, openOnHover = true }) {
   const [open, setOpen] = useState(false);
   const id = React.useId();
@@ -186,7 +204,7 @@ function OfferHint({ children, note, className, label, openOnHover = true }) {
       onPointerEnter={event => { if (openOnHover && event.pointerType !== 'touch') setOpen(true); }}
       onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} onClick={() => setOpen(true)}
       onKeyDown={event => { if (open && event.key === 'Escape') { event.stopPropagation(); setOpen(false); } }}>{children}</button>
-    {open && <span role="tooltip" id={id}>{note}</span>}
+    {open && <span role="tooltip" id={id} ref={positionOfferHint}>{note}</span>}
   </span>;
 }
 
@@ -898,10 +916,10 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
       if (event.key === 'Escape' && filterOpen) { event.preventDefault(); event.stopPropagation(); setFilterOpen(false); }
     }}>
       <form id="detail-query-form" className="detail-toolbar" aria-label="详情查询" onSubmit={event => { event.preventDefault(); if (keyword.trim() !== state.keyword) update({ keyword: keyword.trim() }); }} noValidate>
-        {!mobile && views}
         {standalone && queryPinned && <a className="detail-back" aria-label="返回" href={window.history.state?.catalogUrl || '/'} onClick={returnToCatalog}>
           {backArrow}
         </a>}
+        {!mobile && views}
         <label className="search-field">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5" /><path d="m16 16 5 5" /></svg>
           <input aria-label="搜索商铺或报价" placeholder={mobile && selectedCount ? '搜索' : '搜商铺或报价'} maxLength={500} value={keyword} onChange={event => setKeyword(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault(); }} />

@@ -164,6 +164,30 @@ test.each([
   expect(screen.queryByRole('tooltip')).toBeNull();
 });
 
+test('open quote hints follow the space below the sticky toolbar while scrolling', async () => {
+  window.history.replaceState({}, '', '/products/42');
+  mockApi({ priceStatus: 'estimated' });
+  await renderWithOffers();
+  const estimate = within(await screen.findByRole('article')).getByRole('button', { name: '预估' });
+  const toolbar = document.querySelector('.detail-query-panel');
+  vi.spyOn(toolbar, 'getBoundingClientRect').mockReturnValue({ bottom: 76 });
+  fireEvent.focus(estimate);
+  const hint = screen.getByRole('tooltip');
+  Object.defineProperty(hint, 'offsetParent', { value: estimate.parentElement });
+  Object.defineProperty(hint, 'offsetHeight', { value: 60 });
+  const position = vi.spyOn(estimate.parentElement, 'getBoundingClientRect');
+  position.mockReturnValue({ top: 110, bottom: 134 });
+  fireEvent.scroll(window);
+  expect(hint).toHaveAttribute('data-below');
+  position.mockReturnValue({ top: 250, bottom: 274 });
+  fireEvent.scroll(window);
+  expect(hint).not.toHaveAttribute('data-below');
+  fireEvent.blur(estimate);
+  position.mockClear();
+  fireEvent.scroll(window);
+  expect(position).not.toHaveBeenCalled();
+});
+
 test('only the estimate label explains pricing on hover, focus and tap', async () => {
   window.history.replaceState({}, '', '/products/42');
   mockApi({ priceStatus: 'estimated', paymentMethod: '支付价（预估：售价）' });
@@ -688,7 +712,7 @@ test('direct product page is nonmodal, defaults to CNY and loads batches with de
   expect(new URLSearchParams(window.location.search).has('detailPage')).toBe(false);
 });
 
-test('pinned search keeps the catalog return link before the input', async () => {
+test('pinned toolbar starts with the catalog return link before the view tabs', async () => {
   window.history.replaceState({ catalogUrl: '/?q=plus' }, '', '/products/42');
   mockApi();
   let updateHeader;
@@ -705,7 +729,8 @@ test('pinned search keeps the catalog return link before the input', async () =>
   act(() => updateHeader(0));
   const back = within(form).getByRole('link', { name: '返回' });
   expect(back).toHaveAttribute('href', '/?q=plus');
-  expect(back.nextElementSibling).toContainElement(within(form).getByRole('textbox'));
+  expect(form.firstElementChild).toBe(back);
+  expect(back.nextElementSibling).toBe(within(form).getByRole('group', { name: '报价视图' }));
   act(() => updateHeader(80));
   expect(back).not.toBeInTheDocument();
 });

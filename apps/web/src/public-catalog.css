@@ -1274,6 +1274,7 @@
 .price-details:focus-visible { text-decoration: underline dotted 1px; text-underline-offset: 4px; }
 .quote-price [role=tooltip] { font-weight: 400; overflow-wrap: anywhere; }
 .offer-hint [role=tooltip] { position: absolute; bottom: calc(100% + 4px); left: 0; width: min(224px, 80vw); z-index: 4; border-radius: 8px; background: #193535; color: white; font-size: 13px; line-height: 1.6; padding: 10px 12px; text-align: left; }
+.offer-hint [role=tooltip][data-below] { top: calc(100% + 4px); bottom: auto; }
 .quote-spec, .quote-shop, .quote-stock { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
 .quote-spec { grid-area: spec; align-self: end; }
 .quote-spec .offer-name {
