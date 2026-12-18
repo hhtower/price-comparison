@@ -124,7 +124,8 @@ test('detail Enter searches immediately once and keeps applied price filters whe
   await act(async () => fireEvent.submit(screen.getByRole('form', { name: '详情查询' })));
   expect(calls.some(({ url }) => url.searchParams.get('q') === '筛选')).toBe(true);
   await act(async () => new Promise(resolve => setTimeout(resolve, 300)));
-  expect(calls.filter(({ url }) => url.searchParams.get('q') === '筛选')).toHaveLength(1);
+  expect(calls.filter(({ url }) => url.searchParams.get('q') === '筛选').map(({ url }) => url.pathname).sort())
+    .toEqual(['/api/catalog', '/api/catalog/products/42/price-history']);
   fireEvent.change(screen.getByRole('combobox', { name: '报价排序' }), { target: { value: 'updated' } });
   await waitFor(() => expect(calls.at(-1).url.searchParams.get('offerSort')).toBe('updated'));
   expect(calls.at(-1).url.searchParams.get('priceMin')).toBe('10');

@@ -421,6 +421,9 @@ test('AI detail filters persist and reset, and newcomer never broadens an empty 
   expect(new URLSearchParams(window.location.search).has('membershipKind')).toBe(false);
   fireEvent.click(screen.getByRole('switch', { name: '新手' }));
   await screen.findByText('没有匹配的报价');
+  fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
+  await screen.findByText(/^报价3/);
+  expect(screen.getByRole('switch', { name: '新手' })).not.toBeChecked();
 });
 
 test.each([

@@ -47,7 +47,7 @@ function HistoryChart({ points, currency, individual, startDate, endDate }) {
   </svg>;
 }
 
-export default function PriceHistory({ standardProductId, productId, currency = 'CNY', quantity, checkoutKey, shopId, keyword, priceMin, priceMax, tags = [], membershipKinds = [], newcomer = false }) {
+export default function PriceHistory({ standardProductId, productId, currency = 'CNY', quantity, checkoutKey, shopId, keyword, priceMin, priceMax, tags = [], membershipKinds = [], newcomer = false, hideEmpty = false }) {
   const [open, setOpen] = useState(!productId);
   const id = useId();
   const params = new URLSearchParams({ currency, ...(productId ? { productId } : {}) });
@@ -64,6 +64,7 @@ export default function PriceHistory({ standardProductId, productId, currency = 
   const query = useQuery({ queryKey: ['price-history', url], enabled: open,
     queryFn: ({ signal }) => requestJson(url, { signal }), placeholderData: undefined, staleTime: 60000, retry: false });
   const points = query.data?.points || [];
+  if (hideEmpty && query.isSuccess && !points.length) return null;
   const individual = Boolean(productId);
   return <section className={`price-history${individual ? ' price-history-individual' : ''}`} aria-label={individual ? '商家报价价格历史' : '商品价格历史'}>
     <button type="button" className="price-history-toggle" aria-expanded={open} aria-controls={id} onClick={event => {

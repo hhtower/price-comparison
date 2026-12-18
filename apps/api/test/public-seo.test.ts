@@ -274,29 +274,21 @@ test('home metadata describes the platform while preserving existing visible con
   assert.doesNotMatch(document.querySelector('meta[name="robots"]')!.getAttribute('content')!, /noindex/);
 });
 
-for (const path of ['/', '/products/42']) test(`SEO answers and purchase facts are readable without JavaScript on ${path}`, async t => {
-  const response = await setup(t).inject(path);
+test('catalog buying notes are readable without JavaScript', async t => {
+  const response = await setup(t).inject('/');
   const document = new JSDOM(response.body).window.document;
   const answer = document.querySelector('.seo-answer');
   assert.ok(answer, 'lead with a complete answer');
   assert.equal(document.querySelectorAll('main h1').length, 1);
   assert.equal(document.querySelectorAll('.catalog-seo-intro').length, 1);
-  if (path === '/') {
-    const panel = document.querySelector('.catalog-seo-panel');
-    assert.ok(panel);
-    assert.ok(panel.contains(document.querySelector('.catalog-seo-intro')));
-    assert.ok(panel.contains(document.querySelector('.seo-faq')));
-  }
+  const panel = document.querySelector('.catalog-seo-panel');
+  assert.ok(panel);
+  assert.ok(panel.contains(document.querySelector('.catalog-seo-intro')));
+  assert.ok(panel.contains(document.querySelector('.seo-faq')));
   assert.equal(document.querySelectorAll('.seo-answer').length, 1);
-  if (path === '/') {
-    const lastProduct = [...document.querySelectorAll('main article')].at(-1)!;
-    assert.ok(lastProduct.compareDocumentPosition(answer) & document.defaultView!.Node.DOCUMENT_POSITION_FOLLOWING,
-      'home buying notes follow the product list');
-    assert.ok(answer.closest('.catalog-seo-intro')!.contains(document.querySelector('main h1')),
-      'the homepage title moves with its buying notes');
-  } else {
-    assert.equal(document.querySelector('main p'), answer);
-  }
+  const lastProduct = [...document.querySelectorAll('main article')].at(-1)!;
+  assert.ok(lastProduct.compareDocumentPosition(answer) & document.defaultView!.Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.ok(answer.closest('.catalog-seo-intro')!.contains(document.querySelector('main h1')));
   assert.ok([...answer.textContent!].length <= 50);
   const facts = [...document.querySelectorAll('.seo-fact')];
   assert.equal(facts.length, 3);
@@ -310,7 +302,7 @@ for (const path of ['/', '/products/42']) test(`SEO answers and purchase facts a
   assert.ok(faq.querySelectorAll('h3').length >= 3);
   for (const answer of faq.querySelectorAll('p')) assert.ok([...answer.textContent!].length <= 80);
   assert.ok(document.querySelector('a[href="https://shop.example/product/9"]'));
-  assert.equal(document.querySelector('main')!.lastElementChild, path === '/' ? document.querySelector('.catalog-seo-panel') : faq);
+  assert.equal(document.querySelector('main')!.lastElementChild, panel);
   assert.doesNotMatch(document.body.textContent!, /PriceAI|OpenPrice|AICheap|AIDeal|谷歌前三|保证收录/u);
 });
 
@@ -435,7 +427,9 @@ test('comparison HTML keeps visible quotes and describes a collection instead of
   assert.equal(schema.mainEntity, undefined);
   assert.doesNotMatch(document.querySelector('#page-structured-data')!.textContent!, /"(?:Product|Offer|AggregateOffer)"/);
   assert.equal(schemaNode(document, 'BreadcrumbList').itemListElement.at(-1).name, 'ChatGPT Plus');
-  assert.equal(schemaNode(document, 'FAQPage').mainEntity.length, 5);
+  assert.equal(schemaNode(document, 'FAQPage'), undefined);
+  assert.equal(document.querySelector('.seo-faq, .seo-answer, .seo-fact'), null);
+  assert.ok(document.querySelector('a[href="https://shop.example/product/9"]'));
   assert.equal(schemaNode(document, 'Organization').url, 'https://price.yufu.pub/');
 });
 
@@ -488,7 +482,7 @@ test('public product without a valid price keeps its page and never emits a fals
   assert.equal(schemaNode(emptyDocument, 'Product'), undefined);
   assert.equal(schemaNode(emptyDocument, 'CollectionPage').mainEntity, undefined);
   assert.ok(schemaNode(emptyDocument, 'BreadcrumbList'));
-  assert.ok(schemaNode(emptyDocument, 'FAQPage'));
+  assert.equal(schemaNode(emptyDocument, 'FAQPage'), undefined);
 });
 
 test('estimated prices and unavailable prices never become structured offers', async t => {

@@ -37,7 +37,9 @@ function setup(t: { after: (fn: () => Promise<void>) => void }, getOfficialRefer
   t.after(() => server.close());
   return server;
 }
-const paths = ['/resources', '/resources/methodology', '/resources/prices/chatgpt', '/resources/prices/claude', '/resources/prices/gemini'];
+const staticPaths = ['/resources', '/resources/methodology', '/resources/price-history', '/resources/checkout-price'];
+const pricePaths = ['/resources/prices/chatgpt', '/resources/prices/claude', '/resources/prices/gemini'];
+const paths = [...staticPaths, ...pricePaths];
 
 test('resource documents give complete no-script content with home links at both ends', async t => {
   const server = setup(t, async () => catalog());
@@ -71,7 +73,7 @@ test('static resources and existing pages do not read reference data or change t
     assert.equal(response.body, (await baseline.inject(path)).body, path);
     assert.doesNotMatch(response.body, /resources\.css|href="\/resources/);
   }
-  for (const path of paths.slice(0, 2)) assert.equal((await server.inject(path)).statusCode, 200);
+  for (const path of staticPaths) assert.equal((await server.inject(path)).statusCode, 200);
   assert.equal(calls, 0);
 });
 
@@ -161,8 +163,8 @@ test('resource sitemap includes only supported populated apps and isolates refer
   const data = catalog();
   data.apps = data.apps.slice(0, 1);
   for (const [read, expected] of [
-    [async () => data, ['/resources', '/resources/methodology', '/resources/prices/chatgpt']],
-    [async () => { throw Error('private failure'); }, ['/resources', '/resources/methodology']],
+    [async () => data, [...staticPaths, '/resources/prices/chatgpt']],
+    [async () => { throw Error('private failure'); }, staticPaths],
   ] as const) {
     const response = await setup(t, read).inject('/sitemap.xml');
     assert.equal(response.statusCode, 200);
@@ -177,7 +179,7 @@ test('resource sitemap includes only supported populated apps and isolates refer
 test('concurrent price and sitemap reads share cached published data, but failures are retried', async t => {
   let calls = 0;
   const server = setup(t, async () => { calls++; return catalog(); });
-  const results = await Promise.all(paths.slice(2).concat('/sitemap.xml').map(url => server.inject(url)));
+  const results = await Promise.all(pricePaths.concat('/sitemap.xml').map(url => server.inject(url)));
   assert.ok(results.every(result => result.statusCode === 200));
   assert.equal(calls, 1);
   let attempts = 0;

@@ -1,6 +1,6 @@
 import { PURCHASE_GUIDE_CONTENT as guide, PURCHASE_GUIDE_FIELDS, PURCHASE_GUIDE_GROUPS } from '@price-comparison/catalog/purchase-guide-content';
 import { standardProductDisplayName } from '@price-comparison/catalog/catalog-display';
-import { CATALOG_SEO_CONTENT, PRODUCT_SEO_CONTENT } from '@price-comparison/catalog/seo-content';
+import { CATALOG_SEO_CONTENT as content } from '@price-comparison/catalog/seo-content';
 import { MEMBERSHIP_GROUPS, membershipGroupKinds, membershipKindLabel, isGoogleMail, mergedFeature, type MembershipGroup } from '@price-comparison/catalog/membership-policy';
 import type { FastifyAdapter } from '@nestjs/platform-fastify';
 import { decodeCatalogCursor } from '../catalog/catalog.repository.js';
@@ -39,18 +39,16 @@ function renderOffer(offer: CatalogOffer): string {
     + (offer.stale ? '（报价可能已过期）' : '') + '</p></li>';
 }
 
-function seoIntroduction(product = false): string {
-  const content = product ? PRODUCT_SEO_CONTENT : CATALOG_SEO_CONTENT;
+function seoIntroduction(): string {
   return '<div class="catalog-seo-intro">'
-    + (product ? '' : '<h1 class="catalog-page-title">' + escapeHtml(CATALOG_SEO_CONTENT.title) + '</h1>')
+    + '<h1 class="catalog-page-title">' + escapeHtml(content.title) + '</h1>'
     + '<p class="seo-answer">' + escapeHtml(content.conclusion) + '</p><div class="seo-facts">'
     + content.facts.map(fact => '<section class="seo-fact"><h2>' + escapeHtml(fact.title) + '</h2><p>'
       + escapeHtml(fact.text) + '</p><a href="' + escapeHtml(fact.href) + '">' + escapeHtml(fact.link) + '</a></section>').join('')
     + '</div></div>';
 }
 
-function seoFaq(product = false): string {
-  const content = product ? PRODUCT_SEO_CONTENT : CATALOG_SEO_CONTENT;
+function seoFaq(): string {
   return '<section class="seo-faq" aria-labelledby="catalog-faq-title"><h2 id="catalog-faq-title">报价与购买常见问题</h2>'
     + content.faq.map(item => '<div><h3>' + escapeHtml(item.question) + '</h3><p>' + escapeHtml(item.answer) + '</p></div>').join('')
     + '</section>';
@@ -206,13 +204,13 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
       if (pageNumber > 1 && (pageNumber - 1) * PRODUCT_PAGE_SIZE >= total) return missing('商品分页不存在');
       const page = productPageMetadata(product, pageNumber, membershipKind);
       const schema = productPageSchema(product, origin, pageNumber, membershipKind);
-      const content = '<h1>' + escapeHtml(standardProductDisplayName(product.name) + (membershipKind ? ' · ' + membershipKindLabel(membershipKind, product.identity) : '')) + '</h1>' + seoIntroduction(true)
+      const content = '<h1>' + escapeHtml(standardProductDisplayName(product.name) + (membershipKind ? ' · ' + membershipKindLabel(membershipKind, product.identity) : '')) + '</h1>'
         + '<h2 id="catalog-quotes">商铺报价与来源</h2>'
         + (offers.length ? '<ul>' + offers.map(renderOffer).join('') + '</ul>' : '<p>暂无可用报价，请稍后再试。</p>')
         + '<nav aria-label="报价分页">'
         + (pageNumber > 1 ? '<a rel="prev" href="' + escapeHtml(scopedUrl(productPagePath(id, pageNumber - 1, membershipKind))) + '">上一页报价</a> · ' : '')
         + '<span>第' + pageNumber + '页</span>'
-        + (pageNumber * PRODUCT_PAGE_SIZE < total ? ' · <a rel="next" href="' + escapeHtml(scopedUrl(productPagePath(id, pageNumber + 1, membershipKind))) + '">下一页报价</a>' : '') + '</nav>' + seoFaq(true);
+        + (pageNumber * PRODUCT_PAGE_SIZE < total ? ' · <a rel="next" href="' + escapeHtml(scopedUrl(productPagePath(id, pageNumber + 1, membershipKind))) + '">下一页报价</a>' : '') + '</nav>';
       return reply.send(renderPage(options.template, 'public', origin, content, false, { page, schema }));
     } catch {
       request.log.warn('public product HTML unavailable');

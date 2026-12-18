@@ -1,5 +1,5 @@
 import { standardProductDisplayName } from '@price-comparison/catalog/catalog-display';
-import { CATALOG_SEO_CONTENT, PRODUCT_SEO_CONTENT } from '@price-comparison/catalog/seo-content';
+import { CATALOG_SEO_CONTENT } from '@price-comparison/catalog/seo-content';
 import { SITE_NAME } from '@price-comparison/catalog/site-brand';
 import { membershipKindLabel, type MembershipGroup } from '@price-comparison/catalog/membership-policy';
 import type { PublicCatalogProduct } from '../catalog/catalog.repository.js';
@@ -96,7 +96,6 @@ export function productPageSchema(product: Pick<PublicCatalogProduct, 'id' | 'na
       inLanguage: 'zh-CN', isPartOf: { '@id': origin + '/#website' },
       breadcrumb: { '@id': breadcrumb['@id'] } },
     breadcrumb,
-    faqSchema(origin, metadata.path, PRODUCT_SEO_CONTENT.faq),
   ] };
 }
 

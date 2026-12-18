@@ -86,7 +86,7 @@ test.each(['/', '/products/42'])('elapsed quote and stock deadlines never remove
   expect(calls.filter(url => url.pathname === '/api/catalog')).toHaveLength(before);
 });
 
-test('keeps history off the homepage and offers both aggregate and individual history in product details', async () => {
+test('hides empty aggregate history and keeps individual history available on demand', async () => {
   const calls = mockApi(); await renderWithOffers();
   await screen.findByRole('button', { name: product.name });
   expect(screen.queryByRole('region', { name: '商品价格历史' })).not.toBeInTheDocument();
@@ -95,8 +95,8 @@ test('keeps history off the homepage and offers both aggregate and individual hi
   const title = screen.getByRole('button', { name: product.name });
   if (title.getAttribute('aria-expanded') !== 'true') fireEvent.click(title);
   fireEvent.click(within(title.closest('article')).getByRole('link', { name: `更多报价：${product.name}` }));
-  const overall = await screen.findByRole('region', { name: '商品价格历史' });
-  expect(await within(overall).findByText(/暂无已记录的结算价格/)).toBeInTheDocument();
+  await waitFor(() => expect(calls.some(url => url.pathname.endsWith('/price-history'))).toBe(true));
+  await waitFor(() => expect(screen.queryByRole('region', { name: '商品价格历史' })).toBeNull());
   expect(screen.getByRole('region', { name: '商家报价价格历史' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: /价格历史/ }));
   expect(await within(screen.getByRole('region', { name: '商家报价价格历史' })).findByText(/暂无已记录的结算价格/)).toBeInTheDocument();
@@ -537,12 +537,18 @@ test('product search keeps the query toolbar in view after debounced SEO intro p
   await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(0, 620));
 });
 
-test.each(['/', '/products/42'])('keeps SEO answers, facts and FAQs visible after client rendering on %s', async path => {
+test.each(['/', '/products/42'])('keeps buying notes on the catalog only after client rendering on %s', async path => {
   window.history.replaceState({}, '', path);
   mockApi();
   await renderWithOffers();
   await screen.findAllByText('¥12.5');
   const answer = document.querySelector('.seo-answer');
+  if (path !== '/') {
+    expect(document.querySelector('main h1')).toBeVisible();
+    expect(document.querySelector('.catalog-seo-panel, .product-trade-note, .seo-faq')).toBeNull();
+    expect(answer).toBeNull();
+    return;
+  }
   expect(answer).toBeVisible();
   expect(document.querySelectorAll('.catalog-seo-intro')).toHaveLength(1);
   expect(document.querySelectorAll('.seo-answer')).toHaveLength(1);
@@ -552,13 +558,9 @@ test.each(['/', '/products/42'])('keeps SEO answers, facts and FAQs visible afte
   expect([...answer.textContent].length).toBeLessThanOrEqual(50);
   expect(document.querySelectorAll('main h1')).toHaveLength(1);
   const quotes = document.getElementById('catalog-quotes');
-  if (path === '/') {
-    expect(quotes.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(quotes.compareDocumentPosition(document.querySelector('main h1')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(answer.closest('.catalog-seo-intro')).toContainElement(document.querySelector('main h1'));
-  } else {
-    expect(document.querySelector('.detail-scroll').compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  }
+  expect(quotes.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(quotes.compareDocumentPosition(document.querySelector('main h1')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(answer.closest('.catalog-seo-intro')).toContainElement(document.querySelector('main h1'));
   for (const fact of document.querySelectorAll('.seo-fact')) {
     expect(within(fact).getByRole('heading', { level: 2 })).toBeVisible();
     expect(fact.textContent).toMatch(/\d/u);

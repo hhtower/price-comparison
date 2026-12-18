@@ -22,15 +22,3 @@ export const CATALOG_SEO_CONTENT = {
       answer: '不销售、不代收货款，也不提供交易担保。本站仅展示报价信息；付款、交付、退款和售后由买家与商家处理。' },
   ],
 } as const;
-
-export const PRODUCT_SEO_CONTENT = {
-  conclusion: '本页汇总该商品的第三方商铺报价；请按规格、期限和售后比较，最终价格以商家结算页为准。',
-  facts: CATALOG_SEO_CONTENT.facts,
-  faq: [
-    { question: '同一商品名称下的报价是否包含相同套餐和使用期限？',
-      answer: '不一定。商品名称用于归类，交付方式、期限、地区和售后以每条报价的商品说明为准；不同条件的报价不应直接比较。' },
-    { question: '如何在商品详情页比较不同商铺的结算价？',
-      answer: '先筛选规格和期限，再勾选最多3条报价进行对比。核对起订量、支付方式和采集时间后，打开来源商铺确认实际金额。' },
-    ...CATALOG_SEO_CONTENT.faq.slice(1),
-  ],
-} as const;

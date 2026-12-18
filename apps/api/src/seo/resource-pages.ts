@@ -6,7 +6,25 @@ import type { ReferenceCatalog, ReferenceCatalogPlan, ReferenceCatalogPrice } fr
 import { escapeHtml as html } from './html.js';
 import { pageSchema, publicSourceUrl, SITE_NAME } from './page-metadata.js';
 
-export const RESOURCE_STATIC_PATHS = ['/resources', '/resources/methodology'] as const;
+const guides = [
+  { path: '/resources/price-history', title: '数字商品的历史低价怎么看？',
+    description: '用一份月卡的例子，读懂近 30 天价格走势、降价幅度和缺失日期。',
+    sections: [
+      ['今天便宜了多少？', '假设同一款月卡，7 天前最低 35 元，今天最低 29 元，差价就是 6 元。如果你在 3 天前以 32 元关注，和关注时相比只降了 3 元。两个数字都成立，区别在于拿哪一天做比较。'],
+      ['先看低价对应的条件', '打开商品的价格走势，展开历史记录，找到低价当天对应的商铺、规格、实测数量和支付方式。比如 25 元需要一次买 5 份，29 元可以单买。只买一份时，可以先把实测数量设为 1，再看低价日期。'],
+      ['曲线断开了怎么办？', '缺少记录的日期无法判断当日价格，不能按零元或前一天的价格计算。某天的低价也可能来自已经下架的商铺。若上周只有两天有记录，能确认的是这两天里观察到的最低价。'],
+      ['什么情况下值得再看一眼？', '如果今天的报价接近过去的低点，先确认使用期限、交付方式和售后是否相同，再到来源商铺核对库存和应付金额。历史低价可以帮助衡量当前报价，无法预测下一次降价。'],
+    ] },
+  { path: '/resources/checkout-price', title: '单价更低，为什么结算时反而要多付？',
+    description: '从起订量、手续费和订阅期限入手，算清单件价格与这次实际要支付的总额。',
+    sections: [
+      ['先算这次要付多少', '假设甲店的月卡每份 29 元，可以单买。乙店每份 25 元，至少买 5 份。买一份只需在甲店付 29 元，选择乙店则要一次支付 125 元。如果确实需要 5 份，甲店共 145 元，这时乙店可以省 20 元。'],
+      ['同样买一份，为什么还有差价？', '举例来说，商品页显示 28 元，结算时所选支付方式另收 2 元，实际应付 30 元。另一家标价 29 元，结算不加收费用，最终少付 1 元。核对订单明细时，已经包含在应付总额里的费用无需再加一次。'],
+      ['按月折算也要看期限', '一年 240 元，平均每月 20 元。如果只打算使用两个月，每月 29 元的月付方案总共需要 58 元。比较时还应确认能否按月取消、是否自动续费，以及折扣是否仅限首次购买。'],
+      ['下单前再核一次', '在商品页筛选需要的规格、期限和数量，再到来源商铺确认支付方式、优惠资格和最终金额。若报价只给出预估值，先查看实际结算页，再决定是否下单。'],
+    ] },
+];
+export const RESOURCE_STATIC_PATHS = ['/resources', '/resources/methodology', ...guides.map(page => page.path)];
 const platforms = [
   { slug: 'chatgpt', appId: '6448311069' },
   { slug: 'claude', appId: '6473753684' },
@@ -57,7 +75,9 @@ function indexContent(): string {
     + '<li><strong>检查价格口径。</strong>标价、结算价和预估价分开看；支付方式、优惠资格及起订量都可能改变实际金额。</li>'
     + '<li><strong>打开来源确认。</strong>采集时间只说明观测时间，价格、库存和售后可能变化。</li></ol>'
     + '<p><a href="/resources/methodology">查看完整报价口径</a> · <a href="/guide">查看现有选购指南</a></p></section>'
-    + '<section class="resource-panel"><h2>这些资料能帮助你做什么？</h2><p>'
+    + '<section class="resource-panel"><h2>比价实例</h2><div class="resource-cards">'
+    + guides.map(page => `<a class="resource-card" href="${page.path}"><strong>${html(page.title)}</strong><span>${html(page.description)}</span></a>`).join('')
+    + '</div></section><section class="resource-panel"><h2>这些资料能帮助你做什么？</h2><p>'
     + html(SITE_NAME) + '提供 AI 订阅与账号的价格信息。你可以先读这里的官方价与比较方法，再进入首页搜索商品、比较商铺和查看价格走势。'
     + '官方地区价不是第三方商铺的成交承诺，本站不销售商品、不代收货款，也不提供交易担保。</p></section>';
 }
@@ -151,7 +171,9 @@ export function registerResourcePages(adapter: FastifyAdapter, origin: string,
   const server = adapter.getInstance();
   const cache = new Cache({ stores: [createMemoryStore(60_000, 1)], ttl: 60_000, maxBytes: 2 * 1024 * 1024 });
   const readReference = () => cache.wrap('reference', getReference);
-  for (const [page, content] of [[indexPage, indexContent()], [methodPage, methodContent()]] as const) {
+  const articles = guides.map(page => [page, page.sections.map(([title, text]) =>
+    `<section class="resource-panel"><h2>${html(title)}</h2><p>${html(text)}</p></section>`).join('')] as const);
+  for (const [page, content] of [[indexPage, indexContent()], [methodPage, methodContent()], ...articles] as const) {
     server.get(page.path, async (_request, reply) => reply.type('text/html; charset=utf-8')
       .header('Cache-Control', 'public, max-age=300').send(renderDocument(origin, page, content)));
   }
