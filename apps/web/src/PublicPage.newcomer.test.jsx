@@ -35,6 +35,23 @@ function mockCatalog(overrides = {}) {
   return requests;
 }
 
+test('embedded catalogs can add a sort control and page-scoped row content', async () => {
+  history.replaceState({}, '', '/catalog');
+  const requests = mockCatalog();
+  const catalogPage = { path: '/catalog', title: '目录', description: '目录',
+    itemHeading: (_item, _group, name) => <strong>精选 {name}</strong>,
+    ListHeader: ({ onSort }) => <button onClick={() => onSort('price')}>按价格</button>,
+    ItemExtra: ({ page, item, group }) => <span>{page.total} 款 · {item.name} · {group?.kind || '标准'}</span> };
+  render(<VirtuosoMockContext.Provider value={{ viewportHeight: 900, itemHeight: 100 }}>
+    <PublicPage catalogPage={catalogPage} />
+  </VirtuosoMockContext.Provider>);
+  expect(await screen.findByText('1 款 · ChatGPT Plus · 标准')).toBeVisible();
+  expect(screen.getByText('精选 ChatGPT Plus')).toBeVisible();
+  fireEvent.click(screen.getByText('按价格'));
+  expect(screen.getByLabelText('商品排序')).toHaveValue('price');
+  await waitFor(() => expect(requests.some(url => url.pathname === '/api/catalog' && url.searchParams.get('sort') === 'price')).toBe(true));
+});
+
 test('an embedded catalog saves only filters and sort, respecting explicit links and the default catalog mode', async () => {
   const catalogPage = { path: '/catalog', title: '商品目录', description: '按平台浏览', preferencesKey: 'catalog-test' };
   localStorage.setItem(storageKey, 'newcomer');
