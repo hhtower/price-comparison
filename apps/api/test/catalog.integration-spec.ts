@@ -609,6 +609,24 @@ describe('catalog SQL read model', () => {
     return product.id;
   }
 
+  test('common price uses all filtered shops once before detail pagination and excludes estimates and bulk', async () => {
+    await addSku(shopOne, 'duplicate', '11');
+    for (const price of ['20', '30', '40', '50', '60', '70']) {
+      const shop = await database.insertInto('shops').values({
+        platform: 'alpha', url: `https://range-${price}.invalid`, name: `Shop ${price}`, enabled: true,
+      }).returning('id').executeTakeFirstOrThrow();
+      const id = await addSku(shop.id, `range-${price}`, price);
+      if (price === '60') await sql`update offers set settlement_kind='estimated' where product_id=${id}`.execute(database);
+      if (price === '70') await sql`update offers set settlement_quantity=2, settlement_total_amount=140 where product_id=${id}`.execute(database);
+    }
+    const query = { standardProductId: String(standardOne), detailKind: 'offers' as const, detailPageSize: 2, tags: [], limit: 1 };
+    const detail = (await readPublished(query)).items[0]!.detail!;
+    assert.equal(detail.entries.length, 2);
+    assert.deepEqual(detail.commonPrice?.map(Number), [20, 40]);
+    const filtered = await repository.search({ ...query, priceMax: '40' });
+    assert.equal(filtered.items[0]!.detail!.commonPrice, null);
+  });
+
   test('missing prepared results stay missing without doing work in a query', async () => {
     await sql`delete from catalog_read_shop_totals`.execute(database);
     const events = (await sql`select * from catalog_projection_changes`.execute(database)).rows;

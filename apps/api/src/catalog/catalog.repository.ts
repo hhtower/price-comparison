@@ -147,7 +147,12 @@ export interface CatalogShopEntry {
   readonly offer: CatalogOffer;
 }
 
-export type CatalogDetail = { readonly page: number; readonly pageSize: number; readonly total: number } & (
+export type CatalogDetail = {
+  readonly page: number;
+  readonly pageSize: number;
+  readonly total: number;
+  readonly commonPrice?: readonly [string, string] | null;
+} & (
   | { readonly kind: 'offers'; readonly entries: readonly CatalogOffer[] }
   | { readonly kind: 'shops'; readonly entries: readonly CatalogShopEntry[] }
 );
@@ -461,6 +466,13 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
   // Normalized detail requests target one standard product; cap rows before JSON construction.
   const detailPage = input.detailPage ?? 0;
   const detailPageSize = Math.min(Math.max(Math.trunc(input.detailPageSize ?? 4), 1), 50);
+  const commonPrice = input.detailKind && detailPage === 0 && !input.shopId && (input.quantity ?? 1) === 1 ? sql`
+    'commonPrice', (select percentile_disc(array[0.25, 0.75]) within group (order by low)::text[]
+      from (
+        select min(r.settlement_price) as low from filtered_skus e join catalog_read_offers r using (product_id)
+        where e.standard_product_id = catalog_items.standard_product_id and ${verifiedCheckout(1)}
+        group by e.shop_id
+      ) shop_lows having count(*) >= 5),` : sql``;
   const quoteOrder = (alias: string) => {
     const row = sql.table(alias);
     // Available quotes always have a valid price; keep this order aligned with the sales index.
@@ -868,6 +880,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
       )${input.detailKind ? sql` || jsonb_build_object('detail', jsonb_build_object(
         'kind', ${input.detailKind}::text, 'page', ${detailPage}::bigint, 'pageSize', ${detailPageSize}::int,
         'total', ${input.detailKind === 'shops' ? sql`shop_count` : sql`product_count`},
+        ${commonPrice}
         'entries', coalesce((select entries from detail_payload d where d.standard_product_id = catalog_items.standard_product_id), '[]'::json)
       ))` : sql``} order by sort_value, sort_order, standard_product_id), '[]'::json)
         from catalog_items) as entries,

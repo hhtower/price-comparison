@@ -28,7 +28,8 @@ function mockApi({ pair = false, offerName = quote.name, secondTags, status = 20
       const offer = expires ? { ...quote, inventoryExpiresAt, priceExpiresAt: new Date(Date.now() + (reads === 1 ? 200 : -1)).toISOString() } : { ...quote, name: offerName, inventoryExpiresAt, priceStatus, tags, membershipKind, merchantMinimum, settlementQuantity, settlementTotalAmount, price, listedPrice, paymentMethod };
       return Response.json({ nextExpiryAt: expires && reads === 1 ? offer.priceExpiresAt : offer.inventoryExpiresAt, total: 1, platformFacets: ['openai', 'anthropic'], items: [{ ...product, offers: [offer, { ...quote, inventoryExpiresAt, tags: secondTags, productId: '10', price: '18.00', listedPrice: '18.00', priceStatus: 'estimated', paymentMethod: '支付价（预估：售价）' }], minPrice: '12.50', productCount: 25, shopCount: 2,
         ...(url.searchParams.has('detailKind') ? { detail: { kind: url.searchParams.get('detailKind'), page: Number(url.searchParams.get('detailPage')),
-          pageSize: Number(url.searchParams.get('detailPageSize')), entries: pair ? [offer, { ...quote, name: '另一报价', productId: '11', price: '35', productUrl: null }] : [offer], total: 25 } } : {}) }] });
+          pageSize: Number(url.searchParams.get('detailPageSize')), commonPrice: pair ? ['18.00', '29.50'] : null,
+          entries: pair ? [offer, { ...quote, name: '另一报价', productId: '11', price: '35', productUrl: null }] : [offer], total: 25 } } : {}) }] });
     }
     return new Response(null, { status: 204 });
   }));
@@ -165,6 +166,23 @@ test.each([
   if (fee) expect(screen.getByRole('tooltip')).toHaveTextContent(fee);
   fireEvent.keyDown(amount, { key: 'Escape' });
   expect(screen.queryByRole('tooltip')).toBeNull();
+});
+
+test('header shows the full common price range and positions estimates independently of the toolbar below', async () => {
+  window.history.replaceState({}, '', '/products/42');
+  mockApi({ priceStatus: 'estimated', settlementQuantity: 1, pair: true });
+  await renderWithOffers();
+  const header = (await screen.findByRole('heading', { level: 1 })).closest('header');
+  expect(await within(header).findByText('常见价 ¥18–¥29.5')).toBeVisible();
+  const estimate = within(header).getByRole('button', { name: '预估' });
+  vi.spyOn(document.querySelector('.detail-query-panel'), 'getBoundingClientRect').mockReturnValue({ bottom: 202 });
+  fireEvent.pointerEnter(estimate, { pointerType: 'mouse' });
+  const hint = screen.getByRole('tooltip');
+  Object.defineProperty(hint, 'offsetParent', { value: estimate.parentElement });
+  Object.defineProperty(hint, 'offsetHeight', { value: 41 });
+  vi.spyOn(estimate.parentElement, 'getBoundingClientRect').mockReturnValue({ top: 80, bottom: 108 });
+  fireEvent.scroll(window);
+  expect(hint).not.toHaveAttribute('data-below');
 });
 
 test('open quote hints follow the space below the sticky toolbar while scrolling', async () => {

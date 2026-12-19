@@ -1212,7 +1212,8 @@
 .product-page-title::after { content: ''; order: 1; width: 100%; height: 2px; }
 .product-page-title .membership-note { padding: 3px 8px; border-radius: 6px; color: var(--catalog-muted); background: #f5f6f7; font-size: 12px; white-space: nowrap; }
 .product-page-title .single-minimum { order: 2; display: inline-flex; align-items: baseline; gap: 5px; color: var(--catalog-accent); font-size: 18px; }
-.single-minimum .offer-hint [role=tooltip] { left: 50%; transform: translateX(-50%); width: max-content; }
+.single-minimum .offer-hint [role=tooltip] { z-index: 11; left: 50%; transform: translateX(-50%); width: max-content; }
+.product-page-title .common-price { order: 2; font-size: 13px; color: var(--catalog-muted); white-space: nowrap; }
 .product-page-title .detail-conditions { order: 4; }
 .product-back-link { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; color: var(--catalog-muted); font-size: 12px; text-decoration: none; white-space: nowrap; }
 .product-detail-controls .product-back-link { padding-right: 18px; border-right: 1px solid var(--catalog-line); }

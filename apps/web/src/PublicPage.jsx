@@ -179,7 +179,7 @@ function verifiedBulk(offer) {
 }
 
 function positionOfferHint(tooltip) {
-  const toolbar = tooltip.closest('.product-page-details')?.querySelector('.detail-query-panel');
+  const toolbar = tooltip.closest('.product-page-heading') ? null : tooltip.closest('.product-page-details')?.querySelector('.detail-query-panel');
   function update() {
     const anchor = tooltip.offsetParent?.getBoundingClientRect();
     if (!anchor) return;
@@ -859,6 +859,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const newcomerToggle = detail.item.isAiMembership && !fixedMembershipKind && <label className="catalog-newcomer-toggle"><input type="checkbox" role="switch" aria-label="新手" checked={state.newcomer && !state.membershipKinds.length}
     onChange={event => update({ newcomer: event.target.checked, membershipKinds: [] })} /><span>新手</span></label>;
   const showMarket = ProductMarket && !state.invalidFilters && !state.newcomer && !state.membershipKinds.length && !state.keyword && !state.shopId && !state.priceMin && !state.priceMax;
+  const commonPrice = !showMarket && firstDetailItems[0]?.detail?.commonPrice;
   const minimum = standalone && !showMarket && !isShops && state.page === 1 && (state.offerSort === 'price' || visible.length === total)
     ? visible.reduce((best, offer) => {
       if (!availableOffer(offer) || offer.priceStatus === 'expired' || offer.settlementQuantity !== 1 || offer.merchantMinimum > 1) return best;
@@ -900,6 +901,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
         {minimum && <span className="single-minimum"><strong>{formatMoney(minimum.price, state.currency)} 起</strong>
           {minimum.priceStatus === 'estimated' && <OfferHint className="price-estimate" note={ESTIMATE_NOTE}>预估</OfferHint>}
         </span>}
+        {commonPrice && <span className="common-price">常见价 {formatMoney(commonPrice[0], state.currency)}{Number(commonPrice[0]) !== Number(commonPrice[1]) && `–${formatMoney(commonPrice[1], state.currency)}`}</span>}
         {showMarket &&
           <ProductMarket standardProductId={String(detail.item.id)} quantity={Number(state.quantity || 1)} currency={state.currency} tags={state.tags} checkoutKey={state.checkoutKey} />}
         {history}
