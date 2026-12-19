@@ -696,6 +696,42 @@ function ShopQuotes({ params, entry, cardProps }) {
   </div>;
 }
 
+const OFFER_SORT_LABELS = { price: '价格从低到高', priceDesc: '价格从高到低', sales: '销量优先', updated: '最近更新' };
+
+function MobileOfferSort({ value, onOpen, onChange }) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef(null);
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = event => { if (!trigger.current?.parentElement.contains(event.target)) setOpen(false); };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('focusin', dismiss);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('focusin', dismiss);
+    };
+  }, [open]);
+  function close() {
+    setOpen(false);
+    trigger.current.focus({ preventScroll: true });
+  }
+  return <div className="detail-sort" onKeyDown={event => {
+    if (open && event.key === 'Escape') { event.stopPropagation(); close(); }
+  }}>
+    <button ref={trigger} type="button" className="sort-trigger" aria-label="报价排序" aria-description={OFFER_SORT_LABELS[value]}
+      aria-expanded={open} onClick={() => { if (!open) onOpen(); setOpen(!open); }}>
+      <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 4h9M3 9h6M3 14h3M15 4v12m-3-3 3 3 3-3" /></svg>
+    </button>
+    {open && <div className="sort-options" role="group" aria-label="报价排序">
+      {Object.entries(OFFER_SORT_LABELS).map(([key, label]) => <button type="button" key={key} aria-pressed={value === key}
+        onClick={() => { close(); if (key !== value) onChange(key); }}>
+        {label}
+        {value === key && <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m4 10 4 4 8-8" /></svg>}
+      </button>)}
+    </div>}
+  </div>;
+}
+
 function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCompare, onOpenComparison, desktop, standalone = false, referenceRef, onProductLoaded }) {
   const ProductMarket = React.useContext(ProductMarketContext);
   const fixedMembershipKind = detail.membershipKind;
@@ -1008,10 +1044,12 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
           <input aria-label="搜索商铺或报价" placeholder={mobile && selectedCount ? '搜索' : '搜商铺或报价'} maxLength={500} value={keyword} onChange={event => setKeyword(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault(); }} />
           {keyword ? <button type="button" className="text-button" aria-label="清除搜索" onClick={() => setKeyword('')}>×</button> : null}
         </label>
-        <label className="detail-sort">
-          {mobile && <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 4h9M3 9h6M3 14h3M15 4v12m-3-3 3 3 3-3" /></svg>}
-          <select aria-label="报价排序" value={state.offerSort} onChange={event => update({ offerSort: event.target.value })}><option value="price">价格从低到高</option><option value="priceDesc">价格从高到低</option><option value="sales">销量优先</option><option value="updated">最近更新</option></select>
-        </label>
+        {mobile ? <MobileOfferSort value={state.offerSort} onOpen={() => setFilterOpen(false)} onChange={offerSort => update({ offerSort })} /> :
+          <label className="detail-sort">
+            <select aria-label="报价排序" value={state.offerSort} onChange={event => update({ offerSort: event.target.value })}>
+              {Object.entries(OFFER_SORT_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </select>
+          </label>}
         {!mobile && newcomerToggle}
         <button type="button" className={`filter-open-button ${selectedCount ? 'has-selection' : ''}`} aria-busy={filterOpen && facets.isPending} aria-expanded={filterOpen && !facets.isPending} aria-controls="detail-purchase-filters" onClick={() => { if (filterOpen) setFilterOpen(false); else { setDraft({ ...state, tags: new Set(state.tags) }); setRangeError(''); setFilterOpen(true); } }}>
           {standalone && <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="M3 7h5m4 0h9M3 17h10m4 0h4" /><circle cx="10" cy="7" r="2" /><circle cx="15" cy="17" r="2" /></svg>}

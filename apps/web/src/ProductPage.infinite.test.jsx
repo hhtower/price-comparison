@@ -142,6 +142,28 @@ test('detail Enter searches immediately once and keeps applied price filters whe
   expect(new URLSearchParams(window.location.search).get('priceMin')).toBe('10');
 });
 
+test('mobile sorting shows the current choice, dismisses and preserves the shop view', async () => {
+  mockApi();
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  window.history.replaceState({}, '', '/products/42?detailKind=shops&offerSort=sales');
+  render(<App />);
+  await screen.findByText('商铺0');
+  const trigger = screen.getByRole('button', { name: '报价排序' });
+  fireEvent.click(trigger);
+  expect(screen.getByRole('button', { name: '销量优先' })).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.keyDown(screen.getByRole('button', { name: '最近更新' }), { key: 'Escape' });
+  expect(trigger).toHaveFocus();
+  expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(trigger);
+  fireEvent.pointerDown(document.body);
+  expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole('button', { name: '价格从高到低' }));
+  expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  await waitFor(() => expect(new URLSearchParams(window.location.search).get('offerSort')).toBe('priceDesc'));
+  expect(new URLSearchParams(window.location.search).get('detailKind')).toBe('shops');
+});
+
 test('old page bookmarks start from the first batch while keeping search and sort', async () => {
   const calls = mockApi();
   window.history.replaceState({}, '', '/products/42?detailPage=4&q=筛选&offerSort=updated');
