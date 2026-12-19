@@ -58,7 +58,7 @@ test('embedded catalogs can add a sort control and page-scoped row content', asy
   await waitFor(() => expect(requests.some(url => url.pathname === '/api/catalog' && url.searchParams.get('sort') === 'price')).toBe(true));
 });
 
-const tablePage = { path: '/catalog', title: '目录', description: '目录', ListHeader: () => <div>商品列名</div> };
+const tablePage = { path: '/catalog', title: '目录', description: '目录', manualRefresh: false, ListHeader: () => <div>商品列名</div> };
 
 test('catalog column headings stay with results below recognized and selected conditions', async () => {
   const params = new URLSearchParams({ q: 'plus 30天', tag: JSON.stringify({ name: 'region', value: 'us' }) });
@@ -66,6 +66,7 @@ test('catalog column headings stay with results below recognized and selected co
   mockCatalog();
   render(<PublicPage catalogPage={tablePage} />);
   const heading = await screen.findByText('商品列名');
+  expect(screen.queryByRole('button', { name: /刷新价格/ })).toBeNull();
   expect(heading.nextElementSibling).toBe(screen.getByRole('region', { name: '商品列表' }));
   for (const label of ['已识别购买条件', '已选筛选条件']) {
     expect(screen.getByLabelText(label).compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
