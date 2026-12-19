@@ -23,6 +23,23 @@ const guides = [
       ['按月折算也要看期限', '一年 240 元，平均每月 20 元。如果只打算使用两个月，每月 29 元的月付方案总共需要 58 元。比较时还应确认能否按月取消、是否自动续费，以及折扣是否仅限首次购买。'],
       ['下单前再核一次', '在商品页筛选需要的规格、期限和数量，再到来源商铺确认支付方式、优惠资格和最终金额。若报价只给出预估值，先查看实际结算页，再决定是否下单。'],
     ] },
+  { path: '/resources/quote-comparison', title: '数字商品价格比较',
+    description: '比较 ChatGPT、Claude 和 Gemini 等第三方订阅报价时，先核对购买条件，再看结算价。付款前回到来源商铺确认库存和应付金额。',
+    sections: [
+      ['核对 5 项购买条件', '同名套餐可能包含不同权益。先核对交付方式、使用期限、账号归属、售后范围和起订量。例如，给自己的账号代充一个月，和租用商家的账号一个月，交付方式和账号归属都不同。'],
+      ['区分 2 种价格口径', '标价来自商品页面，结算价用于比较实际付款金额。选好规格、数量和支付方式后，再比较同一条件下的结算价。预估价或缺失的价格不能当作成交价。'],
+      ['最多并排比较 3 条报价', '打开商品详情，在报价旁勾选“对比”，并排查看商铺、价格、规格和更新时间。如果一条报价更便宜，先确认它是否要求一次购买多份，或只提供更短的使用期限。'],
+    ],
+    faq: [
+      { question: '如何比较 ChatGPT、Claude 和 Gemini 的第三方订阅报价？',
+        answer: '先选择平台和套餐，再核对交付方式、使用期限、账号归属与售后。条件一致后比较结算价，并打开来源商铺确认库存。' },
+      { question: 'AI 订阅商品的标价与结算价为什么不同？',
+        answer: '支付方式、手续费、优惠和起订量可能改变结算金额。标价与结算价分开展示，最终金额以商家结算页为准。' },
+      { question: '页面中的报价采集时间是否代表现在仍有库存？',
+        answer: '不代表。采集时间只说明观测发生的时间，价格、库存和售后可能变化，付款前需回到来源商铺确认。' },
+      { question: `${SITE_NAME}是否销售账号或提供交易担保？`,
+        answer: '不销售、不代收货款，也不提供交易担保。本站仅展示报价信息，付款、交付、退款和售后由买家与商家处理。' },
+    ] },
 ];
 export const RESOURCE_STATIC_PATHS = ['/resources', '/resources/methodology', ...guides.map(page => page.path)];
 const platforms = [
@@ -171,8 +188,14 @@ export function registerResourcePages(adapter: FastifyAdapter, origin: string,
   const server = adapter.getInstance();
   const cache = new Cache({ stores: [createMemoryStore(60_000, 1)], ttl: 60_000, maxBytes: 2 * 1024 * 1024 });
   const readReference = () => cache.wrap('reference', getReference);
-  const articles = guides.map(page => [page, page.sections.map(([title, text]) =>
-    `<section class="resource-panel"><h2>${html(title)}</h2><p>${html(text)}</p></section>`).join('')] as const);
+  const articles = guides.map(page => {
+    const sections = page.sections.map(([title, text]) =>
+      `<section class="resource-panel"><h2>${html(title)}</h2><p>${html(text)}</p></section>`).join('');
+    const faq = page.faq?.length ? '<section class="resource-panel" id="faq"><h2>报价与购买常见问题</h2><dl class="resource-definitions">'
+      + page.faq.map(item => `<div><dt>${html(item.question)}</dt><dd>${html(item.answer)}</dd></div>`).join('')
+      + '</dl><p><a href="/guide">查看选购说明</a> · <a href="/resources/checkout-price">核对结算价</a></p></section>' : '';
+    return [page, sections + faq] as const;
+  });
   for (const [page, content] of [[indexPage, indexContent()], [methodPage, methodContent()], ...articles] as const) {
     server.get(page.path, async (_request, reply) => reply.type('text/html; charset=utf-8')
       .header('Cache-Control', 'public, max-age=300').send(renderDocument(origin, page, content)));

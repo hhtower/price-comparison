@@ -67,10 +67,9 @@ test('real client retains readable quotes after replacing server HTML under its 
   document.body.appendChild(container);
   expect(container).toHaveTextContent('ChatGPT Plus');
   expect(container.querySelector('.purchase-guide-brief')).toBeNull();
-  const expectedIntro = container.querySelector('.seo-answer').textContent;
-  expect(expectedIntro).toBe(SITE_NAME + '汇总第三方商铺报价，按规格、期限和售后比较；不参与交易，成交价以商家结算页为准。');
+  expect(container).not.toHaveTextContent('报价与购买常见问题');
   expect(parsed.title).toBe('数字商品比价平台 - ' + SITE_NAME);
-  expect(container.querySelector('h1')).toHaveTextContent('数字商品价格比较');
+  expect(container.querySelector('h1')).toHaveTextContent('本站商品报价与来源');
   document.head.innerHTML = parsed.head.innerHTML;
   const expectedDescription = document.querySelector('meta[name="description"]').content;
   const expectedSchema = JSON.parse(document.querySelector('#page-structured-data').textContent);
@@ -85,9 +84,9 @@ test('real client retains readable quotes after replacing server HTML under its 
   }));
   render(<VirtuosoMockContext.Provider value={{ viewportHeight: 900, itemHeight: 300 }}><App /></VirtuosoMockContext.Provider>, { container });
   expect(await screen.findByText('ChatGPT Plus')).toBeInTheDocument();
-  expect(container.querySelector('.seo-answer').textContent).toBe(expectedIntro);
+  expect(container).not.toHaveTextContent('报价与购买常见问题');
   expect(container.querySelectorAll('h1')).toHaveLength(1);
-  expect(container.querySelector('h1')).toHaveTextContent('数字商品价格比较');
+  expect(container.querySelector('h1')).toHaveTextContent('本站商品报价与来源');
   expect(document.title).toBe(parsed.title);
   expect(document.querySelector('meta[name="description"]').content).toBe(expectedDescription);
   expect(JSON.parse(document.querySelector('#page-structured-data').textContent)).toEqual(expectedSchema);
@@ -99,7 +98,7 @@ test('real client retains readable quotes after replacing server HTML under its 
   expect(inlineGuide.querySelector('details')).toBeNull();
   expect(inlineGuide.closest('header')).toHaveClass('community-header');
   expect(inlineGuide.querySelector('a')).toHaveAttribute('href', '/guide');
-  expect(container.querySelectorAll('a[href="/guide"]').length).toBeGreaterThan(1);
+  expect(container.querySelectorAll('a[href="/guide"]').length).toBeGreaterThan(0);
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(allowedByRobots(robots, '/api/quality/catalog')).toBe(true);
   expect(allowedByRobots(robots, '/api/quality/tasks/private')).toBe(false);

@@ -1,5 +1,4 @@
 import { standardProductDisplayName } from '@price-comparison/catalog/catalog-display';
-import { CATALOG_SEO_CONTENT } from '@price-comparison/catalog/seo-content';
 import { SITE_NAME } from '@price-comparison/catalog/site-brand';
 import { membershipKindLabel, type MembershipGroup } from '@price-comparison/catalog/membership-policy';
 import type { PublicCatalogProduct } from '../catalog/catalog.repository.js';
@@ -76,7 +75,9 @@ function breadcrumbSchema(origin: string, path: string, title: string) {
   ] };
 }
 
-function faqSchema(origin: string, path: string, items: readonly { question: string; answer: string }[]) {
+type Faq = readonly { question: string; answer: string }[];
+
+function faqSchema(origin: string, path: string, items: Faq) {
   return { '@type': 'FAQPage', '@id': origin + path.split('?')[0] + '#faq',
     mainEntity: items.map(({ question, answer }) => ({ '@type': 'Question', name: question,
       acceptedAnswer: { '@type': 'Answer', text: answer } })) };
@@ -99,7 +100,8 @@ export function productPageSchema(product: Pick<PublicCatalogProduct, 'id' | 'na
   ] };
 }
 
-export function pageSchema(kind: PageKind, origin: string, page: { path: string; title: string; description: string } = PAGE_METADATA[kind]): Record<string, unknown> | null {
+export function pageSchema(kind: PageKind, origin: string,
+  page: { path: string; title: string; description: string; faq?: Faq } = PAGE_METADATA[kind]): Record<string, unknown> | null {
   if (kind === 'admin' || kind === 'assistant') return null;
   const breadcrumb = breadcrumbSchema(origin, page.path, page.title);
   return {
@@ -111,7 +113,7 @@ export function pageSchema(kind: PageKind, origin: string, page: { path: string;
         url: origin + page.path, name: page.title, description: page.description, inLanguage: 'zh-CN',
         isPartOf: { '@id': origin + '/#website' }, ...(breadcrumb ? { breadcrumb: { '@id': breadcrumb['@id'] } } : {}) },
       ...(breadcrumb ? [breadcrumb] : []),
-      ...(kind === 'public' ? [faqSchema(origin, page.path, CATALOG_SEO_CONTENT.faq)] : []),
+      ...(page.faq?.length ? [faqSchema(origin, page.path, page.faq)] : []),
     ],
   };
 }

@@ -105,7 +105,7 @@ for (const { scope, identity, label } of [
   const home = await server.inject('/');
   assert.equal(home.statusCode, 200);
   const homeDocument = new JSDOM(home.body).window.document;
-  assert.equal(homeDocument.querySelector(`article h3 a[href="${path}"]`)!.textContent, name);
+  assert.equal(homeDocument.querySelector(`article h2 a[href="${path}"]`)!.textContent, name);
   const detail = await server.inject(path);
   assert.equal(detail.statusCode, 200);
   const document = new JSDOM(detail.body).window.document;
@@ -179,7 +179,7 @@ test('SSR home links nonempty AI feature groups to their own details and keeps n
     { ...page.items[0]!, id: '44', isAiMembership: true, membershipGroups: [] },
   ] }) }).inject('/');
   const document = new JSDOM(response.body).window.document;
-  assert.deepEqual([...document.querySelectorAll('article h3 a')].map(link => link.getAttribute('href')),
+  assert.deepEqual([...document.querySelectorAll('article h2 a')].map(link => link.getAttribute('href')),
     ['/products/42/features/account', '/products/42/features/rental', '/products/42/features/short_term', '/products/43']);
   assert.equal(document.querySelector('a[href="/products/42"]'), null);
   assert.equal(document.querySelector('a[href="/products/44"]'), null);
@@ -187,7 +187,7 @@ test('SSR home links nonempty AI feature groups to their own details and keeps n
   assert.equal(document.querySelector('a[href="/products/42/features/rental"]')!.textContent, 'ChatGPT Plus · 租号');
 });
 
-test('public schema uses the configured origin and only marks visible FAQ answers', async t => {
+test('public schema uses the configured origin without resource FAQ answers', async t => {
   const origin = 'https://comparison.example';
   const server = setup(t, { siteUrl: origin });
   for (const path of ['/', '/guide', '/tools', '/products/42']) {
@@ -196,14 +196,7 @@ test('public schema uses the configured origin and only marks visible FAQ answer
     const graph = JSON.parse(document.querySelector('#page-structured-data')!.textContent!);
     assert.doesNotMatch(JSON.stringify(graph), /price\.yufu\.pub/);
     assert.equal(schemaNode(document, 'Organization')['@id'], origin + '/#organization');
-    const faq = schemaNode(document, 'FAQPage');
-    const visible = [...document.querySelectorAll('.seo-faq > div')].map(element => ({
-      question: element.querySelector('h3')!.textContent,
-      answer: element.querySelector('p')!.textContent,
-    }));
-    assert.deepEqual(faq?.mainEntity.map((item: Record<string, any>) => ({
-      question: item.name, answer: item.acceptedAnswer.text,
-    })) ?? [], visible);
+    assert.equal(schemaNode(document, 'FAQPage'), undefined);
     if (path !== '/') {
       assert.deepEqual(schemaNode(document, 'BreadcrumbList').itemListElement
         .map((item: Record<string, any>) => [item.position, item.item]), [[1, origin + '/'], [2, origin + path]]);
@@ -240,27 +233,25 @@ test('home exposes real quotes, source links and timestamps before JavaScript ex
   assert.ok(document.querySelector('a[href="https://shop.example/product/9"]'));
   assert.ok(document.querySelector('a[href="/tools"]'));
   assert.equal(document.querySelectorAll('a[href="/guide"]').length, 1);
-  assert.match(document.querySelector('.seo-fact')!.textContent!, /5 项购买条件.*查看选购说明/);
+  assert.equal(document.querySelectorAll('main h1').length, 1);
+  assert.doesNotMatch(response.body, /数字商品价格比较|核对 5 项购买条件|报价与购买常见问题/);
   assert.equal(document.querySelector('time')!.getAttribute('datetime'), '2026-09-27T00:00:00.000Z');
   assert.ok(document.querySelector('script[type="module"]'));
   const data = JSON.parse(document.querySelector('script[type="application/ld+json"]')!.textContent!);
   assert.equal(data['@context'], 'https://schema.org');
   assert.ok(data['@graph'].some((entry: Record<string, unknown>) => entry['@type'] === 'WebSite'));
   assert.equal(schemaNode(document, 'Organization').name, SITE_NAME);
-  assert.equal(schemaNode(document, 'FAQPage').mainEntity.length, 4);
   assert.equal(data['@graph'].some((entry: Record<string, unknown>) => entry['@type'] === 'BreadcrumbList'), false);
   assert.doesNotMatch(JSON.stringify(data), /AggregateOffer|aggregateRating|priceValidUntil/);
 });
 
-test('home metadata describes the platform while preserving existing visible content', async t => {
+test('home metadata describes the platform while the heading identifies the quotes', async t => {
   const response = await setup(t).inject('/');
   const document = new JSDOM(response.body).window.document;
   assert.equal(response.statusCode, 200);
   assert.equal(document.title, '数字商品比价平台 - ' + SITE_NAME);
-  assert.equal(document.querySelector('h1')!.textContent, '数字商品价格比较');
+  assert.equal(document.querySelector('h1')!.textContent, '本站商品报价与来源');
   const description = document.querySelector('meta[name="description"]')!.getAttribute('content')!;
-  assert.equal(document.querySelector('.seo-answer')!.textContent,
-    SITE_NAME + '汇总第三方商铺报价，按规格、期限和售后比较；不参与交易，成交价以商家结算页为准。');
   for (const term of [SITE_NAME, '数字商品比价平台', '卡网', 'ChatGPT', 'Claude', 'Gemini', '价格走势', '不参与交易']) {
     assert.ok(description.includes(term), term);
   }
@@ -269,41 +260,8 @@ test('home metadata describes the platform while preserving existing visible con
   assert.equal(document.querySelector('meta[name="twitter:description"]')!.getAttribute('content'), description);
   assert.equal(schemaNode(document, 'CollectionPage').description, description);
   assert.equal(schemaNode(document, 'WebSite').description, description);
-  assert.equal(schemaNode(document, 'FAQPage').mainEntity[0].name, '如何比较 ChatGPT、Claude 和 Gemini 的第三方订阅报价？');
   assert.equal(document.querySelector('link[rel="canonical"]')!.getAttribute('href'), 'https://price.yufu.pub/');
   assert.doesNotMatch(document.querySelector('meta[name="robots"]')!.getAttribute('content')!, /noindex/);
-});
-
-test('catalog buying notes are readable without JavaScript', async t => {
-  const response = await setup(t).inject('/');
-  const document = new JSDOM(response.body).window.document;
-  const answer = document.querySelector('.seo-answer');
-  assert.ok(answer, 'lead with a complete answer');
-  assert.equal(document.querySelectorAll('main h1').length, 1);
-  assert.equal(document.querySelectorAll('.catalog-seo-intro').length, 1);
-  const panel = document.querySelector('.catalog-seo-panel');
-  assert.ok(panel);
-  assert.ok(panel.contains(document.querySelector('.catalog-seo-intro')));
-  assert.ok(panel.contains(document.querySelector('.seo-faq')));
-  assert.equal(document.querySelectorAll('.seo-answer').length, 1);
-  const lastProduct = [...document.querySelectorAll('main article')].at(-1)!;
-  assert.ok(lastProduct.compareDocumentPosition(answer) & document.defaultView!.Node.DOCUMENT_POSITION_FOLLOWING);
-  assert.ok(answer.closest('.catalog-seo-intro')!.contains(document.querySelector('main h1')));
-  assert.ok([...answer.textContent!].length <= 50);
-  const facts = [...document.querySelectorAll('.seo-fact')];
-  assert.equal(facts.length, 3);
-  for (const fact of facts) {
-    assert.ok(fact.querySelector('h2'));
-    assert.match(fact.textContent!, /\d/u);
-    assert.ok(fact.querySelector('a[href]'), 'facts link to their verification context');
-  }
-  const faq = document.querySelector('.seo-faq');
-  assert.ok(faq);
-  assert.ok(faq.querySelectorAll('h3').length >= 3);
-  for (const answer of faq.querySelectorAll('p')) assert.ok([...answer.textContent!].length <= 80);
-  assert.ok(document.querySelector('a[href="https://shop.example/product/9"]'));
-  assert.equal(document.querySelector('main')!.lastElementChild, panel);
-  assert.doesNotMatch(document.body.textContent!, /PriceAI|OpenPrice|AICheap|AIDeal|谷歌前三|保证收录/u);
 });
 
 test('canonical metadata uses configured origin and ignores tracking and forged host headers', async t => {
@@ -386,7 +344,7 @@ test('merchant text is escaped and unsafe purchase URLs are not links', async t 
   assert.equal(document.querySelectorAll('#root script, #root img, #root [onerror]').length, 0);
   assert.equal(document.querySelector('a[href^="javascript:"]'), null);
   assert.match(document.querySelector('#root')!.textContent!, /A & B/);
-  assert.match(document.querySelector('article h3')!.textContent!, /<script>/);
+  assert.match(document.querySelector('article h2')!.textContent!, /<script>/);
 });
 
 test('site URL rejects credentials and non-origins and supports a custom HTTPS origin', async t => {
@@ -537,6 +495,7 @@ test('a separate catalog page owns its canonical, pagination and trailing slash'
   assert.equal(response.statusCode, 200);
   const document = new JSDOM(response.body).window.document;
   assert.equal(document.title, '商品目录');
+  assert.doesNotMatch(response.body, /数字商品价格比较|报价与购买常见问题|FAQPage/);
   assert.equal(document.querySelector('link[rel=canonical]')?.getAttribute('href'), 'https://price.yufu.pub/catalog');
   assert.equal(document.querySelector('a[rel=next]')?.getAttribute('href'), '/catalog?cursor=' + encodeURIComponent(cursor));
   assert.equal((await server.inject('/catalog/?sort=price')).headers.location, '/catalog?sort=price');

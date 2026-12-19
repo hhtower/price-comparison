@@ -37,7 +37,7 @@ function setup(t: { after: (fn: () => Promise<void>) => void }, getOfficialRefer
   t.after(() => server.close());
   return server;
 }
-const staticPaths = ['/resources', '/resources/methodology', '/resources/price-history', '/resources/checkout-price'];
+const staticPaths = ['/resources', '/resources/methodology', '/resources/price-history', '/resources/checkout-price', '/resources/quote-comparison'];
 const pricePaths = ['/resources/prices/chatgpt', '/resources/prices/claude', '/resources/prices/gemini'];
 const paths = [...staticPaths, ...pricePaths];
 
@@ -62,6 +62,25 @@ test('resource documents give complete no-script content with home links at both
     assert.equal(graph.find((node: { '@type': string }) => node['@type'] === 'WebPage').url, origin + path);
     assert.ok(doc.querySelector('main')!.textContent!.length > 300, 'each page has useful standalone content');
   }
+});
+
+test('the resource index links to a standalone quote guide with matching visible and structured answers', async t => {
+  const server = setup(t, async () => catalog());
+  const index = new JSDOM((await server.inject('/resources')).body).window.document;
+  const path = '/resources/quote-comparison';
+  assert.ok(index.querySelector(`a[href="${path}"]`));
+  const doc = new JSDOM((await server.inject(path)).body).window.document;
+  assert.equal(doc.querySelector('h1')!.textContent, '数字商品价格比较');
+  assert.match(doc.querySelector('main')!.textContent!, /5 项购买条件.*2 种价格口径.*3 条报价/u);
+  assert.ok(doc.querySelector('a[href="/guide"]'));
+  assert.equal(doc.querySelector('a[href="#catalog-quotes"]'), null);
+  const graph = JSON.parse(doc.querySelector('script[type="application/ld+json"]')!.textContent!)['@graph'];
+  const faq = graph.find((node: { '@type': string }) => node['@type'] === 'FAQPage');
+  assert.equal(faq['@id'], origin + path + '#faq');
+  const questions = [...doc.querySelectorAll('#faq dt')];
+  assert.equal(questions.length, 4);
+  assert.deepEqual(faq.mainEntity.map((item: Record<string, any>) => [item.name, item.acceptedAnswer.text]),
+    questions.map(question => [question.textContent, question.nextElementSibling!.textContent]));
 });
 
 test('static resources and existing pages do not read reference data or change the old HTML', async t => {

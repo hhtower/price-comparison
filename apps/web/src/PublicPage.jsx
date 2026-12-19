@@ -23,7 +23,6 @@ import { formatMoney } from './money.js';
 import { readCatalog, formatPeriod, catalogOfficialPrice, formatOfficialDiscount, referenceTitle } from './official-reference.js';
 import PriceHistory from './PriceHistory.jsx';
 import PlatformIcon from './PlatformIcon.jsx';
-import { CatalogSeoIntro, CatalogSeoFaq } from './CatalogSeoContent.jsx';
 import { displayPurchaseTagText, displayPurchaseTagValue } from './purchase-tag-values.js';
 
 const OFFER_PAGE_SIZE = 4;
@@ -1589,6 +1588,7 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
   return (
     <main className={`public-layout compact-catalog${productId ? ' product-detail-layout' : ''}`}>
       {!productId ? <>
+      <h1 className="catalog-heading">本站商品报价与来源</h1>
       {!catalogPage && <header ref={brandHeader} className="site-header community-header">
         <div className="brand-block"><div className="public-brand-row"><Brand /><CatalogCoverage data={coverageQuery.data} /></div></div>
         <div className="public-header-actions">
@@ -1696,10 +1696,6 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
           </section>
         )}
       </div>
-      <section className="catalog-seo-panel" aria-label="比价说明与常见问题">
-        <CatalogSeoIntro />
-        <CatalogSeoFaq />
-      </section>
       </>}
       {toast ? <div className="catalog-toast" role="status" aria-live="polite">{toast}</div> : null}
       {comparison.length ? <div className="comparison-bar" role="region" aria-label="已选报价">

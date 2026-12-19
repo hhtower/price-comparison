@@ -1050,7 +1050,7 @@
 .filter-open-button[aria-busy="true"] .filter-chevron { width: 10px; height: 10px; border: 1.5px solid var(--catalog-line); border-top-color: var(--catalog-accent); border-radius: 50%; animation: filter-loading .8s linear infinite; }
 @keyframes filter-loading { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .filter-open-button[aria-busy="true"] .filter-chevron { animation: none; } }
-.filter-loading-status { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.catalog-heading, .filter-loading-status { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .filter-days { display: inline-flex; align-items: center; gap: 7px; color: var(--catalog-muted); font-size: 13px; }
 .filter-days input { width: 78px; }
 .purchase-row .filter-options { gap: 6px; }

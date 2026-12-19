@@ -1,6 +1,5 @@
 import { PURCHASE_GUIDE_CONTENT as guide, PURCHASE_GUIDE_FIELDS, PURCHASE_GUIDE_GROUPS } from '@price-comparison/catalog/purchase-guide-content';
 import { standardProductDisplayName } from '@price-comparison/catalog/catalog-display';
-import { CATALOG_SEO_CONTENT as content } from '@price-comparison/catalog/seo-content';
 import { MEMBERSHIP_GROUPS, membershipGroupKinds, membershipKindLabel, isGoogleMail, mergedFeature, type MembershipGroup } from '@price-comparison/catalog/membership-policy';
 import type { FastifyAdapter } from '@nestjs/platform-fastify';
 import { decodeCatalogCursor } from '../catalog/catalog.repository.js';
@@ -39,34 +38,18 @@ function renderOffer(offer: CatalogOffer): string {
     + (offer.stale ? '（报价可能已过期）' : '') + '</p></li>';
 }
 
-function seoIntroduction(): string {
-  return '<div class="catalog-seo-intro">'
-    + '<h1 class="catalog-page-title">' + escapeHtml(content.title) + '</h1>'
-    + '<p class="seo-answer">' + escapeHtml(content.conclusion) + '</p><div class="seo-facts">'
-    + content.facts.map(fact => '<section class="seo-fact"><h2>' + escapeHtml(fact.title) + '</h2><p>'
-      + escapeHtml(fact.text) + '</p><a href="' + escapeHtml(fact.href) + '">' + escapeHtml(fact.link) + '</a></section>').join('')
-    + '</div></div>';
-}
-
-function seoFaq(): string {
-  return '<section class="seo-faq" aria-labelledby="catalog-faq-title"><h2 id="catalog-faq-title">报价与购买常见问题</h2>'
-    + content.faq.map(item => '<div><h3>' + escapeHtml(item.question) + '</h3><p>' + escapeHtml(item.answer) + '</p></div>').join('')
-    + '</section>';
-}
-
 function catalogContent(page: CatalogPage, metadata?: PublicPagesOptions['catalogPage']): string {
   const cards = page.items.flatMap<CatalogPage['items'][number] & { membershipKind?: MembershipGroup }>(item => item.isAiMembership || item.membershipGroups
     ? (item.membershipGroups ?? []).filter(group => group.productCount > 0 && group.kind !== 'unclassified')
       .map(group => ({ ...item, offers: group.offers, membershipKind: group.kind }))
     : [{ ...item, membershipKind: undefined }]);
-  return '<h2 id="catalog-quotes">本站商品报价与来源</h2>'
-    + (cards.length ? cards.map(item => '<article><h3><a href="' + escapeHtml(productPagePath(item.id, 1, item.membershipKind)) + '">'
-      + escapeHtml(standardProductDisplayName(item.name) + (item.membershipKind ? ' · ' + membershipKindLabel(item.membershipKind, item.identity) : '')) + '</a></h3><p>平台：'
+  return '<h1 id="catalog-quotes">本站商品报价与来源</h1>'
+    + (cards.length ? cards.map(item => '<article><h2><a href="' + escapeHtml(productPagePath(item.id, 1, item.membershipKind)) + '">'
+      + escapeHtml(standardProductDisplayName(item.name) + (item.membershipKind ? ' · ' + membershipKindLabel(item.membershipKind, item.identity) : '')) + '</a></h2><p>平台：'
       + escapeHtml(item.platform) + '</p><ul>' + item.offers.map(renderOffer).join('') + '</ul></article>').join('')
       : '<p>暂无可用报价，请稍后再试。</p>')
     + (page.nextCursor ? '<nav aria-label="商品分页"><a rel="next" href="' + escapeHtml(catalogPageMetadata(page.nextCursor, metadata).path) + '">下一页商品</a></nav>' : '')
-    + '<p>以上为商品报价摘要。启用 JavaScript 可搜索、筛选及加载更多商品和报价。</p>'
-    + '<section class="catalog-seo-panel" aria-label="比价说明与常见问题">' + seoIntroduction() + seoFaq() + '</section>';
+    + '<p>以上为商品报价摘要。启用 JavaScript 可搜索、筛选及加载更多商品和报价。</p>';
 }
 
 function guideContent(): string {
@@ -118,8 +101,7 @@ function renderPage(template: string, kind: PageKind, origin: string, content: s
     + (schema ? '<script id="page-structured-data" type="application/ld+json">' + JSON.stringify(schema).replace(/</gu, '\\u003c') + '</script>' : '');
   const navigation = kind === 'guide'
     ? ''
-    : '<nav aria-label="网站导航"><a href="/">' + escapeHtml(SITE_NAME) + '</a> · <a href="/tools">检测工具</a>'
-      + (kind === 'public' && !page.path.startsWith('/products/') && !unavailable ? '' : ' · <a href="/guide">新手指南</a>') + '</nav>';
+    : '<nav aria-label="网站导航"><a href="/">' + escapeHtml(SITE_NAME) + '</a> · <a href="/tools">检测工具</a> · <a href="/guide">新手指南</a></nav>';
   const body = '<main class="seo-document' + (kind === 'guide' ? ' purchase-guide-page' : '') + '">' + navigation + content + '</main>';
   return template.replace(/<title>[\s\S]*?<\/title>/u, () => '<title>' + escapeHtml(page.title) + '</title>')
     .replace(/<meta\s+name="description"[^>]*>/u, '')

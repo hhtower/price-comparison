@@ -1,7 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { SITE_NAME } from '@price-comparison/catalog/site-brand';
 import App from './App.jsx';
 
 const measurement = vi.hoisted(() => ({ automatic: true, callback: null }));
@@ -775,39 +774,14 @@ test.each([[120, 500], [-120, 380]])('product search returns to the sticky origi
   await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(0, target));
 });
 
-test.each(['/', '/products/42'])('keeps buying notes on the catalog only after client rendering on %s', async path => {
+test.each(['/', '/products/42'])('keeps buying notes off the quote pages after client rendering on %s', async path => {
   window.history.replaceState({}, '', path);
   mockApi();
   await renderWithOffers();
   await screen.findAllByText('¥12.5');
-  const answer = document.querySelector('.seo-answer');
-  if (path !== '/') {
-    expect(document.querySelector('main h1')).toBeVisible();
-    expect(document.querySelector('.catalog-seo-panel, .product-trade-note, .seo-faq')).toBeNull();
-    expect(answer).toBeNull();
-    return;
-  }
-  expect(answer).toBeVisible();
-  expect(document.querySelectorAll('.catalog-seo-intro')).toHaveLength(1);
-  expect(document.querySelectorAll('.seo-answer')).toHaveLength(1);
-  const panel = document.querySelector('.catalog-seo-panel');
-  expect(panel).toContainElement(document.querySelector('.catalog-seo-intro'));
-  expect(panel).toContainElement(document.querySelector('.seo-faq'));
-  expect([...answer.textContent].length).toBeLessThanOrEqual(50);
   expect(document.querySelectorAll('main h1')).toHaveLength(1);
-  const quotes = document.getElementById('catalog-quotes');
-  expect(quotes.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(quotes.compareDocumentPosition(document.querySelector('main h1')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(answer.closest('.catalog-seo-intro')).toContainElement(document.querySelector('main h1'));
-  for (const fact of document.querySelectorAll('.seo-fact')) {
-    expect(within(fact).getByRole('heading', { level: 2 })).toBeVisible();
-    expect(fact.textContent).toMatch(/\d/u);
-  }
-  const faq = document.querySelector('.seo-faq');
-  expect(faq).toBeVisible();
-  expect(answer.compareDocumentPosition(faq) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  for (const answer of faq.querySelectorAll('p')) expect([...answer.textContent].length).toBeLessThanOrEqual(80);
-  expect(within(faq).getByRole('heading', { name: SITE_NAME + '是否销售账号或提供交易担保？' })).toBeVisible();
+  expect(document.querySelector('.catalog-seo-panel, .product-trade-note, .seo-faq')).toBeNull();
+  expect(document.querySelector('main')).not.toHaveTextContent(/数字商品价格比较|核对 5 项购买条件|报价与购买常见问题/);
   expect(document.querySelector('main')).not.toHaveTextContent(/PriceAI|OpenPrice|AICheap|AIDeal/);
 });
 
