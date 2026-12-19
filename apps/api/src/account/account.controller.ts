@@ -3,6 +3,10 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { AccountService } from './account.service.js';
 import { accountCookie, expiredAccountCookie, readAccountToken } from './account-cookies.js';
 
+function binding(request: FastifyRequest) {
+  return request.headers['x-bind-email'] === '1' ? readAccountToken(request.headers.cookie) ?? '' : undefined;
+}
+
 function address(request: FastifyRequest): string {
   if (process.env.TRUST_PROXY === 'true') {
     const forwarded = request.headers['x-forwarded-for'];
@@ -26,14 +30,14 @@ export class AccountController {
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
   sendCode(@Body() input: unknown, @Req() request: FastifyRequest) {
-    return this.service.sendCode(input, address(request));
+    return this.service.sendCode(input, address(request), binding(request));
   }
 
   @Post('verify-email')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
-  async verify(@Body() input: unknown, @Res({ passthrough: true }) reply: FastifyReply) {
-    const result = await this.service.verifyEmail(input);
+  async verify(@Body() input: unknown, @Res({ passthrough: true }) reply: FastifyReply, @Req() request: FastifyRequest) {
+    const result = await this.service.verifyEmail(input, binding(request));
     if ('sessionToken' in result) {
       reply.header('set-cookie', accountCookie(result.sessionToken));
       return { user: result.user };
@@ -44,8 +48,8 @@ export class AccountController {
   @Post('register')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
-  async register(@Body() input: unknown, @Res({ passthrough: true }) reply: FastifyReply) {
-    const result = await this.service.register(input);
+  async register(@Body() input: unknown, @Res({ passthrough: true }) reply: FastifyReply, @Req() request: FastifyRequest) {
+    const result = await this.service.register(input, binding(request));
     reply.header('set-cookie', accountCookie(result.sessionToken));
     return { user: result.user };
   }

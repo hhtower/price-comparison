@@ -39,7 +39,7 @@ function currentRoute() {
   return 'public';
 }
 
-export default function App({ catalogPage }) {
+export default function App({ catalogPage, mcp }) {
   const [route, setRoute] = useState(currentRoute);
   const catalog = route === 'public' && window.location.pathname.replace(/\/$/, '') === catalogPage?.path ? catalogPage : undefined;
   const [assistantEnabled, setAssistantEnabled] = useState(false);
@@ -58,7 +58,7 @@ export default function App({ catalogPage }) {
   }, [route, catalog]);
   if (route === 'admin') return <AdminRouteBoundary><Suspense fallback={<main className="route-state" role="status">正在加载管理端…</main>}><AdminPage /></Suspense></AdminRouteBoundary>;
   if (route === 'assistant') return <Suspense fallback={<AssistantLoading />}><AssistantPage /></Suspense>;
-  if (route === 'mcp') return <McpPage />;
+  if (route === 'mcp') return <McpPage {...mcp} />;
   const productRoute = /^\/products\/([^/]+)(?:\/features\/([^/]+))?$/.exec(route);
   const membershipKind = productRoute?.[2];
   const invalidProductRoute = route.startsWith('/products/') && (!productRoute || membershipKind !== undefined && !MEMBERSHIP_GROUPS.includes(membershipKind));

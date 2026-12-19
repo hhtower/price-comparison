@@ -19,9 +19,9 @@ function captureCredential() {
 const STATUS = { pending: '等待管理员审核', unverified: '等待邮箱验证', approved: '申请已通过', rejected: '申请未通过', revoked: '接入已撤销', expired: '密钥已过期' };
 const OPTIONS = { cache: 'no-store', referrerPolicy: 'no-referrer' };
 
-export default function McpPage() {
+export default function McpPage({ AccountDialog, initialOpen = false, loginSteps = '登录 / 注册' }) {
   const [credential, setCredential] = useState(captureCredential);
-  const [accessOpen, setAccessOpen] = useState(Boolean(credential));
+  const [accessOpen, setAccessOpen] = useState(Boolean(credential) || initialOpen);
   const [config, setConfig] = useState(null);
   const [configReload, setConfigReload] = useState(0);
   const [configError, setConfigError] = useState('');
@@ -78,8 +78,9 @@ export default function McpPage() {
     return () => controller.abort();
   }, [accessOpen, sessionReload, suspended]);
 
+  const eligible = user?.email && user.external !== false;
   useEffect(() => {
-    if (!accessOpen || !user || !config || credential || claimed || busy || suspended) return;
+    if (!accessOpen || !eligible || !config || credential || claimed || busy || suspended) return;
     const controller = new AbortController();
     applicationRequest.current = controller;
     setApplicationLoading(true); setApplicationError('');
@@ -96,7 +97,7 @@ export default function McpPage() {
       })
       .finally(() => { if (!controller.signal.aborted) setApplicationLoading(false); });
     return () => controller.abort();
-  }, [accessOpen, user, config, credential, claimed, busy, applicationReload, suspended]);
+  }, [accessOpen, user, eligible, config, credential, claimed, busy, applicationReload, suspended]);
 
   useEffect(() => {
     const hide = () => { clearSecrets(); setSuspended(true); };
@@ -173,7 +174,8 @@ export default function McpPage() {
       if (version === secretVersion.current) setMessage('安装指令已复制，发送给你的智能体即可。');
     } catch { if (version === secretVersion.current) setError('无法访问剪贴板，请手动选择并复制安装指令。'); }
   };
-  const showAccount = !credential && !claimed && config && !configError && user === null;
+  const showAccount = !credential && !claimed && config && !configError && user !== undefined && !eligible;
+  const authenticated = account => { setUser(account); setApplication(undefined); setError(''); setMessage(''); };
   const applicationStatus = ['revoked', 'expired'].includes(application?.key?.status) ? application.key.status : application?.status;
 
   return <main className="mcp-page mcp-access-page">
@@ -222,13 +224,16 @@ export default function McpPage() {
             ['查看历史', '查看价格变化，了解历史行情。'],
           ].map(([title, description]) => <div key={title}><dt>{title}</dt><dd>{description}</dd></div>)}</dl>
         </section>
-        <footer className="mcp-access-footer"><span>报价仅供参考，成交价与库存以商家为准。</span><span>登录 / 注册 → 提交申请 → 审核通过 → 领取密钥</span></footer>
+        <footer className="mcp-access-footer"><span>报价仅供参考，成交价与库存以商家为准。</span><span>{loginSteps} → 提交申请 → 审核通过 → 领取密钥</span></footer>
     </div>
-      {accessOpen && <ModalDialog open onClose={closeAccess} className="mcp-card mcp-access-dialog" aria-labelledby="mcp-access-dialog-title">
+      {accessOpen && (showAccount && AccountDialog
+        ? <AccountDialog key={user?.id} user={user} config={config} onClose={closeAccess} onAuthenticated={authenticated}
+          onLogout={() => void submit('/api/account/logout', {}, 'logout')} busy={busy} error={error} />
+        : <ModalDialog open onClose={closeAccess} className="mcp-card mcp-access-dialog" aria-labelledby="mcp-access-dialog-title">
         <div className="mcp-access-dialog-header"><h2 id="mcp-access-dialog-title">Skill / MCP 接入</h2>
           <button type="button" className="mcp-dialog-close" aria-label="关闭接入窗口" onClick={closeAccess}><span aria-hidden="true">×</span></button></div>
         <div aria-busy={busy}>
-        {user && <div className="mcp-account-bar"><span>{user.email}</span><button type="button" className="mcp-text-button" disabled={busy}
+        {user && <div className="mcp-account-bar"><span>{user.email || '已登录'}</span><button type="button" className="mcp-text-button" disabled={busy}
           onClick={() => void submit('/api/account/logout', {}, 'logout')}>退出登录</button></div>}
         {message && <p className="mcp-notice" role="status">{message}</p>}
         {error && <p className="mcp-error" role="alert">{error}</p>}
@@ -250,8 +255,8 @@ export default function McpPage() {
           <button type="button" disabled={busy} onClick={() => void submit('/api/mcp/applications/' + credential.action, { token: credential.token }, credential.action)}>{credential.action === 'verify' ? '验证邮箱' : '领取密钥'}</button>
           <div className="mcp-manual-actions"><button type="button" disabled={busy} onClick={() => { setCredential(null); setError(''); }}>返回账号</button><ContactAdminButton /></div>
         </div> : <>
-          {showAccount && <AccountPanel emailEnabled={config.enabled} passwordMinLength={config.passwordMinLength} onAuthenticated={account => { setUser(account); setApplication(undefined); setError(''); setMessage(''); }} />}
-          {user && config && !configError && <>
+          {showAccount && <AccountPanel emailEnabled={config.enabled} passwordMinLength={config.passwordMinLength} onAuthenticated={authenticated} />}
+          {eligible && config && !configError && <>
             {applicationError && <p className="mcp-error" role="alert">{applicationError}</p>}
             {applicationLoading && application === undefined && <p role="status">正在读取申请…</p>}
             {application ? <div className="mcp-application">
@@ -278,6 +283,6 @@ export default function McpPage() {
           </>}
         </>}
         </div>
-      </ModalDialog>}
+      </ModalDialog>)}
   </main>;
 }

@@ -7,6 +7,7 @@ import { Pool } from 'pg';
 import '../src/config/env.js';
 import type { DatabaseSchema } from '../src/database/types.js';
 import { up } from '../src/database/migrations/032_user_accounts_20261105.js';
+import { up as externalAccounts } from '../src/database/migrations/092_external_accounts_20261220.js';
 import { AccountService } from '../src/account/account.service.js';
 import type { McpMailer } from '../src/mcp/mcp-mailer.js';
 import { McpCaptcha } from '../src/mcp/mcp-captcha.js';
@@ -74,6 +75,7 @@ before(async () => {
     pool: new Pool({ connectionString: process.env.TEST_DATABASE_URL, options: `-c search_path=${schema},public`, max: 8 }),
   }) });
   await up(db);
+  await externalAccounts(db);
   await mcpUp(db);
   await keyStorageUp(db);
   account = new AccountService(db, {
@@ -116,7 +118,7 @@ integration('new email verifies first, asks for a password, and registers exactl
   assert.equal(result.user.email, 'new@example.com');
   assert.match(result.sessionToken, /^[A-Za-z0-9_-]{43}$/u);
   const user = await db.selectFrom('user_accounts').selectAll().where('email', '=', result.user.email).executeTakeFirstOrThrow();
-  assert.match(user.password_hash, /^scrypt\$/u);
+  assert.match(user.password_hash ?? '', /^scrypt\$/u);
   assert.notEqual(user.password_hash, password);
   assert.deepEqual(await account.validate(result.sessionToken), result.user);
   assert.ok(![...sessions.keys()].some(key => key.includes(result.sessionToken)));
@@ -311,10 +313,55 @@ integration('HTTP code verification, conditional password registration, private 
     assert.equal((await http.inject({ method: 'POST', url: '/v1/mcp/application/claim', headers, payload: {} })).statusCode, 400);
     assert.equal((await http.inject({ method: 'POST', url: '/v1/account/logout', headers, payload: {} })).statusCode, 200);
     assert.equal((await http.inject({ url: '/v1/account/session', headers })).json().user, null);
+    account.externalEnrollment = async () => {};
+    const external = await account.loginExternal('sample');
+    const binding = { cookie: accountCookie(external.sessionToken), 'x-bind-email': '1' };
+    const apply = (cookie: string) => http.inject({ method: 'POST', url: '/v1/mcp/applications', payload: input, headers: { cookie } });
+    assert.equal((await apply(binding.cookie)).statusCode, 403);
+    assert.equal((await apply(accountCookie(other.sessionToken))).statusCode, 403);
+    const newEmail = 'linked@example.com';
+    const challenge = await http.inject({ method: 'POST', url: '/v1/account/email-code', headers: binding,
+      payload: { email: newEmail, captchaId: 'captcha-id', captchaAnswer: '12345' } });
+    const response = { challengeId: challenge.json().challengeId, code: code() };
+    await assert.rejects(account.verifyEmail(response), error => status(error) === 400);
+    await assert.rejects(account.verifyEmail(response, (await account.loginExternal('another')).sessionToken), error => status(error) === 400);
+    const grant = await http.inject({ method: 'POST', url: '/v1/account/verify-email', headers: binding, payload: response });
+    const payload = { registrationToken: grant.json().registrationToken, password };
+    await assert.rejects(account.register(payload), error => status(error) === 403);
+    const bound = await http.inject({ method: 'POST', url: '/v1/account/register', headers: binding, payload });
+    assert.deepEqual(bound.json().user, { id: external.user.id, email: newEmail, external: true });
+    assert.equal(await account.validate(external.sessionToken), null);
+    assert.deepEqual((await account.loginExternal('sample')).user, bound.json().user);
+    const login = await account.login({ email: newEmail, password, captchaId: 'captcha-id', captchaAnswer: '12345' });
+    assert.equal((await apply(accountCookie(login.sessionToken))).statusCode, 201);
   } finally {
+    delete account.externalEnrollment;
     await mcp.beforeApplicationShutdown();
     await app.close();
   }
+});
+
+integration('external enrollment requires a session and links an existing email only once', async () => {
+  const email = 'legacy@example.com';
+  const legacy = await newAccount(email);
+  const merges: string[][] = [];
+  account.externalEnrollment = async (_, from, to) => { merges.push([from, to]); };
+  try {
+    const unauthenticated = await send('no-registration@example.com');
+    await assert.rejects(account.verifyEmail({ challengeId: unauthenticated.challengeId, code: code() }), error => status(error) === 403);
+    for (const identity of ['first', 'second']) {
+      const login = await account.loginExternal(identity);
+      await db.updateTable('account_email_challenges').set({ send_after: new Date(0) }).where('email', '=', email).execute();
+      const challenge = await account.sendCode({ email, captchaId: 'captcha-id', captchaAnswer: '12345' }, source, login.sessionToken);
+      const result = account.verifyEmail({ challengeId: challenge.challengeId, code: code() }, login.sessionToken);
+      if (identity === 'first') {
+        assert.ok('sessionToken' in await result);
+        assert.deepEqual(merges, [[login.user.id, legacy.user.id]]);
+        assert.equal((await account.loginExternal(identity)).user.id, legacy.user.id);
+        assert.equal(await account.validate(login.sessionToken), null);
+      } else await assert.rejects(result, error => status(error) === 409);
+    }
+  } finally { delete account.externalEnrollment; }
 });
 
 integration('codes, registration grants and retry proofs that expire while waiting for a row lock are rejected', async () => {

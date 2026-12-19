@@ -3,7 +3,7 @@ import ContactAdminButton from './ContactAdminButton.jsx';
 import ModalDialog from './components/ModalDialog.jsx';
 import { requestJson } from './api.js';
 
-export default function AccountPanel({ onAuthenticated, emailEnabled = true, passwordMinLength = 8 }) {
+export default function AccountPanel({ onAuthenticated, emailEnabled = true, passwordMinLength = 8, bindEmail = false, enrollmentHint }) {
   const [email, setEmail] = useState('');
   const [mode, setMode] = useState(emailEnabled ? 'email' : 'password');
   const [password, setPassword] = useState('');
@@ -120,6 +120,7 @@ export default function AccountPanel({ onAuthenticated, emailEnabled = true, pas
     setBusy(action); setError(''); setNotice('');
     try {
       const result = await requestJson('/api/account/' + action, {
+        headers: bindEmail ? { 'x-bind-email': '1' } : undefined,
         method: 'POST', body: JSON.stringify(body), signal: controller.signal, cache: 'no-store', referrerPolicy: 'no-referrer',
       });
       if (controller.signal.aborted) return;
@@ -144,7 +145,11 @@ export default function AccountPanel({ onAuthenticated, emailEnabled = true, pas
         return;
       }
       if (body.captchaId) { setPendingAction(''); setCaptcha(null); setCaptchaAnswer(''); setCaptchaError(''); }
-      if (action === 'email-code') {
+      if (failure.data?.error?.code === 'ACCOUNT_EXTERNAL_REQUIRED') {
+        setError(bindEmail ? '登录状态已变化，请重新登录后绑定邮箱。' : enrollmentHint || failure.message);
+      } else if (failure.data?.error?.code === 'ACCOUNT_LINKED') {
+        setError('此邮箱已关联其他账号，请更换邮箱。');
+      } else if (action === 'email-code') {
         const invalidRetry = failure.data?.error?.code === 'ACCOUNT_RETRY_INVALID' && !details?.retryToken;
         if (invalidRetry) setDelivery(value => value ? { ...value, retryToken: undefined } : value);
         applyRetry(details);
@@ -158,7 +163,7 @@ export default function AccountPanel({ onAuthenticated, emailEnabled = true, pas
               : failure.status === 400 ? '登录信息无效，请检查邮箱和密码。'
                 : '登录未完成，请稍后重试。');
       } else {
-        setError(action === 'register' ? '创建账号未完成，请重试；凭证过期时请重新验证邮箱。'
+        setError(action === 'register' ? `${bindEmail ? '绑定邮箱' : '创建账号'}未完成，请重试；凭证过期时请重新验证邮箱。`
             : '邮件验证码无效、已过期或尝试次数过多，请检查或重新发送。');
       }
     } finally {
@@ -176,7 +181,7 @@ export default function AccountPanel({ onAuthenticated, emailEnabled = true, pas
       <fieldset disabled={Boolean(busy) || suspended}>
         <div className="mcp-email-row">
           <div className="mcp-email-label-row"><label htmlFor="account-email">邮箱</label>
-            {!registration && emailEnabled && <button type="button" className="mcp-text-button" disabled={Boolean(busy)} onClick={() => {
+            {!bindEmail && !registration && emailEnabled && <button type="button" className="mcp-text-button" disabled={Boolean(busy)} onClick={() => {
               closeSecurity();
               setMode(mode === 'email' ? 'password' : 'email'); setPassword(''); setError(''); setNotice('');
             }}>{mode === 'email' ? '密码登录' : '验证码登录'}</button>}
@@ -199,7 +204,7 @@ export default function AccountPanel({ onAuthenticated, emailEnabled = true, pas
             value={code} onChange={event => setCode(event.target.value.replace(/\D/g, ''))} placeholder="6 位数字，10 分钟内有效" /></label>}
         <button type="submit" disabled={Boolean(busy) || (registration ? password.length < passwordMinLength
           : mode === 'password' ? !password : !codeReady)}>
-          {busy && busy !== 'email-code' ? '正在处理…' : registration ? '创建账号并登录' : mode === 'password' ? '登录' : '继续'}
+          {busy && busy !== 'email-code' ? '正在处理…' : registration ? bindEmail ? '完成绑定' : '创建账号并登录' : mode === 'password' ? '登录' : bindEmail ? '验证并绑定' : '继续'}
         </button>
       </fieldset>
     </form>
@@ -236,7 +241,7 @@ export default function AccountPanel({ onAuthenticated, emailEnabled = true, pas
       {registration && <button type="button" disabled={Boolean(busy)} onClick={() => {
         setRegistration(null); setPassword(''); setError(''); setNotice('');
       }}>重新验证邮箱</button>}
-      <ContactAdminButton />
+      {!enrollmentHint && !bindEmail && <ContactAdminButton />}
     </div>
   </div>;
 }

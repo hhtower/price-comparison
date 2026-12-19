@@ -46,6 +46,21 @@ async function send() {
   await confirmSecurity();
 }
 
+test('binding uses a separate proof for the whole flow without switching to password login', async () => {
+  const authenticated = vi.fn();
+  render(<AccountPanel bindEmail onAuthenticated={authenticated} />);
+  expect(screen.queryByText('密码登录')).toBeNull();
+  expect(screen.queryByText('进群联系管理员')).toBeNull();
+  await send();
+  fireEvent.change(screen.getByLabelText('邮件验证码'), { target: { value: '123456' } });
+  await click('验证并绑定');
+  fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'secure-password-123' } });
+  await click('完成绑定');
+  expect(authenticated).toHaveBeenCalledWith(USER);
+  expect(fetch.mock.calls.filter(([url]) => url.startsWith('/api/account/'))
+    .map(([, options]) => options.headers.get('x-bind-email'))).toEqual(['1', '1', '1']);
+});
+
 test('main forms have no graphic field or captcha fetch until an action opens the dialog', async () => {
   render(<AccountPanel onAuthenticated={vi.fn()} />);
   expect(screen.getByLabelText('邮件验证码')).toHaveAttribute('autocomplete', 'one-time-code');

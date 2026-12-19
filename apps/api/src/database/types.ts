@@ -568,9 +568,10 @@ export interface DatabaseSchema {
 
 export interface UserAccountTable {
   id: string;
-  email: string;
-  password_hash: string;
-  email_verified_at: GeneratedTimestamp;
+  external_id: string | null;
+  email: string | null;
+  password_hash: string | null;
+  email_verified_at: Generated<Date | null>;
   created_at: GeneratedTimestamp;
 }
 
