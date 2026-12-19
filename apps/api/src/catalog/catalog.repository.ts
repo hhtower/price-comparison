@@ -7,7 +7,7 @@ import type { DatabaseSchema } from '../database/types.js';
 import { type ShopRatingDetails } from '../shops/shop-rating.js';
 import { CATALOG_PLATFORMS, groupCatalogPlatforms, normalizeCatalogPlatform } from '@price-comparison/catalog/platform-groups';
 import { catalogPlatformGroup } from './catalog-order.js';
-import { CATALOG_QUOTE_POLICY, checkoutKey, checkoutTotal, defaultQuotePolicy, verifiedCheckout, verifiedTotal, type QuotePolicy } from './quote-policy.js';
+import { CATALOG_QUOTE_POLICY, checkoutKey, checkoutTotal, commonPriceRanges, defaultQuotePolicy, verifiedCheckout, verifiedTotal, type QuotePolicy } from './quote-policy.js';
 import { sanitizeOfferName, standardProductDisplayName, standardProductKind } from '@price-comparison/catalog/catalog-display';
 import { searchWords, standardSearchText, wordCondition } from './offer-search.js';
 import { catalogIdentityNames } from '@price-comparison/catalog/catalog-search';
@@ -244,6 +244,8 @@ export function decodeCatalogCursor(value: string): CatalogCursor {
 
 @Injectable()
 export class CatalogRepository {
+  commonPriceSource?: (standardProductId: string, feature?: MembershipGroup) => RawBuilder<unknown>;
+
   constructor(@Inject(DATABASE) private readonly database: Kysely<DatabaseSchema>,
     @Optional() @Inject(CATALOG_QUOTE_POLICY) private readonly policy: QuotePolicy = defaultQuotePolicy()) {}
 
@@ -294,7 +296,7 @@ export class CatalogRepository {
 
   async search(input: CatalogQuery): Promise<CatalogPage> {
     const query = input;
-    const result = (await this.runRead(database => buildCatalogQuery(input, this.policy).execute(database))).rows[0]!;
+    const result = (await this.runRead(database => buildCatalogQuery(input, this.commonPriceSource).execute(database))).rows[0]!;
     const { entries: visible, platform_facets: platformFacets, total, has_next: hasNext } = result;
     const ratings = new Map(result.shop_ratings.map(rating => [rating.shop_id, rating]));
     const withRating = (offer: CatalogOffer): CatalogOffer => {
@@ -370,20 +372,20 @@ export class CatalogRepository {
   }
 
   async facets(input: CatalogFacetsQuery): Promise<CatalogFacets> {
-    const result = await this.runRead(database => buildCatalogQuery({ ...input, limit: 1 }, this.policy, true).execute(database));
+    const result = await this.runRead(database => buildCatalogQuery({ ...input, limit: 1 }, undefined, true).execute(database));
     return { tagFacets: result.rows[0]!.tag_facets, nextExpiryAt: result.rows[0]!.next_expiry_at };
   }
 
   async explainFacets(input: CatalogFacetsQuery, timing = true): Promise<unknown> {
     const result = await this.runRead(database => sql<{ 'QUERY PLAN': unknown }>`
-      explain (analyze, buffers, timing ${sql.lit(timing)}, format json) ${buildCatalogQuery({ ...input, limit: 1 }, this.policy, true)}
+      explain (analyze, buffers, timing ${sql.lit(timing)}, format json) ${buildCatalogQuery({ ...input, limit: 1 }, undefined, true)}
     `.execute(database));
     return result.rows[0]?.['QUERY PLAN'] ?? [];
   }
 
   async explain(input: CatalogQuery, timing = true): Promise<unknown> {
     const result = await this.runRead(database => sql<{ 'QUERY PLAN': unknown }>`
-      explain (analyze, buffers, timing ${sql.lit(timing)}, format json) ${buildCatalogQuery(input, this.policy)}
+      explain (analyze, buffers, timing ${sql.lit(timing)}, format json) ${buildCatalogQuery(input, this.commonPriceSource)}
     `.execute(database));
     return result.rows[0]?.['QUERY PLAN'] ?? [];
   }
@@ -408,9 +410,9 @@ export class CatalogRepository {
 }
 
 type FacetResult = { tag_facets: CatalogFacets['tagFacets']; next_expiry_at: string | null };
-function buildCatalogQuery(input: CatalogQuery, policy: QuotePolicy, optionsOnly: true): RawBuilder<FacetResult>;
-function buildCatalogQuery(input: CatalogQuery, policy: QuotePolicy, optionsOnly?: false): RawBuilder<CatalogResult>;
-function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnly = false): RawBuilder<CatalogResult> | RawBuilder<FacetResult> {
+function buildCatalogQuery(input: CatalogQuery, source: undefined, optionsOnly: true): RawBuilder<FacetResult>;
+function buildCatalogQuery(input: CatalogQuery, source: CatalogRepository['commonPriceSource'], optionsOnly?: false): RawBuilder<CatalogResult>;
+function buildCatalogQuery(input: CatalogQuery, source: CatalogRepository['commonPriceSource'], optionsOnly = false): RawBuilder<CatalogResult> | RawBuilder<FacetResult> {
   const needsSales = input.offerSort === 'sales';
   const customOfferSort = input.offerSort !== undefined && input.offerSort !== 'price';
   const scopedSearch = Boolean(input.standardProductId && input.search && (input.detailKind || input.searchOffers));
@@ -466,13 +468,17 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
   // Normalized detail requests target one standard product; cap rows before JSON construction.
   const detailPage = input.detailPage ?? 0;
   const detailPageSize = Math.min(Math.max(Math.trunc(input.detailPageSize ?? 4), 1), 50);
-  const commonPrice = input.detailKind && detailPage === 0 && !input.shopId && (input.quantity ?? 1) === 1 ? sql`
-    'commonPrice', (select percentile_disc(array[0.25, 0.75]) within group (order by low)::text[]
-      from (
-        select min(r.settlement_price) as low from filtered_skus e join catalog_read_offers r using (product_id)
-        where e.standard_product_id = catalog_items.standard_product_id and ${verifiedCheckout(1)}
-        group by e.shop_id
-      ) shop_lows having count(*) >= 5),` : sql``;
+  let commonPrice = sql``;
+  if (input.detailKind && detailPage === 0 && !input.shopId && (input.quantity ?? 1) === 1) {
+    const cached = input.standardProductId && currency === 'CNY' && !input.tags.length && !input.checkoutKey
+      && !input.search && !input.clients?.length && !input.shopQuery && !input.priceMin && !input.priceMax
+      && !input.newcomer && !input.membershipSearch && (input.membershipKinds?.length ?? 0) <= 1
+      ? source?.(input.standardProductId, input.membershipKinds?.[0]) : undefined;
+    const ranges = commonPriceRanges(sql`select e.standard_product_id as sku, e.shop_id, r.settlement_price as price
+      from filtered_skus e join catalog_read_offers r using (product_id)
+      where e.standard_product_id = catalog_items.standard_product_id and ${verifiedCheckout(1)}`);
+    commonPrice = sql`'commonPrice', coalesce(${cached ?? sql`null::jsonb`}, (select to_jsonb(common) from (${ranges}) ranges)),`;
+  }
   const quoteOrder = (alias: string) => {
     const row = sql.table(alias);
     // Available quotes always have a valid price; keep this order aligned with the sales index.

@@ -645,8 +645,19 @@ describe('catalog SQL read model', () => {
     const detail = (await readPublished(query)).items[0]!.detail!;
     assert.equal(detail.entries.length, 2);
     assert.deepEqual(detail.commonPrice?.map(Number), [20, 40]);
-    const filtered = await repository.search({ ...query, priceMax: '40' });
+    const cached = new CatalogRepository(database, quotePolicy);
+    cached.commonPriceSource = (id, feature) => {
+      assert.equal(id, query.standardProductId);
+      assert.equal(feature, undefined);
+      return sql`'["21.00","39.00"]'::jsonb`;
+    };
+    assert.deepEqual((await cached.search(query)).items[0]!.detail!.commonPrice, ['21.00', '39.00']);
+    const filtered = await cached.search({ ...query, priceMax: '40' });
     assert.equal(filtered.items[0]!.detail!.commonPrice, null);
+    cached.commonPriceSource = () => sql`null::jsonb`;
+    assert.deepEqual((await cached.search(query)).items[0]!.detail!.commonPrice, detail.commonPrice);
+    cached.commonPriceSource = () => sql`'null'::jsonb`;
+    assert.equal((await cached.search(query)).items[0]!.detail!.commonPrice, null);
   });
 
   test('missing prepared results stay missing without doing work in a query', async () => {

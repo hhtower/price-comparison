@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { sql, type RawBuilder } from 'kysely';
 import { MEMBERSHIP_POLICY_VERSION } from '@price-comparison/catalog/membership-policy';
 
 export function checkoutKey(row: 'r' | 'winners' = 'r', kind = sql`(select kind from catalog_membership_kinds
@@ -29,6 +29,14 @@ export function verifiedCheckout(quantity: number, now = sql`now()`) {
     and r.captured_at <= ${now} and r.settlement_verified_at <= ${now}
     and (r.merchant_minimum is null or r.merchant_minimum <= to_jsonb(${quantity}::int))
     and (r.stock_quantity is null or r.stock_quantity >= ${quantity})`;
+}
+
+export function commonPriceRanges(verifiedOffers: RawBuilder<unknown>) {
+  return sql`select sku, percentile_disc(array[0.25, 0.75]) within group (order by low)::text[] as common
+    from (
+      select sku, shop_id, min(price) as low from (${verifiedOffers}) verified_offers
+      where price is not null group by sku, shop_id
+    ) shop_lows group by sku having count(*) >= 5`;
 }
 
 export const CATALOG_QUOTE_POLICY = Symbol('CATALOG_QUOTE_POLICY');
