@@ -133,10 +133,10 @@ export class AnalyticsRepository {
         returning id`, [input.visitId, input.visitorId, input.sessionId, input.page, input.device, input.browser, input.source, input.activeMs,
         network?.ip ?? null, network?.countryCode ?? null, network?.country ?? null, network?.region ?? null, network?.city ?? null, network?.isp ?? null, network?.geoStatus ?? 'unknown', input.channel ?? null]);
       if (accepted.rows.length && input.actions.length) {
-        await client.query(`insert into analytics_actions (id, visit_id, name, reference_app_id, reference_plan_id, standard_product_id, search_term, search_empty)
+        await client.query(`insert into analytics_actions (id, visit_id, name, reference_app_id, reference_plan_id, standard_product_id, feature, search_term, search_empty)
           select action.id::uuid, $1::uuid, action.name, action.reference->>'appId', action.reference->>'planId', action."standardProductId"::bigint,
-            action.search->>'term', (action.search->>'empty')::boolean
-          from jsonb_to_recordset($2::jsonb) as action(id text, name text, reference jsonb, "standardProductId" text, search jsonb)
+            action.feature, action.search->>'term', (action.search->>'empty')::boolean
+          from jsonb_to_recordset($2::jsonb) as action(id text, name text, reference jsonb, "standardProductId" text, feature text, search jsonb)
           where action."standardProductId" is null or exists (
             select 1 from standard_products p where p.id = action."standardProductId"::bigint
           )

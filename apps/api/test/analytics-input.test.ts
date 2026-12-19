@@ -17,6 +17,16 @@ test('catalog search context requires a bounded safe term and an actual outcome'
   for (const invalid of [null, { term: 'test' }, { ...search, empty: 0 }, { ...search, extra: 'raw' }]) assert.throws(() => parse(invalid));
   assert.throws(() => parse(search, 'filter'));
 });
+test('only explicit detail and outbound events can identify a catalog feature', () => {
+  const parse = (name: string, feature: unknown, standardProductId?: string) => parseCollection({ ...collection,
+    actions: [{ id: collection.visitId, name, standardProductId, feature }] });
+  for (const name of ['product_detail', 'outbound']) {
+    assert.equal(parse(name, 'top_up_half_price', '1').actions[0]?.feature, 'top_up_half_price');
+    assert.throws(() => parse(name, 'account'));
+    for (const invalid of ['unclassified', 'unknown', 'https://example.com', [], null]) assert.throws(() => parse(name, invalid, '1'));
+  }
+  for (const name of ['product_view', 'assistant_outbound', 'filter']) assert.throws(() => parse(name, 'account', '1'));
+});
 test('standard product events accept canonical int64 IDs without unrelated metadata', () => {
   for (const name of ['product_view', 'product_detail', 'outbound', 'assistant_quote_detail', 'assistant_outbound']) {
     for (const standardProductId of ['1', '9007199254740993', '9223372036854775807']) {

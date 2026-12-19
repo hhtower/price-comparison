@@ -43,14 +43,14 @@ export function parseCollection(value: unknown): AnalyticsCollection {
   category(input.page, ANALYTICS_PAGES); category(input.device, ANALYTICS_DEVICES); category(input.browser, ANALYTICS_BROWSERS); category(input.source, ANALYTICS_SOURCES);
   if (!Number.isSafeInteger(input.activeMs) || Number(input.activeMs) < 0 || Number(input.activeMs) > 86400000 || !Array.isArray(input.actions) || input.actions.length > 20) invalid();
   for (const raw of input.actions as unknown[]) {
-    const action = object(raw); keys(action, ['id', 'name', 'reference', 'standardProductId', 'search']);
+    const action = object(raw); keys(action, ['id', 'name', 'reference', 'standardProductId', 'feature', 'search']);
     if (action.search !== undefined) {
       const search = object(action.search); keys(search, ['term', 'empty']);
       if (action.name !== 'search' || typeof search.empty !== 'boolean' || typeof search.term !== 'string' || analyticsSearchTerm(search.term) !== search.term) invalid();
     }
     if (typeof action.id !== 'string' || !UUID.test(action.id) || !(PAGE_ACTIONS[input.page as AnalyticsPage] as readonly unknown[]).includes(action.name)) invalid();
     if (!validReferenceContext(action.name, action.reference)) invalid();
-    if (!validStandardProductId(action.name, action.standardProductId)) invalid();
+    if (!validStandardProductId(action.name, action.standardProductId, action.feature)) invalid();
   }
   return input as unknown as AnalyticsCollection;
 }

@@ -1,5 +1,6 @@
 import { REFERENCE_APPS } from '../official-reference/official-reference.catalog.js';
 import { REFERENCE_WEBSITES } from '@price-comparison/catalog/official-reference';
+import { CATALOG_FEATURE_KINDS, type CatalogFeatureKind } from '@price-comparison/catalog/membership-policy';
 
 // Keep categories and reference identities bounded: never accept URLs or free-form labels.
 export const ANALYTICS_PAGES = { catalog: '商品比价', tools_ai: 'AI 检测', tools_ip: 'IP 检测', guide: '选购指南', assistant: '导购助手' } as const;
@@ -17,7 +18,9 @@ export function validAnalyticsChannel(value: unknown): value is string {
 }
 export type AnalyticsPage = keyof typeof ANALYTICS_PAGES;
 export interface AnalyticsReference { appId: string; planId?: string; }
-export function validStandardProductId(name: unknown, value: unknown): boolean {
+export function validStandardProductId(name: unknown, value: unknown, feature?: unknown): boolean {
+  if (feature !== undefined && (value === undefined || (name !== 'product_detail' && name !== 'outbound')
+    || !CATALOG_FEATURE_KINDS.includes(feature as CatalogFeatureKind))) return false;
   if (value === undefined) return name !== 'product_view';
   return ['product_view', 'product_detail', 'outbound', 'assistant_quote_detail', 'assistant_outbound'].includes(name as string)
     && typeof value === 'string' && /^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n;
@@ -49,7 +52,7 @@ export interface AnalyticsCollection {
   channel?: string;
   device: keyof typeof ANALYTICS_DEVICES; browser: keyof typeof ANALYTICS_BROWSERS; source: keyof typeof ANALYTICS_SOURCES;
   activeMs: number; actions: { id: string; name: keyof typeof ANALYTICS_ACTIONS; reference?: AnalyticsReference; standardProductId?: string;
-    search?: { term: string; empty: boolean } }[];
+    feature?: CatalogFeatureKind; search?: { term: string; empty: boolean } }[];
 }
 export interface AnalyticsQuery { days: number; page: number; limit: number; }
 export interface AnalyticsPeriod { start: string; end: string; days: number; timezone: 'Asia/Shanghai'; }

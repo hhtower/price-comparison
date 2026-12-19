@@ -109,11 +109,12 @@ export function createVisitTracker() {
       }
       const product = context && typeof context === 'object' && !Array.isArray(context) && Object.hasOwn(context, 'standardProductId');
       const standardProductId = product ? context.standardProductId : undefined;
-      if (!current || !PAGE_ACTIONS[current.page]?.includes(name) || !validStandardProductId(name, standardProductId)
-        || (product ? Object.keys(context).length !== 1 || typeof standardProductId !== 'string' : !validReferenceContext(name, context))) return;
+      const feature = product ? context.feature : undefined;
+      if (!current || !PAGE_ACTIONS[current.page]?.includes(name) || !validStandardProductId(name, standardProductId, feature)
+        || (product ? Object.keys(context).some(key => key !== 'standardProductId' && key !== 'feature') || typeof standardProductId !== 'string' : !validReferenceContext(name, context))) return;
       activity();
       const actionId = id();
-      current.actions.push({ id: actionId, name, ...(search ? { search } : product ? { standardProductId } : context ? { reference: context } : {}) });
+      current.actions.push({ id: actionId, name, ...(search ? { search } : product ? { standardProductId, feature } : context ? { reference: context } : {}) });
       send();
       return actionId;
     } catch { /* A browser restriction must not break the action being measured. */ }

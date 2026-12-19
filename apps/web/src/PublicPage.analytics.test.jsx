@@ -17,7 +17,7 @@ const actions = () => fetch.mock.calls.filter(([url]) => url === '/api/analytics
   .flatMap(([, options]) => JSON.parse(options.body).actions);
 const events = name => actions().filter(action => action.name === name);
 
-function server({ productStatus = 200, detailStatus = 200, empty = false, merged = false, missingId = false, multiple = false } = {}) {
+function server({ productStatus = 200, detailStatus = 200, empty = false, merged = false, missingId = false, multiple = false, membershipKind } = {}) {
   vi.stubGlobal('fetch', vi.fn(async input => {
     const url = new URL(input, 'http://localhost');
     if (url.pathname === '/api/analytics/collect') return new Response(null, { status: 204 });
@@ -35,7 +35,7 @@ function server({ productStatus = 200, detailStatus = 200, empty = false, merged
       const item = url.searchParams.get('standardProductId') === other.id ? other : product;
       const kind = url.searchParams.get('detailKind');
       const page = Number(url.searchParams.get('detailPage') || 0);
-      const quote = { ...offer, productId: String(999 + page) };
+      const quote = { ...offer, membershipKind, productId: String(999 + page) };
       const entries = kind === 'shops' ? [{ key: '7', name: offer.shop, count: 25, offer: quote }] : [quote];
       return Response.json({ items: [{ ...item, ...(missingId ? { id: undefined } : {}),
         offers: [offer], minPrice: '12', productCount: 25, shopCount: 1,
@@ -197,6 +197,17 @@ test('offers without standard product context stay generic, never falling back t
   expect(events('outbound')).toHaveLength(1);
   expect(events('product_detail')).toHaveLength(1);
   expect(actions().every(action => action.standardProductId === undefined)).toBe(true);
+});
+
+test('detail and outbound events identify the clicked quote feature on a mixed product page', async () => {
+  server({ membershipKind: 'top_up_half_price' });
+  window.history.replaceState({}, '', `/products/${product.id}`);
+  render(<App />);
+  clickLink(await screen.findByRole('link', { name: '去商家' }));
+  fireEvent.click(screen.getByRole('button', { name: /商品说明$/ }));
+  for (const name of ['product_detail', 'outbound']) {
+    expect(events(name)).toEqual([expect.objectContaining({ standardProductId: product.id, feature: 'top_up_half_price' })]);
+  }
 });
 
 test('a comparison of different standard products keeps each outbound and detail ID separate', async () => {

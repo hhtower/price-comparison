@@ -66,6 +66,19 @@ test('visitor analytics migration, atomic writes, deduplication and reports over
       await assert.rejects(pool.query("update analytics_actions set name='filter' where search_term is not null"), /check constraint/);
     });
 
+    await t.test('feature attribution stays on its original action and survives a rejected downgrade', async t => {
+      t.after(async () => { await pool.query('truncate analytics_visits cascade'); });
+      const product = await pool.query("insert into standard_products (name) values ('Feature fixture') returning id::text");
+      const standardProductId = product.rows[0].id as string;
+      const id = randomUUID();
+      await repository.collect({ ...payload, actions: [{ id, name: 'product_detail', standardProductId, feature: 'account' }] });
+      await repository.collect({ ...payload, actions: [{ id, name: 'product_detail', standardProductId, feature: 'rental' }] });
+      assert.match(String((await migrator.migrateDown()).error), /Cannot discard feature analytics history/);
+      assert.equal((await pool.query('select feature from analytics_actions where id=$1', [id])).rows[0].feature, 'account');
+      await assert.rejects(pool.query("update analytics_actions set name='product_view' where id=$1", [id]), /check constraint/);
+      await pool.query('delete from standard_products where id=$1', [standardProductId]);
+    });
+
     await t.test('standard product identities persist atomically without backfilling or accepting unknown products', async t => {
       t.after(async () => { await pool.query('truncate analytics_visits cascade'); });
       const product = await pool.query("insert into standard_products (name) values ('Analytics fixture') returning id::text");

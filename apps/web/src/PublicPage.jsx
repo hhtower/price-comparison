@@ -147,10 +147,15 @@ function readCatalogLocation(params, catalogPage) {
         : typeof window.history.state?.catalogNewcomer === 'boolean' ? window.history.state.catalogNewcomer : mode === 'newcomer' };
 }
 
-function navigateProduct(event, href, item) {
+function trackProduct(name, item, kind) {
+  const feature = kind && kind !== 'unclassified' ? kind : undefined;
+  trackUsage(name, item.id ? { standardProductId: item.id, feature } : undefined);
+}
+
+function navigateProduct(event, href, item, kind) {
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  trackUsage('product_detail', item.id ? { standardProductId: item.id } : undefined);
+  trackProduct('product_detail', item, kind);
   const catalogScroll = window.scrollY;
   const catalogUrl = window.location.pathname + window.location.search;
   window.history.replaceState({ ...window.history.state, catalogScroll }, '', catalogUrl);
@@ -558,7 +563,7 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, b
       <path d={checked ? 'M3 10l5 5 9-10' : 'M3 6h14l-4-4M17 14H3l4 4'} />
     </svg>}对比
   </label>;
-  const merchantLink = offer.productUrl && currentInventory(offer) ? <a href={offer.productUrl} target="_blank" rel="noreferrer" onClick={() => trackUsage('outbound', item.id ? { standardProductId: item.id } : undefined)}>去商家</a> : null;
+  const merchantLink = offer.productUrl && currentInventory(offer) ? <a href={offer.productUrl} target="_blank" rel="noreferrer" onClick={() => trackProduct('outbound', item, offer.membershipKind)}>去商家</a> : null;
   const stock = Number.isSafeInteger(offer.stockQuantity) && offer.stockQuantity > 0 ? `库存 ${offer.stockQuantity}` : '有货';
   const sales = Number.isSafeInteger(offer.soldCount) && offer.soldCount > 0 ? <span className="offer-sales" title="商家公示商品总销量，仅供参考">已售 {offer.soldCount.toLocaleString('zh-CN')}</span> : null;
   const history = showHistory && offer.productId ? <PriceHistory standardProductId={item.id} productId={String(offer.productId)} currency={offer.currency} quantity={offer.priceStatus === 'verified' ? offer.settlementQuantity : undefined} membershipKinds={membershipKinds} newcomer={newcomer} /> : null;
@@ -622,7 +627,7 @@ function OfferComparison({ entries, onRemove, onClose, onOfferDetails }) {
         {entries.map((entry, index) => <td key={offerIdentity(entry.offer)}>{value(entry, index)}</td>)}
       </tr>)}
       <tr><th scope="row">商品说明</th>{entries.map(({ offer, item }) => <td key={offerIdentity(offer)}><button type="button" onClick={() => onOfferDetails(offer, item)}>商品说明</button></td>)}</tr>
-      <tr><th scope="row">购买</th>{entries.map(({ offer, item }) => <td key={offerIdentity(offer)}>{offer.productUrl ? <a className="comparison-merchant-link" href={offer.productUrl} target="_blank" rel="noreferrer" onClick={() => trackUsage('outbound', item.id ? { standardProductId: item.id } : undefined)}>去商家</a> : '—'}</td>)}</tr>
+      <tr><th scope="row">购买</th>{entries.map(({ offer, item }) => <td key={offerIdentity(offer)}>{offer.productUrl ? <a className="comparison-merchant-link" href={offer.productUrl} target="_blank" rel="noreferrer" onClick={() => trackProduct('outbound', item, offer.membershipKind)}>去商家</a> : '—'}</td>)}</tr>
     </tbody></table></div></div>
   </ModalDialog>;
 }
@@ -1187,7 +1192,7 @@ const StandardProductCard = memo(function StandardProductCard({ entry, expanded,
         <div className="shop-grid">
         {visible.map((offer, index) => <OfferCard key={offerIdentity(offer, index)} offer={offer} item={item} rank={index + 1} best={availableOffer(offer) && availableOffer(minOffer) && Number(offer.price) === Number(minOffer.price)} onOfferDetails={onOfferDetails} comparison={comparison} onCompare={onCompare} factLimit={factLimit} />)}
         </div>
-        <div className="product-offers-more"><a href={detailHref} aria-label={`更多报价：${membershipName(item, kind)}`} onClick={event => navigateProduct(event, detailHref, item)}>更多</a></div>
+        <div className="product-offers-more"><a href={detailHref} aria-label={`更多报价：${membershipName(item, kind)}`} onClick={event => navigateProduct(event, detailHref, item, kind)}>更多</a></div>
       </div> : null}
     </article>
   );
@@ -1274,7 +1279,7 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
   const [offerDetails, setOfferDetails] = useState(null);
   const openOfferDetails = useCallback((offer, item) => {
     setOfferDetails({ offer, item });
-    trackUsage('product_detail', item.id ? { standardProductId: item.id } : undefined);
+    trackProduct('product_detail', item, offer.membershipKind);
   }, []);
   const [reportOffer, setReportOffer] = useState(null);
   const [catalogDetail, setCatalogDetail] = useState(null);
@@ -1534,7 +1539,8 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
     params.set('newcomer', String(effectiveNewcomer && !detailMembershipKinds.length));
     params.delete('membershipKind');
     for (const membershipKind of detailMembershipKinds) params.append('membershipKind', membershipKind);
-    setCatalogDetail({ kind, item, membershipKind: detailMembershipKinds[0], query: params.toString(), key }); trackUsage('product_detail', item.id ? { standardProductId: item.id } : undefined);
+    setCatalogDetail({ kind, item, membershipKind: detailMembershipKinds[0], query: params.toString(), key });
+    trackProduct('product_detail', item, detailMembershipKinds[0]);
   }, [request, effectiveNewcomer, sort]);
   const toggleComparison = useCallback((offer, item) => setComparison(current => current.some(entry => offerIdentity(entry.offer) === offerIdentity(offer))
     ? current.filter(entry => offerIdentity(entry.offer) !== offerIdentity(offer)) : current.length < 3 ? [...current, { offer, item }] : current), []);
