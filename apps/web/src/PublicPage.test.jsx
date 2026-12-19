@@ -714,6 +714,7 @@ describe('PublicPage', () => {
           id: 'standard:1',
           name: '洗发水',
           platform: '个护清洁',
+          minPrice: '9.90',
           shopCount: 6,
           productCount: 6,
           offers: [
@@ -1124,11 +1125,11 @@ test('appends pages without requesting the same next cursor twice', async () => 
   expect(calls.filter(url => url.pathname === '/api/catalog')).toHaveLength(2);
 });
 
-test.each(['price', 'updated', 'sales'])('sorting %s changes quotes without changing standard order or starting price', async sort => {
+test.each(['price', 'updated', 'sales'])('sorting %s preserves starting prices and only requests product ranking for price', async sort => {
   const user = userEvent.setup();
   const calls = [];
   const quote = (id, price, soldCount) => ({ productId: id, shopId: id, shop: id, name: id,
-    price: String(price), currency: 'CNY', priceStatus: 'estimated', inStock: true, tags: [], soldCount });
+    price: String(price), currency: 'CNY', priceStatus: 'verified', inStock: true, tags: [], soldCount });
   const low = quote('低价报价', 10, 1), high = quote('高销量报价', 30, 100);
   vi.stubGlobal('fetch', vi.fn(async input => {
     const url = new URL(input, 'http://localhost');
@@ -1145,7 +1146,7 @@ test.each(['price', 'updated', 'sales'])('sorting %s changes quotes without chan
   await user.click(trigger);
   await user.selectOptions(screen.getByRole('combobox', { name: '商品排序' }), sort);
   await waitFor(() => expect(calls.at(-1).searchParams.get('offerSort')).toBe(sort));
-  expect(calls.at(-1).searchParams.has('sort')).toBe(false);
+  expect(calls.at(-1).searchParams.get('sort')).toBe(sort === 'price' ? 'price' : null);
   expect(calls.at(-1).searchParams.get('limit')).toBe('20');
   const card = trigger.closest('article');
   await waitFor(() => expect(card.querySelector('.offer-name')).toHaveTextContent('高销量报价'));

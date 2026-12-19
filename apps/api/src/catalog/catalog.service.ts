@@ -238,7 +238,7 @@ export class CatalogService {
 
   async getCatalog(input: CatalogQueryInput): Promise<CatalogPage> {
     const query = await this.normalizeScopedQuery(input);
-    return this.readCached(`catalog:page:v8:${membershipGroupingVersion()}:${JSON.stringify(query)}`, () => this.repository.search(query));
+    return this.readCached(`catalog:page:v9:${membershipGroupingVersion()}:${JSON.stringify(query)}`, () => this.repository.search(query));
   }
 
   getReferenceOffers(input: Pick<CatalogQueryInput, 'standardProductId' | 'currency' | 'priceMax' | 'quantity' | 'tags' | 'newcomer' | 'membershipKinds'>) {

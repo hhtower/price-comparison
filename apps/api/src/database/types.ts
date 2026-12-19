@@ -180,7 +180,7 @@ export interface CatalogReadOfferTable {
 }
 
 export interface CatalogReadOfferPricesTable extends Omit<CatalogReadOfferTable,
-  'product_name' | 'product_url' | 'product_spec' | 'merchant_minimum' | 'search_text' | 'tags' | 'facet_tags'> {
+  'product_name' | 'product_url' | 'product_spec' | 'search_text' | 'tags' | 'facet_tags'> {
   price: ColumnType<string, never, never>;
   verification_at: ColumnType<Date | null, never, never>;
 }

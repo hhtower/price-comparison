@@ -226,7 +226,7 @@ function OfferHint({ children, note, className }) {
 
 const ESTIMATE_NOTE = '按标价估算，以商家为准';
 
-function OfferPrice({ offer, className = '', starting = false, detailed = false }) {
+function OfferPrice({ offer, className = '', detailed = false }) {
   const available = availableOffer(offer);
   const amount = available ? formatMoney(offer.price, offer.currency) : '—';
   const listed = Number(offer?.listedPrice);
@@ -234,8 +234,8 @@ function OfferPrice({ offer, className = '', starting = false, detailed = false 
     ? formatMoney(listed, offer.currency) : '—';
   const estimated = offer?.priceStatus === 'estimated';
   const expired = offer?.priceStatus === 'expired';
-  const showListed = !starting && listedAmount !== '—' && amount !== listedAmount;
-  const measuredBulk = !starting && verifiedBulk(offer);
+  const showListed = listedAmount !== '—' && amount !== listedAmount;
+  const measuredBulk = verifiedBulk(offer);
   const minimum = measuredBulk && (offer.merchantMinimum ?? offer.settlementQuantity);
   const total = measuredBulk && offer.settlementTotalAmount != null ? formatMoney(offer.settlementTotalAmount, offer.currency) : null;
   const hint = available ? [offer.paymentMethod,
@@ -248,11 +248,10 @@ function OfferPrice({ offer, className = '', starting = false, detailed = false 
       {' · '}{minimum !== offer.settlementQuantity && `${offer.settlementQuantity} 件`}合计 <strong>{total}</strong>
     </>}</small>}
     {!detailed && total && <span className="offer-listed-price">{offer.settlementQuantity}件合计 {total}</span>}
-    {!starting && available && estimated && (detailed
+    {available && estimated && (detailed
       ? <OfferHint className="price-estimate" note={ESTIMATE_NOTE}>预估</OfferHint>
       : <span className="offer-price-suffix price-estimate">预估</span>)}
     {!detailed && expired && <small>价格已过期{offer.priceVerifiedAt && ` · ${new Date(offer.priceVerifiedAt).toLocaleDateString('zh-CN')}`}</small>}
-    {starting && available ? <span className="offer-price-suffix"> 起</span> : null}
     {showListed && <span className="offer-listed-price">{!detailed && <span className="offer-price-separator" aria-hidden="true"> / </span>}标价 {detailed || !available ? listedAmount : formatMoney(listed, '')}{measuredBulk && '/件'}</span>}
   </span>;
 }
@@ -552,7 +551,10 @@ function QuoteShopIdentity({ offer }) {
   </>;
 }
 
-function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, best = rank === 1, showHistory = false, membershipKinds = EMPTY_LIST, newcomer = false, factLimit = 2, row = false, grouped = false, hideShop = false, shopToggle }) {
+function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, minPrice, quantity = 1, showHistory = false, membershipKinds = EMPTY_LIST, newcomer = false, factLimit = 2, row = false, grouped = false, hideShop = false, shopToggle }) {
+  const amount = quantity > 1 ? offer.settlementTotalAmount : offer.price;
+  const best = minPrice != null && amount != null && offer.priceStatus === 'verified' && availableOffer(offer)
+    && (offer.settlementQuantity ?? 1) === quantity && !(offer.merchantMinimum > quantity) && Number(amount) === Number(minPrice);
   const checked = comparison?.some(entry => offerIdentity(entry.offer) === offerIdentity(offer));
   const fullName = offer.name || item.name;
   const details = () => onOfferDetails(offer, item);
@@ -568,7 +570,7 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, b
   const history = showHistory && offer.productId ? <PriceHistory standardProductId={item.id} productId={String(offer.productId)} currency={offer.currency} quantity={offer.priceStatus === 'verified' ? offer.settlementQuantity : undefined} membershipKinds={membershipKinds} newcomer={newcomer} /> : null;
   const shopIdentity = !hideShop && <QuoteShopIdentity offer={offer} />;
   if (row) return <article className="shop-offer quote-row">
-    <OfferPrice offer={offer} detailed className={`quote-price ${best && offer.priceStatus === 'verified' ? 'best' : ''}`} />
+    <OfferPrice offer={offer} detailed className={`quote-price ${best ? 'best' : ''}`} />
     <div className="quote-spec">
       {grouped && shopIdentity && <div className="quote-shop">{shopIdentity}</div>}
       <button type="button" className="offer-name" title={fullName} aria-label={`${fullName}，查看商品说明`} aria-haspopup="dialog" onClick={details}>{merchantTitle(fullName, item.name)}</button>
@@ -596,7 +598,7 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, b
         <strong className="offer-name" title={fullName}>{fullName}</strong>
         <OfferFacts formatValue={displayPurchaseValue} tags={offer.tags} merchantMinimum={offer.merchantMinimum} settlementQuantity={offer.settlementQuantity} priceStatus={offer.priceStatus} membershipKind={offer.membershipKind} limit={factLimit} onOpenDetails={() => onOfferDetails(offer, item)} />
         <span className="offer-footer">
-          <OfferPrice offer={offer} className={`tile-price ${best && availableOffer(offer) ? 'best' : ''}`} />
+          <OfferPrice offer={offer} className={`tile-price ${best ? 'best' : ''}`} />
           <span className="offer-actions">{compare}<button type="button" className="offer-details-button" onClick={details}>商品说明</button>{merchantLink}</span>
         </span>
         {history}
@@ -940,15 +942,16 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
     shopListState.current = { ...state, scrollTop: standalone ? window.scrollY : scrollElement?.scrollTop || 0 };
     navigate({ kind: 'offers', shopId: entry.key, shopName: entry.name });
   }
-  const cardProps = { item: detail.item, membershipKinds: state.membershipKinds, newcomer: state.newcomer, onOfferDetails, comparison, onCompare,
+  const minPrice = firstDetailItems[0]?.minPrice;
+  const quantity = Number(state.quantity || 1);
+  const cardProps = { item: detail.item, minPrice, quantity, membershipKinds: state.membershipKinds, newcomer: state.newcomer, onOfferDetails, comparison, onCompare,
     factLimit: desktop ? 2 : 1, showHistory: true, row: standalone, grouped: isShops };
   function renderEntry(entry, index) {
     const rank = (state.page - 1) * state.pageSize + index + 1;
     if (isShops && !standalone) return <button type="button" className="catalog-shop-entry" key={entry.key} onClick={() => openShop(entry)}>
       <span className="catalog-shop-identity"><span className="offer-rank">{rank}</span><span className="catalog-shop-copy"><strong><span className="catalog-shop-name">{entry.name}</span><ShopScore offer={entry.offer} /><ShopBadge offer={entry.offer} /></strong><span>{entry.count} 条报价</span></span></span><strong className="catalog-shop-price"><OfferPrice offer={entry.offer} /> →</strong>
     </button>;
-    const best = state.offerSort === 'price' && rank === 1;
-    if (!isShops) return <OfferCard {...cardProps} key={offerIdentity(entry, index)} offer={entry} rank={rank} best={best} />;
+    if (!isShops) return <OfferCard {...cardProps} key={offerIdentity(entry, index)} offer={entry} rank={rank} />;
     const expanded = entry.count > 1 && expandedShops.has(entry.key);
     const label = expanded ? '收起' : `另有 ${entry.count - 1} 条报价`;
     const toggle = entry.count > 1 && <button type="button" className="shop-toggle" aria-expanded={expanded} aria-label={`${entry.name}，${label}`}
@@ -977,7 +980,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
         <div className="quote-shop"><QuoteShopIdentity offer={entry.offer} /><span>共 {entry.count} 条报价</span></div>
         {toggle}
       </header>}
-      <OfferCard {...cardProps} offer={entry.offer} best={best} hideShop={expanded} shopToggle={!expanded && toggle} />
+      <OfferCard {...cardProps} offer={entry.offer} hideShop={expanded} shopToggle={!expanded && toggle} />
       {expanded && <ShopQuotes params={params} entry={entry} cardProps={cardProps} />}
     </div>;
   }
@@ -989,16 +992,9 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
     onChange={event => update({ newcomer: event.target.checked, membershipKinds: [] })} /><span>新手</span></label>;
   const marketScope = fixedMembershipKind ? { feature: fixedMembershipKind }
     : state.invalidFilters || state.newcomer || state.membershipKinds.length || state.keyword || state.shopId || state.priceMin || state.priceMax ? null
-    : { quantity: Number(state.quantity || 1), currency: state.currency, tags: state.tags, checkoutKey: state.checkoutKey };
+    : { quantity, currency: state.currency, tags: state.tags, checkoutKey: state.checkoutKey };
   const useOfferPrices = !ProductMarket || !marketScope || fixedMembershipKind;
   const commonPrice = useOfferPrices && firstDetailItems[0]?.detail?.commonPrice;
-  const minimum = standalone && useOfferPrices && state.page === 1 && (state.offerSort === 'price' || (!isShops && visible.length === total))
-    ? visible.reduce((best, entry) => {
-      const offer = isShops ? entry.offer : entry;
-      if (!availableOffer(offer) || offer.priceStatus === 'expired' || offer.settlementQuantity !== 1 || offer.merchantMinimum > 1) return best;
-      if (!best || Number(offer.price) < Number(best.price)) return offer;
-      return Number(offer.price) === Number(best.price) && offer.priceStatus === 'verified' ? offer : best;
-    }, null) : null;
   const conditions = (state.checkoutKey || state.quantity || (standalone && state.tags.length > 0)) && <div className="detail-conditions">
     {state.checkoutKey && <button type="button" aria-label="仅看相同规格和支付方式 ×" onClick={() => update({ checkoutKey: null })}>同规格和支付方式 ×</button>}
     {state.quantity && <button type="button" onClick={() => update({ quantity: '' })}>实测 {state.quantity} 件 ×</button>}
@@ -1036,9 +1032,8 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
       <div className="product-page-title">
         <h1 id="catalog-detail-title">{title}</h1>
         {isNewcomerMembership(fixedMembershipKind) && <span className="membership-note">商家保订阅</span>}
-        {minimum && <span className="single-minimum"><strong>{formatMoney(minimum.price, state.currency)} 起</strong>
-          {minimum.priceStatus === 'estimated' && <OfferHint className="price-estimate" note={ESTIMATE_NOTE}>预估</OfferHint>}
-        </span>}
+        {useOfferPrices && firstDetailItems[0] && <span className="single-minimum">{minPrice == null ? '暂无实测价'
+          : <strong>{quantity > 1 && `${quantity} 份 `}{formatMoney(minPrice, state.currency)} 起</strong>}</span>}
         {commonPrice && <span className="common-price">常见价 <strong>
           {formatMoney(commonPrice[0], state.currency)}{Number(commonPrice[0]) !== Number(commonPrice[1]) && ` – ${formatMoney(commonPrice[1], state.currency)}`}
         </strong></span>}
@@ -1141,14 +1136,11 @@ function hasOfficialReference(item, group) {
 const StandardProductCard = memo(function StandardProductCard({ entry, expanded, onToggle, activeTagLabels, onOpenDetail, onOfferDetails, comparison, onCompare, newcomer, factLimit, referenceCatalog, offerSort }) {
   const { item, group, heading, extra } = entry;
   const kind = group?.kind || '';
-  const currency = group?.offers[0]?.currency || 'CNY';
   const offers = group?.offers || item.offers || EMPTY_LIST;
+  const currency = offers[0]?.currency || 'CNY';
+  const { minPrice } = group ?? item;
   const shopOffers = offers.filter(currentInventory);
   const visible = shopOffers.slice(0, OFFER_PAGE_SIZE);
-  const minOffer = (group ? group.minOffer : item.minOffer) ?? shopOffers.find(offer => availableOffer(offer)
-    && (!group || group.minPrice != null && Number(offer.price) === Number(group.minPrice) && offer.currency === currency));
-  const estimated = (group ? group.minPrice != null : availableOffer(minOffer))
-    && minOffer?.priceStatus === 'estimated';
   const latestCapturedAt = group ? group.latestCapturedAt : item.latestCapturedAt;
   const updatedTime = formatRelativeTime(latestCapturedAt);
   const updatedLabel = entry.hasListHeader ? updatedTime.replace(/\s*更新$/u, '') : updatedTime;
@@ -1161,7 +1153,7 @@ const StandardProductCard = memo(function StandardProductCard({ entry, expanded,
   const detailHref = (kind ? productPagePath(item.id, 1, kind) : productPagePath(item.id))
     + (detailParams.size ? '?' + detailParams : '');
   const reference = hasOfficialReference(item, group)
-    ? catalogOfficialPrice(item.name, group ? { price: group.minPrice, currency } : minOffer, referenceCatalog) : null;
+    ? catalogOfficialPrice(item.name, { price: minPrice, currency }, referenceCatalog) : null;
   const discount = formatOfficialDiscount(reference?.percentage);
 
   return (
@@ -1182,8 +1174,8 @@ const StandardProductCard = memo(function StandardProductCard({ entry, expanded,
         {extra}
         <div className="standard-product-summary">
           <div className="product-lowest-price">
-            {group ? <span className="offer-price lowest-note"><span>{formatMoney(group.minPrice, currency)}</span>{group.minPrice != null ? <span className="offer-price-suffix"> 起</span> : null}</span> : <OfferPrice offer={minOffer} className="lowest-note" starting />}
-            {estimated ? <span className="product-estimate" aria-label="预估价" title="预估价">估</span> : null}
+            {minPrice == null ? <span className="lowest-note price-unavailable">暂无实测价</span>
+              : <span className="offer-price lowest-note"><span>{formatMoney(minPrice, currency)}</span><span className="offer-price-suffix"> 起</span></span>}
           </div>
           <svg className="product-offers-indicator" width="12" height="12" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </div>
@@ -1195,7 +1187,7 @@ const StandardProductCard = memo(function StandardProductCard({ entry, expanded,
       </header>
       {expanded ? <div className="product-offers-panel" id={offersId}>
         <div className="shop-grid">
-        {visible.map((offer, index) => <OfferCard key={offerIdentity(offer, index)} offer={offer} item={item} rank={index + 1} best={availableOffer(offer) && availableOffer(minOffer) && Number(offer.price) === Number(minOffer.price)} onOfferDetails={onOfferDetails} comparison={comparison} onCompare={onCompare} factLimit={factLimit} />)}
+        {visible.map((offer, index) => <OfferCard key={offerIdentity(offer, index)} offer={offer} item={item} rank={index + 1} minPrice={minPrice} onOfferDetails={onOfferDetails} comparison={comparison} onCompare={onCompare} factLimit={factLimit} />)}
         </div>
         <div className="product-offers-more"><a href={detailHref} aria-label={`更多报价：${membershipName(item, kind)}`} onClick={event => navigateProduct(event, detailHref, item, kind)}>更多</a></div>
       </div> : null}
@@ -1421,7 +1413,7 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
     queryFn: ({ signal, pageParam }) => {
       const params = new URLSearchParams(request);
       params.set('limit', '20'); params.set('offerSort', sort === 'default' ? 'price' : sort);
-      if (catalogPage && (sort === 'price' || sort === 'updated')) params.set('sort', sort);
+      if (sort === 'price' || (catalogPage && sort === 'updated')) params.set('sort', sort);
       if (pageParam) params.set('cursor', pageParam);
       return fetchCatalog('/api/catalog?' + params, signal);
     },

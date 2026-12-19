@@ -197,9 +197,9 @@ function renderCatalog({ groups, referenceFailure = false, product = {}, referen
   const requests = [];
   const item = { id: '42', name: 'ChatGPT Plus', platform: 'openai', isAiMembership: true,
     identity: { family: 'openai', product: 'chatgpt', tier: 'plus' },
-    offers: [offer], shopCount: 2, productCount: 2, membershipGroups: groups || ['account', 'top_up', 'top_up_half_price'].map(kind => ({
+    offers: [offer], minPrice: '88', shopCount: 2, productCount: 2, membershipGroups: groups || ['account', 'top_up', 'top_up_half_price'].map(kind => ({
       kind, minPrice: '88', maxPrice: '88', shopCount: 1, productCount: 1,
-      offers: [{ ...offer, membershipKind: kind, productId: kind }],
+      offers: [{ ...offer, priceStatus: 'verified', membershipKind: kind, productId: kind }],
     })), ...product,
   };
   vi.stubGlobal('fetch', vi.fn(async input => {
@@ -250,15 +250,14 @@ test('business card labels the official price as a single seat rather than a who
   expect(prices[0]).not.toHaveAttribute('title', expect.stringContaining('App Store'));
 });
 
-test('membership cards show the estimate beside the lowest price and share one official reference request', async () => {
+test('membership cards show the verified lowest price and share one official reference request', async () => {
   const requests = renderCatalog();
   await screen.findAllByLabelText('官方最低参考价');
   for (const kind of ['成品号', '代充 · 通用', '代充 · 半价资格']) {
     const card = screen.getByRole('button', { name: `ChatGPT Plus · ${kind}` }).closest('article');
     const lowest = card.querySelector('.product-lowest-price');
     expect(lowest).toHaveTextContent('¥88 起');
-    expect(within(lowest).getByLabelText('预估价')).toHaveTextContent('估');
-    expect(within(lowest).getByLabelText('预估价')).toHaveAttribute('title', '预估价');
+    expect(within(lowest).queryByLabelText('预估价')).toBeNull();
     expect(card.querySelector('.product-counts')).not.toHaveTextContent('估');
     const official = within(card).getByLabelText('官方最低参考价');
     expect(official).toHaveAttribute('title', expect.stringContaining('App Store 最低参考价'));

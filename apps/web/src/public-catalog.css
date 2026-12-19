@@ -206,7 +206,6 @@
 .membership-note { color: var(--accent-strong); cursor: text; }
 .compact-catalog .product-heading .product-active-tags { grid-column: 1 / -1; }
 .product-lowest-price { display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }
-.product-estimate { padding: 0 3px; border: 1px solid #dce5e5; border-radius: 3px; color: #64748b; font-size: 11px; line-height: 1.4; }
 .product-official-reference { grid-column: 2; grid-row: 2; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: 2px 5px; color: var(--catalog-muted); font-size: 12px; line-height: 1.6; }
 .product-official-percentage { color: var(--catalog-muted); white-space: nowrap; }
 .product-official-percentage[data-price-relation="lower"] { color: var(--catalog-accent); }
@@ -514,8 +513,8 @@
   letter-spacing: normal;
 }
 
+.compact-catalog .product-lowest-price .lowest-note.price-unavailable { font-size: 13px; color: var(--catalog-muted); font-weight: 400; }
 .compact-catalog .tile-price.price-unavailable,
-.compact-catalog .lowest-note.price-unavailable,
 .catalog-shop-price .price-unavailable {
   color: var(--catalog-muted);
   font-weight: 400;
@@ -1212,7 +1211,6 @@
 .product-page-title::after { content: ''; order: 1; width: 100%; height: 2px; }
 .product-page-title .membership-note { padding: 3px 8px; border-radius: 6px; color: var(--catalog-muted); background: #f5f6f7; font-size: 12px; white-space: nowrap; }
 .product-page-title .single-minimum { order: 2; display: inline-flex; align-items: baseline; gap: 5px; color: var(--catalog-accent); font-size: 18px; }
-.single-minimum .offer-hint [role=tooltip] { z-index: 11; left: 50%; transform: translateX(-50%); width: max-content; }
 .product-page-title:has(.common-price)::after { height: 6px; }
 .product-page-title .common-price { order: 2; display: inline-flex; align-items: baseline; gap: 8px; color: var(--catalog-muted); font-size: 14px; white-space: nowrap; }
 .common-price strong { color: #384e59; font-size: 16px; font-weight: 600; }

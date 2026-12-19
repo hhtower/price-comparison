@@ -23,6 +23,7 @@ import { up as addAntigravityAccount } from '../src/database/migrations/084_anti
 import { up as projectClients, down as restoreClients } from '../src/database/migrations/087_client_evidence_20261217.js';
 import { up as projectFeatures, down as restoreFeatures } from '../src/database/migrations/088_feature_evidence_20261217.js';
 import { up as projectMinimum, down as restoreMinimum } from '../src/database/migrations/089_merchant_minimum_20261217.js';
+import { up as projectPriceMinimum, down as restorePriceMinimum } from '../src/database/migrations/091_price_merchant_minimum_20261219.js';
 import { buildCanonicalStandardKey } from '../src/standardization/canonical-key.js';
 import { TEXT_REVIEW_VERSION } from '../src/shops/shop-text-review.js';
 import { AdminRepository } from '../src/admin/admin.repository.js';
@@ -516,14 +517,20 @@ describe('catalog SQL read model', () => {
     await publishChanges();
     const minimum = async () => (await database.selectFrom('catalog_read_offers').select('merchant_minimum')
       .where('product_id', '=', productOne).executeTakeFirstOrThrow()).merchant_minimum;
+    await restorePriceMinimum(database);
     await restoreMinimum(database);
     await sql`update products set source_data = source_data || '{"merchantMinimum":5}'::jsonb where id = ${productOne}`.execute(database);
     await projectMinimum(database);
+    await projectPriceMinimum(database);
+    const startingPrice = async () => (await readPublished({ tags: [], limit: 1 })).items[0]!.minPrice;
     assert.equal(await minimum(), 5);
+    assert.equal(await startingPrice(), null);
     await sql`update products set source_data = source_data || '{"merchantMinimum":3}'::jsonb where id = ${productOne}`.execute(database);
     assert.equal(await minimum(), 3);
+    assert.equal(await startingPrice(), null);
     await sql`update products set source_data = source_data - 'merchantMinimum' where id = ${productOne}`.execute(database);
     assert.equal(await minimum(), null);
+    assert.equal(await startingPrice(), '10.00');
     await sql`update products set source_data = source_data || '{"merchantMinimum":"5"}'::jsonb where id = ${productOne}`.execute(database);
     assert.equal(await minimum(), null);
   });
@@ -608,6 +615,21 @@ describe('catalog SQL read model', () => {
     }).execute();
     return product.id;
   }
+
+  test('verified minimum ignores cheaper estimates and bulk without filtering offers', async () => {
+    await sql`update offers set stock_available=true, settlement_kind='estimated' where idempotency_key='three-out'`.execute(database);
+    const bulk = await addSku(shopOne, 'bulk-only', '1');
+    await sql`update offers set settlement_quantity=5, settlement_total_amount=5 where product_id=${bulk}`.execute(database);
+    const query = { tags: [], limit: 1, standardProductId: String(standardOne) } as const;
+    for (const offerSort of ['price', 'sales', 'updated', 'priceDesc'] as const) {
+      const item = (await readPublished({ ...query, offerSort, detailKind: 'offers', detailPageSize: 1 })).items[0]!;
+      assert.equal(item.productCount, 3);
+      assert.equal(item.minPrice, '10.00');
+      if (offerSort === 'price') assert.equal(detailOffers(item)[0]!.price, '1');
+      else assert.equal(item.minOffer?.productId, String(productOne));
+    }
+    assert.equal((await readPublished({ ...query, priceMax: '4' })).items[0]!.minPrice, null);
+  });
 
   test('common price uses all filtered shops once before detail pagination and excludes estimates and bulk', async () => {
     await addSku(shopOne, 'duplicate', '11');
@@ -1102,13 +1124,12 @@ describe('catalog SQL read model', () => {
       ...query, ...(query.detailKind ? { standardProductId: String(standardOne), detailPageSize: 1 } : {}),
       sort: 'price', tags: [], limit: 20,
     });
-    assert.equal(page.items[0]?.id, String(standardOne), 'ranks the 2.002 unit price ahead of 6.00, not the 10.01 total');
-    const item = page.items[0]!;
-    assert.equal(item.minPrice, '2.002');
+    const item = page.items.find(entry => entry.id === String(standardOne))!;
+    assert.equal(item.minPrice, null);
     const single = await readPublished({ ...query, standardProductId: String(standardOne), quantity: 1, tags: [], limit: 20 });
     assert.equal(single.total, 0);
     const bulk = await readPublished({ ...query, standardProductId: String(standardOne), quantity: 5, tags: [], limit: 20 });
-    assert.equal(bulk.items[0]?.minPrice, '2.002');
+    assert.equal(bulk.items[0]?.minPrice, '10.01');
     assert.equal(bulk.items[0]?.offers[0]?.settlementTotalAmount, '10.01');
     assert.equal(bulk.items[0]?.offers[0]?.merchantMinimum, undefined);
     await sql`update products set source_data = source_data || '{"merchantMinimum":5}'::jsonb where id = ${productOne}`.execute(database);
@@ -1126,13 +1147,13 @@ describe('catalog SQL read model', () => {
       assert.equal('settlement_total_amount' in offer, false);
     }
     if (query.detailKind) assert.equal(item.detail?.entries.length, 1);
-    else assert.equal(page.items[1]?.offers[0]?.settlementQuantity, 1, 'single-unit quotes retain their explicit quantity');
+    else assert.equal(page.items[0]?.offers[0]?.settlementQuantity, 1, 'single-unit quotes rank before bulk-only items');
     for (const [quantity, total, price, expected] of [[1, '1.00', '1', '1.00'], [1, '1.50', '1.5', '1.50'],
       [5, '0.00', '0', '0'], [5, '0.01', '0.002', '0.002'], [3, '1.00', '0.333333333333', '0.333333333333']] as const) {
       await sql`update offers set settlement_quantity = ${quantity}, settlement_total_amount = ${total}::numeric, settlement_price = ${price}::numeric
         where idempotency_key = 'one-new'`.execute(database);
       const formatted = (await readPublished({ ...query, standardProductId: String(standardOne), tags: [], limit: 20 })).items[0]!;
-      assert.equal(formatted.minPrice, expected);
+      assert.equal(formatted.minPrice, null, 'the merchant requires at least five units');
       for (const offer of [...formatted.offers,
         ...(formatted.detail?.entries.map(entry => 'offer' in entry ? entry.offer : entry) ?? [])]) {
         assert.equal(offer.price, expected);
@@ -1179,7 +1200,7 @@ describe('catalog SQL read model', () => {
     await database.updateTable('offers').set({ settlement_price: '98.00', settlement_total_amount: '98.00', settlement_verified_at: now, settlement_payment_method: 'alipay', captured_at: now }).where('product_id', '=', a).execute();
     await database.updateTable('offers').set({ settlement_price: '95.00', settlement_total_amount: '95.00', settlement_verified_at: now, settlement_payment_method: 'alipay', captured_at: now }).where('product_id', '=', b).execute();
     const page = await readPublished({ standardProductId: String(standardOne), detailKind: 'offers', detailPageSize: 50, tags: [], limit: 20 });
-    assert.equal(page.items[0]?.minPrice, '1.00');
+    assert.equal(page.items[0]?.minPrice, '95.00');
     assert.deepEqual(page.items[0]?.offers.map(offer => offer.productId), [c, a].map(String));
     assert.deepEqual(detailOffers(page.items[0]!).map(offer => offer.productId).slice(0, 3), [c, b, a].map(String));
     assert.equal(detailOffers(page.items[0]!).find(offer => offer.productId === String(c))?.price, '1.00');
@@ -1235,23 +1256,23 @@ describe('catalog SQL read model', () => {
     const newer = await addSku(shopOne, 'newer-unknown', '1.00');
     await database.updateTable('offers').set({ settlement_price: null, settlement_quantity: null, settlement_total_amount: null, settlement_verified_at: null, settlement_payment_method: null }).where('product_id', '=', newer).execute();
     const first = await readPublished({ sort: 'price', tags: [], limit: 1 });
-    assert.equal(first.items[0]?.minPrice, '1.00');
+    assert.equal(first.items[0]?.minPrice, null);
     assert.equal(first.items[0]?.offers[0]?.productId, String(newer));
     assert.equal(first.items[0]?.offers[0]?.priceStatus, 'estimated');
     assert.equal(first.items[0]?.offers[0]?.paymentMethod, '支付价（预估：售价）');
     assert.equal(first.items[0]?.offers[0]?.priceVerifiedAt, null);
     assert.equal(first.items[0]?.offers[0]?.priceExpiresAt, first.items[0]?.offers[0]?.inventoryExpiresAt);
-    assert.equal(decodeCatalogCursor(first.nextCursor!).sortValue, '1.00');
+    assert.equal(decodeCatalogCursor(first.nextCursor!).sortValue, 'Infinity');
     const next = await readPublished({ sort: 'price', tags: [], limit: 1, cursor: first.nextCursor });
     assert.equal(next.items[0]?.id, String(standardTwo));
     assert.equal(next.nextCursor, undefined);
     await database.updateTable('offers').set({ settlement_price: '99.00', settlement_quantity: 1, settlement_total_amount: '99.00', settlement_verified_at: new Date(), settlement_payment_method: 'alipay' }).where('product_id', '=', productTwo).execute();
     const verifiedFirst = await readPublished({ sort: 'price', tags: [], limit: 20 });
-    assert.deepEqual(verifiedFirst.items.map(item => item.id), [standardOne, standardTwo].map(String));
+    assert.deepEqual(verifiedFirst.items.map(item => item.id), [standardTwo, standardOne].map(String));
     for (const query of [{}, { detailKind: 'offers' }, { detailKind: 'shops' }] as const) {
       const page = await readPublished({ ...query, standardProductId: String(standardOne), priceMax: '2', tags: [], limit: 20 });
       assert.equal(page.offerTotal, 1);
-      assert.equal(page.items[0]?.minPrice, '1.00');
+      assert.equal(page.items[0]?.minPrice, null);
       assert.equal(page.items[0]?.offers[0]?.priceStatus, 'estimated');
     }
     assert.equal((await database.selectFrom('offers').select('settlement_price').where('product_id', '=', newer).executeTakeFirstOrThrow()).settlement_price, null);

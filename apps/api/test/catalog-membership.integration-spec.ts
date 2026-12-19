@@ -615,7 +615,7 @@ describe('membership catalog features share standard identities', { skip: !proce
         const shortTerm = page.items[0]?.membershipGroups?.find(group => group.kind === 'short_term');
         assert.equal(shortTerm?.productCount, 1);
         assert.equal(shortTerm?.shopCount, 1);
-        assert.equal(Number(shortTerm?.minPrice), 1);
+        assert.equal(shortTerm?.minPrice, null);
         assert.equal(Number(shortTerm?.maxPrice), 1);
         const unclassified = page.items[0]?.membershipGroups?.find(group => group.kind === 'unclassified');
         assert.equal(unclassified?.productCount, 1);
@@ -634,7 +634,7 @@ describe('membership catalog features share standard identities', { skip: !proce
           detailKind: 'offers', detailPageSize: 10 });
         assert.equal(filtered.offerTotal, 1);
         assert.equal(filtered.items[0]?.detail?.total, 1);
-        assert.equal(Number(filtered.items[0]?.minPrice), 1);
+        assert.equal(filtered.items[0]?.minPrice, null);
         const stored = await db.selectFrom('products').select('membership_features').where('id', '=', id).executeTakeFirstOrThrow();
         assert.deepEqual(stored.membership_features, snapshot);
         const safe = await repository.search({ standardProductId: ids.base, newcomer: true, tags: [], limit: 10 });
@@ -748,8 +748,10 @@ describe('membership catalog features share standard identities', { skip: !proce
         await saveFeature(product, kind);
         await sql`insert into standard_product_members (standard_product_id, product_id, publication_state, assignment_source)
           values (${ids.base}::bigint, ${product}::bigint, 'published', 'ai')`.execute(db);
-        await sql`insert into offers (product_id, idempotency_key, price, currency, captured_at, stock_available, is_stale)
-          values (${product}::bigint, ${`${index}/${key}`}, ${price}, 'CNY', now(), true, false)`.execute(db);
+        await sql`insert into offers (product_id, idempotency_key, price, currency, captured_at, stock_available, is_stale,
+          settlement_price, settlement_verified_at, settlement_payment_method, settlement_quantity, settlement_total_amount)
+          values (${product}::bigint, ${`${index}/${key}`}, ${price}, 'CNY', now(), true, false,
+            ${price}, now(), 'card', 1, ${price})`.execute(db);
       }
     }
     while (await publishNextCatalogChange(db)) {}
@@ -771,7 +773,7 @@ describe('membership catalog features share standard identities', { skip: !proce
     assert.ok(account.latestCapturedAt);
     assert.equal(topUp.shopCount, 6);
     assert.equal(topUp.productCount, 6);
-    assert.equal(Number(topUp.minPrice), 50);
+    assert.equal(Number(topUp.minPrice), 100);
     assert.equal(Number(topUp.maxPrice), 104);
     for (const group of [account, topUp]) {
       assert.equal(group.offers.length, 4);
@@ -805,7 +807,7 @@ describe('membership catalog features share standard identities', { skip: !proce
       assert.deepEqual(sortedAccount.offers.map(offer => offer.price), ['204.00', '203.00', '202.00', '201.00']);
       assert.deepEqual(sortedTopUp.offers.map(offer => offer.price), ['104.00', '103.00', '102.00', '101.00']);
       assert.equal(sortedAccount.minOffer?.price, '10.00');
-      assert.equal(sortedTopUp.minOffer?.price, '50.00');
+      assert.equal(sortedTopUp.minOffer?.price, '100.00');
       const cappedSorted = (await repository.search({ standardProductId: ids.base, membershipKinds: ['account'],
         priceMax: '30', tags: [], limit: 1, offerSort })).items[0]!;
       assert.ok(cappedSorted.offers.every(offer => Number(offer.price) <= 30));

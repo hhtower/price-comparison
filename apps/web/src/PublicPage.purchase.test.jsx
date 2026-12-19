@@ -25,7 +25,8 @@ function mockApi({ pair = false, offerName = quote.name, secondTags, status = 20
       reads++;
       if (url.searchParams.has('detailKind') && url.searchParams.get('standardProductId') !== product.id) return Response.json({ error: 'standardProductId required for detail' }, { status: 400 });
       const offer = expires ? { ...quote, inventoryExpiresAt, priceExpiresAt: new Date(Date.now() + (reads === 1 ? 200 : -1)).toISOString() } : { ...quote, name: offerName, inventoryExpiresAt, priceStatus, tags, membershipKind, merchantMinimum, settlementQuantity, settlementTotalAmount, price, listedPrice, paymentMethod };
-      return Response.json({ nextExpiryAt: expires && reads === 1 ? offer.priceExpiresAt : offer.inventoryExpiresAt, total: 1, platformFacets: ['openai', 'anthropic'], items: [{ ...product, offers: [offer, { ...quote, inventoryExpiresAt, tags: secondTags, productId: '10', price: '18.00', listedPrice: '18.00', priceStatus: 'estimated', paymentMethod: '支付价（预估：售价）' }], minPrice: '12.50', productCount: 25, shopCount: 2,
+      const minPrice = priceStatus === 'verified' && !(settlementQuantity > 1 || merchantMinimum > 1) ? price : pair ? '35' : null;
+      return Response.json({ nextExpiryAt: expires && reads === 1 ? offer.priceExpiresAt : offer.inventoryExpiresAt, total: 1, platformFacets: ['openai', 'anthropic'], items: [{ ...product, offers: [offer, { ...quote, inventoryExpiresAt, tags: secondTags, productId: '10', price: '18.00', listedPrice: '18.00', priceStatus: 'estimated', paymentMethod: '支付价（预估：售价）' }], minPrice, productCount: 25, shopCount: 2,
         ...(url.searchParams.has('detailKind') ? { detail: { kind: url.searchParams.get('detailKind'), page: Number(url.searchParams.get('detailPage')),
           pageSize: Number(url.searchParams.get('detailPageSize')), commonPrice: pair ? ['18.00', '29.50'] : null,
           entries: pair ? [offer, { ...quote, name: '另一报价', productId: '11', price: '35', productUrl: null }] : [offer], total: 25 } } : {}) }] });
@@ -149,8 +150,7 @@ test.each([
   if (expected) expect(within(card).getByText(expected)).toBeVisible();
   else expect(card.querySelector('.offer-listed-price')).toBeNull();
   const minimum = document.querySelector('.single-minimum');
-  expect(minimum).toHaveTextContent(/^¥12.5 起/);
-  expect(Boolean(within(minimum).queryByRole('button', { name: '预估' }))).toBe(priceStatus === 'estimated');
+  expect(minimum).toHaveTextContent(priceStatus === 'estimated' ? '暂无实测价' : '¥12.5 起');
   const price = card.querySelector('.quote-price');
   expect(price).not.toHaveTextContent(/单件实测|与标价一致|手续费|ⓘ/);
   expect(Boolean(within(price).queryByText('预估'))).toBe(priceStatus === 'estimated');
@@ -163,22 +163,15 @@ test.each([
   expect(screen.queryByRole('tooltip')).toBeNull();
 });
 
-test('header shows the full common price range and positions estimates independently of the toolbar below', async () => {
+test('header uses the verified minimum and common range even when the first quote is estimated', async () => {
   window.history.replaceState({}, '', '/products/42');
   mockApi({ priceStatus: 'estimated', settlementQuantity: 1, pair: true });
   await renderWithOffers();
   const header = (await screen.findByRole('heading', { level: 1 })).closest('header');
   const common = await within(header).findByText('常见价');
   expect(within(common).getByText('¥18 – ¥29.5')).toBeVisible();
-  const estimate = within(header).getByRole('button', { name: '预估' });
-  vi.spyOn(document.querySelector('.detail-query-panel'), 'getBoundingClientRect').mockReturnValue({ bottom: 202 });
-  fireEvent.pointerEnter(estimate, { pointerType: 'mouse' });
-  const hint = screen.getByRole('tooltip');
-  Object.defineProperty(hint, 'offsetParent', { value: estimate.parentElement });
-  Object.defineProperty(hint, 'offsetHeight', { value: 41 });
-  vi.spyOn(estimate.parentElement, 'getBoundingClientRect').mockReturnValue({ top: 80, bottom: 108 });
-  fireEvent.scroll(window);
-  expect(hint).not.toHaveAttribute('data-below');
+  expect(header.querySelector('.single-minimum')).toHaveTextContent('¥35 起');
+  expect(within(header).queryByRole('button', { name: '预估' })).toBeNull();
 });
 
 test('open quote hints follow the space below the sticky toolbar while scrolling', async () => {
@@ -342,7 +335,7 @@ test.each(['/', '/products/42'])('shows verified checkout quantity once in cards
   expect(tile).toHaveTextContent(path === '/' ? '5件合计 ¥10.01' : '5 件起购 · 合计 ¥10.01');
   if (path === '/products/42') {
     expect(within(tile).getByText('标价 ¥9/件')).toBeVisible();
-    expect(document.querySelector('.single-minimum')).toBeNull();
+    expect(document.querySelector('.single-minimum')).toHaveTextContent('¥35 起');
   }
   fireEvent.click(within(tile).getByRole('checkbox', { name: /对比报价/ }));
   openComparison();
@@ -375,7 +368,7 @@ test.each([
   await screen.findByRole('button', { name: product.name });
   const tile = screen.getAllByRole('link', { name: '去商家' })[0].closest('.shop-tile');
   expect(within(tile).getByText(expected, { exact: true })).toBeInTheDocument();
-  expect(document.querySelector('.lowest-note')).toHaveTextContent(`${expected} 起`);
+  expect(document.querySelector('.lowest-note')).toHaveTextContent(settlementQuantity > 1 ? '暂无实测价' : `${expected} 起`);
   expect(tile.querySelector('.offer-listed-price')).toHaveTextContent('标价 9');
   expect(tile).not.toHaveTextContent('件合计');
   expect(screen.queryByText(/10件起购|1件起购/)).not.toBeInTheDocument();
@@ -713,7 +706,7 @@ test('homepage shows compact settlement and listed prices with verification time
   expect(screen.queryByText(/核验|核价于|支付宝/)).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Codex 手机接码' })).toHaveAttribute('aria-expanded', 'true');
   expect(screen.queryByText(quote.spec)).not.toBeInTheDocument();
-  expect(screen.getAllByTitle(/支付宝.*核价于/)).toHaveLength(2);
+  expect(screen.getByTitle(/支付宝.*核价于/)).toHaveClass('tile-price');
   expect(screen.queryByText('¥0')).not.toBeInTheDocument();
   expect(screen.getAllByRole('link', { name: '去商家' })[0]).toHaveAttribute('href', 'https://example.com/buy');
 });

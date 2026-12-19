@@ -18,10 +18,11 @@ function mount(membership = false, latestCapturedAt, inStock = true, stockQuanti
     price: String(index + 10), priceStatus, currency: 'CNY',
     productUrl: `https://example.com/${index}`, tags: [], inStock, stockQuantity, soldCount,
   }));
-  const item = { id: '1', name: 'ChatGPT Plus', platform: 'openai', shopCount: 5, productCount: 9, offers, latestCapturedAt,
+  const minPrice = priceStatus === 'verified' ? '10' : null;
+  const item = { id: '1', name: 'ChatGPT Plus', platform: 'openai', shopCount: 5, productCount: 9, offers, latestCapturedAt, minPrice,
     identity: { family: 'openai', product: 'chatgpt', tier: 'plus' },
     ...(membership ? { isAiMembership: true, membershipGroups: [
-      { kind: 'top_up', shopCount: 5, productCount: 9, minPrice: '10', maxPrice: '14', offers, latestCapturedAt },
+      { kind: 'top_up', shopCount: 5, productCount: 9, minPrice, maxPrice: '14', offers, latestCapturedAt },
     ] } : {}) };
   vi.stubGlobal('fetch', vi.fn(async input => {
     const url = new URL(input, 'http://localhost');
@@ -117,14 +118,14 @@ test.each([0, null, undefined, -1, 1.5, '16', Number.MAX_SAFE_INTEGER + 1])('zer
 
 test('all products start collapsed with prices and counts, then independently show at most four quotes', async () => {
   const user = userEvent.setup();
-  mount();
+  mount(false, undefined, true, undefined, 'verified');
   const first = await screen.findByRole('button', { name: 'ChatGPT Plus' });
   const second = screen.getByRole('button', { name: 'ChatGPT Go' });
   const card = first.closest('article');
   expect(first).toHaveAttribute('aria-expanded', 'false');
   expect(second).toHaveAttribute('aria-expanded', 'false');
   expect(within(card).getByText('¥10')).toBeInTheDocument();
-  expect(within(card).getByLabelText('预估价')).toHaveTextContent('估');
+  expect(within(card).queryByLabelText('预估价')).toBeNull();
   expect(within(card).getByRole('button', { name: '5 家商铺' })).toBeInTheDocument();
   expect(within(card).getByRole('button', { name: '9 条报价' })).toBeInTheDocument();
   expect(screen.queryByRole('link', { name: '去商家' })).not.toBeInTheDocument();
@@ -200,17 +201,14 @@ test('summary whitespace and price toggle quotes without navigating away', async
   expect(window.location.pathname).toBe('/');
 });
 
-test.each([false, true])('estimated starting prices keep a compact label beside the price (membership: %s)', async membership => {
+test.each([false, true])('estimated quotes remain available but cannot set the starting price (membership: %s)', async membership => {
   mount(membership);
   const trigger = await screen.findByRole('button', { name: membership ? 'ChatGPT Plus · 代充 · 通用' : 'ChatGPT Plus', exact: true });
   const card = trigger.closest('article');
-  expect(card.querySelector('.lowest-note')).toHaveTextContent('¥10 起');
-  expect(card.querySelector('.lowest-note')).not.toHaveTextContent('预估');
-  expect(card.querySelector('.product-counts')).not.toHaveTextContent('估');
-  expect(within(card.querySelector('.product-lowest-price')).getByLabelText('预估价')).toHaveTextContent('估');
+  expect(card.querySelector('.lowest-note')).toHaveTextContent('暂无实测价');
   expect(within(card).queryByRole('link', { name: '去商家' })).not.toBeInTheDocument();
   fireEvent.click(trigger);
-  expect(within(card.querySelector('.product-lowest-price')).getByLabelText('预估价')).toHaveTextContent('估');
+  expect(card.querySelector('.lowest-note')).toHaveTextContent('暂无实测价');
   expect(card.querySelector('.tile-price')).toHaveTextContent('¥10预估');
 });
 
@@ -218,6 +216,7 @@ test.each([false, true])('verified starting prices have no estimate label (membe
   mount(membership, undefined, true, undefined, 'verified');
   const trigger = await screen.findByRole('button', { name: membership ? 'ChatGPT Plus · 代充 · 通用' : 'ChatGPT Plus', exact: true });
   expect(within(trigger.closest('header')).queryByLabelText('预估价')).not.toBeInTheDocument();
+  expect(trigger.closest('header').querySelector('.lowest-note')).toHaveTextContent('¥10 起');
 });
 
 test('product names toggle the preview and keep a separate detail link', async () => {

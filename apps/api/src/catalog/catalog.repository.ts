@@ -7,7 +7,7 @@ import type { DatabaseSchema } from '../database/types.js';
 import { type ShopRatingDetails } from '../shops/shop-rating.js';
 import { CATALOG_PLATFORMS, groupCatalogPlatforms, normalizeCatalogPlatform } from '@price-comparison/catalog/platform-groups';
 import { catalogPlatformGroup } from './catalog-order.js';
-import { CATALOG_QUOTE_POLICY, checkoutKey, checkoutTotal, defaultQuotePolicy, verifiedCheckout, type QuotePolicy } from './quote-policy.js';
+import { CATALOG_QUOTE_POLICY, checkoutKey, checkoutTotal, defaultQuotePolicy, verifiedCheckout, verifiedTotal, type QuotePolicy } from './quote-policy.js';
 import { sanitizeOfferName, standardProductDisplayName, standardProductKind } from '@price-comparison/catalog/catalog-display';
 import { searchWords, standardSearchText, wordCondition } from './offer-search.js';
 import { catalogIdentityNames } from '@price-comparison/catalog/catalog-search';
@@ -175,7 +175,7 @@ interface CatalogResult {
   has_next: boolean;
   shop_ratings: { shop_id: string; score: string | null; details: ShopRatingDetails | null }[];
   membership_groups: Record<string, readonly CatalogMembershipGroup[]>;
-  entries: (Omit<CatalogItem, 'standardProductId' | 'minPrice'> & { sortOrder: string; sortValue: string })[];
+  entries: (Omit<CatalogItem, 'standardProductId'> & { sortOrder: string; sortValue: string })[];
   platform_facets: string[];
   total: number;
   offer_total: number;
@@ -310,8 +310,7 @@ export class CatalogRepository {
         ...(item.minOffer ? { minOffer: withRating(item.minOffer) } : {}),
         ...(groups ? { membershipGroups: groups.map(group => ({ ...group, offers: group.offers.map(withRating),
           ...(group.minOffer ? { minOffer: withRating(group.minOffer) } : {}) })) } : {}),
-        ...(detail ? { detail } : {}), name: standardProductDisplayName(item.name), standardProductId: item.id,
-        minPrice: (item.minOffer ?? item.offers[0]!).price };
+        ...(detail ? { detail } : {}), name: standardProductDisplayName(item.name), standardProductId: item.id };
     });
     const last = visible.at(-1);
     return { items, nextExpiryAt: null, platformFacets: groupCatalogPlatforms(platformFacets), total: Number(total), offerTotal: Number(result.offer_total),
@@ -427,6 +426,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
     and r.settlement_verified_at is not null and nullif(btrim(r.settlement_payment_method), '') is not null`;
   const settlementVerified = sql`r.settlement_kind = 'verified'`;
   const price = pricesOnly ? sql`r.price` : sql`case when ${verified} then r.settlement_price else r.listed_price end`;
+  const checkoutPrice = input.quantity === undefined ? sql`case when ${verifiedCheckout(1)} then r.settlement_price end` : verifiedTotal(input.quantity);
   const payloadFields = sql`r.product_name, r.product_url, r.product_spec, sh.name as shop_name,
     (sh.protocol is distinct from 'liandong' and sh.protocol is distinct from '16688') as independent_shop,
     ${publicPurchaseTags()} as tags, r.listed_price, r.currency, r.stock_quantity, r.sold_count,
@@ -487,7 +487,6 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
     min(array[-e.sales_count_sort::numeric, e.price, e.product_id::numeric]) filter (where e.sales_count_sort is not null),
     array[1::numeric, (${minimumPick})[1], (${minimumPick})[2]]
   )`;
-  const minimumId = sql`(${minimumPick})[2]::bigint`;
   const quoteWinnerId = needsSales ? sql`(${salesPick})[3]::bigint`
     : sql`(array_agg(e.product_id order by ${quoteOrder('e')}))[1]`;
   const detailOrder = quoteOrder('d');
@@ -516,7 +515,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
   const cursor = input.cursor ? decodeCatalogCursor(input.cursor) : undefined;
   const sort = input.sort ?? 'default';
   if (cursor && (cursor.sort ?? 'default') !== sort) throw new DomainValidationError('INVALID_CURSOR', '分页游标与排序方式不一致');
-  const sortValue = sort === 'price' ? sql`coalesce(min_price, 'Infinity'::numeric)` : sort === 'updated' ? sql`-extract(epoch from latest_captured_at)` : sql`0::numeric`;
+  const sortValue = sort === 'price' ? sql`coalesce(lows.pick[1], 'Infinity'::numeric)` : sort === 'updated' ? sql`-extract(epoch from latest_captured_at)` : sql`0::numeric`;
   const afterCursor = !cursor ? sql`true` : sort === 'default'
     ? sql`(sort_order, standard_product_id) > (${cursor.sortOrder}, ${cursor.standardProductId})`
     : sql`(${sortValue}, sort_order, standard_product_id) > (${cursor.sortValue}::numeric, ${cursor.sortOrder}, ${cursor.standardProductId})`;
@@ -560,6 +559,13 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
       from catalog_read_shop_totals t join catalog_standards cs on cs.id = t.standard_product_id
       where not cs.is_ai_membership` : sql``}
     )` : sql`catalog_read_shop_totals`;
+  const checkoutLows = sql`feature_lows as materialized (
+      select e.standard_product_id, e.membership_kind, min(array[e.checkout_price, e.product_id::numeric]) as pick
+      from filtered_skus e ${sort === 'price' ? sql`` : sql`join visible_page using (standard_product_id)`}
+      where e.checkout_price is not null group by e.standard_product_id, e.membership_kind
+    ), product_lows as materialized (
+      select standard_product_id, min(pick) as pick from feature_lows group by standard_product_id
+    )`;
   const rankingCtes = sql`${preparedTotals ? sql`prepared_totals as materialized (
       select e.standard_product_id, e.shop_id, e.currency, e.min_price, e.latest_captured_at, e.product_count, e.winner_id
       from ${preparedScope} e
@@ -572,35 +578,30 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
       ${preparedTotals ? sql`select * from prepared_totals e where ${platformCondition}` : sql`
       select standard_product_id, shop_id, min(price) as min_price,
         max(captured_at) as latest_captured_at, count(*)::int as product_count
-        ${customOfferSort ? sql`, ${minimumId} as winner_id,
-          ${quoteWinnerId} as quote_winner_id` : sql``}
+        ${customOfferSort ? sql`, ${quoteWinnerId} as quote_winner_id` : sql``}
       from filtered_skus e group by standard_product_id, shop_id`}
     ), product_totals as materialized (
-      select standard_product_id, min(min_price) as min_price, max(latest_captured_at) as latest_captured_at,
+      select standard_product_id, max(latest_captured_at) as latest_captured_at,
         sum(product_count)::int as product_count, count(*)::int as shop_count
-        ${customOfferSort ? sql`, (min(array[min_price, winner_id::numeric]))[2]::bigint as minimum_id` : sql``}
       from shop_totals group by standard_product_id
-    ), page as (
+    ), ${sort === 'price' ? sql`${checkoutLows},` : sql``} page as (
       select t.*, sp.sort_order, sp.name as standard_product_name, sp.platform, sp.is_ai_membership,
         sp.canonical_family, sp.canonical_product, sp.canonical_tier, ${sortValue} as sort_value
       from product_totals t join catalog_standards sp on sp.id = t.standard_product_id
+      ${sort === 'price' ? sql`left join product_lows lows using (standard_product_id)` : sql``}
       where ${afterCursor}
       order by sort_value, sort_order, standard_product_id limit ${limit + 1}
     ), visible_page as materialized (
       select * from page
       order by sort_value, sort_order, standard_product_id limit ${limit}
-    )${salesSummary ? sql`, prepared_sales_page as materialized (
+    )${sort === 'price' ? sql`` : sql`, ${checkoutLows}`}${salesSummary ? sql`, prepared_sales_page as materialized (
       select * from visible_page page where ${membershipPublished(sql`page.standard_product_id`)}
     ), live_sales_page as materialized (
       select * from visible_page page where not exists (
         select 1 from prepared_sales_page prepared where prepared.standard_product_id = page.standard_product_id
       )
-    ), live_sales_prices as materialized (
-      select r.product_id, r.standard_product_id, r.shop_id, r.captured_at, r.price, r.sold_count, r.currency, r.available
-      from catalog_read_offer_prices r join live_sales_page page using (standard_product_id)
-      where r.available and r.currency = ${currency}
     ), live_sales_skus as materialized (
-      ${eligibleSkus('live_sales_prices')}
+      select e.* from filtered_skus e join live_sales_page using (standard_product_id)
     ), live_sales_classified as materialized (
       select e.*, page.is_ai_membership and (e.membership_kind is not null or (
         select ${failedMembershipFeatures('p', 'source_shop')}
@@ -611,12 +612,11 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
       select standard_product_id, shop_id, membership_kind, membership_eligible,
         count(*)::int as product_count, min(price) as min_price, max(price) as max_price,
         max(captured_at) as latest_captured_at,
-        ${minimumPick} as minimum_pick, ${salesPick} as sales_pick
+        ${salesPick} as sales_pick
       from live_sales_classified e
       group by standard_product_id, shop_id, membership_kind, membership_eligible
     ), live_sales_shop_totals as materialized (
-      select standard_product_id, shop_id, min(min_price) as min_price,
-        (min(minimum_pick))[2]::bigint as minimum_id,
+      select standard_product_id, shop_id,
         (min(sales_pick))[3]::bigint as quote_winner_id, (min(sales_pick))[2] as price,
         nullif(-(min(sales_pick))[1], -1)::bigint as sales_count_sort,
         max(latest_captured_at) as latest_captured_at
@@ -667,7 +667,9 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
     return sql`
       select r.standard_product_id,
         ${optionsOnly ? sql`r.facet_tags` : sql`r.product_id, r.captured_at, ${kind} as membership_kind,
-          ${price} as price, r.shop_id${needsSales ? sql`, r.sold_count as sales_count_sort` : sql``}`}
+          ${price} as price, r.shop_id,
+          ${source === 'purchase_matches' ? sql`r.checkout_price` : checkoutPrice} as checkout_price
+          ${needsSales ? sql`, r.sold_count as sales_count_sort` : sql``}`}
       from ${sql.table(source)} r
       join catalog_standards cs on cs.id = r.standard_product_id
       join catalog_shops sh on sh.shop_id = r.shop_id
@@ -726,7 +728,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
     : sql`select standard_product_id from product_totals`;
   return sql<CatalogResult>`with ${eligibleCte}, ${tags.length ? sql`purchase_matches as materialized (
       select r.product_id${matchedPrices ? sql`, r.standard_product_id, r.shop_id, r.captured_at, r.available, r.currency,
-        ${needsSales ? sql`r.sold_count,` : sql``}
+        ${needsSales ? sql`r.sold_count,` : sql``} ${checkoutPrice} as checkout_price,
         case when ${verified} then r.settlement_price else r.listed_price end as price` : sql``}
       from catalog_read_offers r where ${filters}
     ),` : sql``} filtered_skus as ${materializeSkus ? sql`materialized` : sql`not materialized`} (
@@ -754,20 +756,9 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
         ${offerPayload('d')}${input.detailKind === 'shops' ? sql`)` : sql``}
         order by ${detailOrder}), '[]'::json) as entries
       from detail_entries d group by d.standard_product_id
-    )` : sql``}${customOfferSort ? sql`, minimum_quote_ids as (
-      ${!preparedTotals ? sql`select minimum_id as product_id from visible_page` : sql`
-      ${salesSummary ? sql`select minimum_id as product_id from prepared_sales_page union all` : sql``}
-      ${salesSummary ? sql`select product_id from (
-        select (min(array[min_price, minimum_id::numeric]))[2]::bigint as product_id from live_sales_shop_totals
-        group by standard_product_id
-      ) live_minimum` : sql`select e.product_id from visible_page page
-      cross join lateral (
-        select product_id from filtered_skus e where e.standard_product_id = page.standard_product_id
-        order by price, product_id limit 1
-      ) e`}`}
-    ), minimum_quotes as materialized (
-      select payload.* from minimum_quote_ids winner
-      cross join lateral (${selectedQuote(sql`winner.product_id`)}) payload
+    )` : sql``}${customOfferSort ? sql`, minimum_quotes as materialized (
+      select payload.* from product_lows winner join visible_page using (standard_product_id)
+      cross join lateral (${selectedQuote(sql`winner.pick[2]::bigint`)}) payload
     )` : sql``}, catalog_items as (
       select page.sort_order, page.standard_product_id, page.standard_product_name, page.platform, page.is_ai_membership, page.sort_value,
         page.canonical_family, page.canonical_product, page.canonical_tier,
@@ -798,21 +789,19 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
     ), membership_shop_totals as materialized (
       ${salesSummary ? sql`
       select standard_product_id, membership_kind, shop_id, product_count, min_price, max_price,
-        latest_captured_at, sales_pick[3]::bigint as winner_id, minimum_pick,
+        latest_captured_at, sales_pick[3]::bigint as winner_id,
         sales_pick[2] as winner_price, nullif(-sales_pick[1], -1)::bigint as sales_count_sort
       from live_sales_groups where membership_eligible` : sql`
       select standard_product_id, membership_kind, shop_id, count(*)::int as product_count,
         min(price) as min_price, max(price) as max_price, max(captured_at) as latest_captured_at,
-        ${quoteWinnerId} as winner_id,
-        ${minimumPick} as minimum_pick
+        ${quoteWinnerId} as winner_id
         ${needsSales ? sql`, (${salesPick})[2] as winner_price,
           nullif(-(${salesPick})[1], -1)::bigint as sales_count_sort` : sql``}
       from membership_skus e group by standard_product_id, membership_kind, shop_id`}
       union all
       select t.standard_product_id, nullif(t.membership_kind, 'unclassified'), t.shop_id,
         t.product_count, t.min_price, t.max_price, t.latest_captured_at,
-        ${needsSales ? sql`t.sales_winner_id, array[t.min_price, t.winner_id::numeric], t.sales_price, t.sales_count`
-          : sql`t.winner_id, array[t.min_price, t.winner_id::numeric]`}
+        ${needsSales ? sql`t.sales_winner_id, t.sales_price, t.sales_count` : sql`t.winner_id`}
       from catalog_read_membership_totals t join prepared_membership_page page using (standard_product_id)
       join catalog_shops sh on sh.shop_id = t.shop_id
       where t.currency = ${currency}
@@ -821,12 +810,11 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
         ${input.shopQuery ? sql`and sh.search_text like lower(${`%${input.shopQuery.replace(/[\\%_]/gu, '\\$&')}%`})` : sql``}
     ), membership_counts as (
       select standard_product_id, membership_kind, count(*)::int as shop_count, sum(product_count)::int as product_count,
-        min(min_price)::text as min_price, max(max_price)::text as max_price, max(latest_captured_at) as latest_captured_at,
-        (min(minimum_pick))[2]::bigint as minimum_id
+        max(max_price)::text as max_price, max(latest_captured_at) as latest_captured_at
       from membership_shop_totals group by standard_product_id, membership_kind
     )${customOfferSort ? sql`, membership_minimum_quotes as materialized (
-      select payload.* from (select distinct minimum_id from membership_counts) winner
-      cross join lateral (${selectedQuote(sql`winner.minimum_id`)}) payload
+      select payload.* from feature_lows winner join visible_page page using (standard_product_id)
+      cross join lateral (${selectedQuote(sql`winner.pick[2]::bigint`)}) payload where page.is_ai_membership
     )` : sql``}, membership_shop_winners as (
       ${needsSales ? sql`
       select standard_product_id, membership_kind, shop_id, winner_id as product_id,
@@ -853,13 +841,15 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
     ), membership_groups as materialized (
       select c.standard_product_id, json_agg(json_build_object(
         'kind', coalesce(c.membership_kind, 'unclassified'), 'shopCount', c.shop_count, 'productCount', c.product_count,
-        'minPrice', c.min_price, 'maxPrice', c.max_price, 'latestCapturedAt', c.latest_captured_at,
+        'minPrice', round(lows.pick[1], 2)::text, 'maxPrice', c.max_price, 'latestCapturedAt', c.latest_captured_at,
         'offers', g.offers
         ${customOfferSort ? sql`, 'minOffer', (select ${offerPayload('lowest')}
-          from membership_minimum_quotes lowest where lowest.product_id = c.minimum_id)` : sql``}
+          from membership_minimum_quotes lowest where lowest.product_id = lows.pick[2]::bigint)` : sql``}
       ) order by array_position(${[...MEMBERSHIP_GROUPS]}::text[], coalesce(c.membership_kind, 'unclassified'))) as groups
       from membership_counts c left join membership_payloads g on g.standard_product_id = c.standard_product_id
         and g.membership_kind is not distinct from c.membership_kind
+      left join feature_lows lows on lows.standard_product_id = c.standard_product_id
+        and lows.membership_kind is not distinct from c.membership_kind
       group by c.standard_product_id
     ), returned_shop_ids as materialized (
       select distinct shop_id from preview_skus
@@ -875,6 +865,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
         'id', standard_product_id::text, 'name', standard_product_name, 'platform', platform, 'isAiMembership', is_ai_membership and not ${googleMailStandard('catalog_items')},
         'identity', json_build_object('family', canonical_family, 'product', canonical_product, 'tier', canonical_tier),
         'sortOrder', sort_order::text, 'sortValue', sort_value::text, 'offers', offers,
+        'minPrice', round(lows.pick[1], 2)::text,
         ${customOfferSort ? sql`'minOffer', min_offer,` : sql``}
         'shopCount', shop_count, 'productCount', product_count, 'latestCapturedAt', latest_captured_at
       )${input.detailKind ? sql` || jsonb_build_object('detail', jsonb_build_object(
@@ -883,7 +874,7 @@ function buildCatalogQuery(input: CatalogQuery, _policy: QuotePolicy, optionsOnl
         ${commonPrice}
         'entries', coalesce((select entries from detail_payload d where d.standard_product_id = catalog_items.standard_product_id), '[]'::json)
       ))` : sql``} order by sort_value, sort_order, standard_product_id), '[]'::json)
-        from catalog_items) as entries,
+        from catalog_items left join product_lows lows using (standard_product_id)) as entries,
       (select coalesce(json_object_agg(standard_product_id::text, groups), '{}'::json)
         from membership_groups) as membership_groups,
       (select coalesce(json_agg(platform order by platform), '[]'::json)
