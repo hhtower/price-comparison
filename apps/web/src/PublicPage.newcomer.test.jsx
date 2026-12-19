@@ -595,6 +595,6 @@ test.each([['', ['报价1', '报价2', '报价3', '报价6', '报价7']], ['&mem
   expect(requests.filter(url => url.searchParams.has('shopId')).at(-1).searchParams.getAll('membershipKind'))
     .toEqual(new URLSearchParams(query).getAll('membershipKind'));
   expect(document.querySelectorAll('.quote-row')).toHaveLength(5);
-  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole('button', { name: '会员店，收起' }));
   expect(document.querySelectorAll('.quote-row')).toHaveLength(1);
 });

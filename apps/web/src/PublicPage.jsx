@@ -528,7 +528,15 @@ function merchantTitle(name, standardName) {
   return <><span className="quote-prefix">{standardName}</span>{suffix}</>;
 }
 
-function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, best = rank === 1, showHistory = false, membershipKinds = EMPTY_LIST, newcomer = false, factLimit = 2, row = false, grouped = false, additional = false, shopToggle }) {
+function QuoteShopIdentity({ offer }) {
+  return <>
+    <strong><svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" aria-hidden="true"><path d="M3 3h14l1 5a2.7 2.7 0 0 1-5.33 0 2.67 2.67 0 0 1-5.34 0A2.7 2.7 0 0 1 2 8zM4 11v6h12v-6M8 17v-4h4v4" /></svg>{offer.shop || '未知商铺'}</strong>
+    <ShopScore offer={offer} compact />
+    {offer.independentShop && <OfferHint className="offer-shop-badge" note="商家独立运营，风险相对更高。付款前请核对商家身份、售后条款和支付保障。">⚠ 自建站</OfferHint>}
+  </>;
+}
+
+function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, best = rank === 1, showHistory = false, membershipKinds = EMPTY_LIST, newcomer = false, factLimit = 2, row = false, grouped = false, hideShop = false, shopToggle }) {
   const checked = comparison?.some(entry => offerIdentity(entry.offer) === offerIdentity(offer));
   const fullName = offer.name || item.name;
   const details = () => onOfferDetails(offer, item);
@@ -542,11 +550,7 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, b
   const stock = Number.isSafeInteger(offer.stockQuantity) && offer.stockQuantity > 0 ? `库存 ${offer.stockQuantity}` : '有货';
   const sales = Number.isSafeInteger(offer.soldCount) && offer.soldCount > 0 ? <span className="offer-sales" title="商家公示商品总销量，仅供参考">已售 {offer.soldCount.toLocaleString('zh-CN')}</span> : null;
   const history = showHistory && offer.productId ? <PriceHistory standardProductId={item.id} productId={String(offer.productId)} currency={offer.currency} quantity={offer.priceStatus === 'verified' ? offer.settlementQuantity : undefined} membershipKinds={membershipKinds} newcomer={newcomer} /> : null;
-  const shopIdentity = row && !additional && <>
-      <strong><svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" aria-hidden="true"><path d="M3 3h14l1 5a2.7 2.7 0 0 1-5.33 0 2.67 2.67 0 0 1-5.34 0A2.7 2.7 0 0 1 2 8zM4 11v6h12v-6M8 17v-4h4v4" /></svg>{offer.shop || '未知商铺'}</strong>
-      <ShopScore offer={offer} compact />
-      {offer.independentShop && <OfferHint className="offer-shop-badge" note="商家独立运营，风险相对更高。付款前请核对商家身份、售后条款和支付保障。">⚠ 自建站</OfferHint>}
-  </>;
+  const shopIdentity = !hideShop && <QuoteShopIdentity offer={offer} />;
   if (row) return <article className="shop-offer quote-row">
     <OfferPrice offer={offer} detailed className={`quote-price ${best && offer.priceStatus === 'verified' ? 'best' : ''}`} />
     <div className="quote-spec">
@@ -671,8 +675,8 @@ function ShopQuotes({ params, entry, cardProps }) {
   query.set('detailPageSize', '6');
   const { detailQuery, visible } = useDetailPages(query);
   const offers = visible.filter(offer => offerIdentity(offer) !== offerIdentity(entry.offer));
-  return <div className="shop-quotes" role="group" aria-label={`${entry.name}的其他报价`}>
-    {offers.map(offer => <OfferCard {...cardProps} additional key={offerIdentity(offer)} offer={offer} />)}
+  return <div className="shop-quotes">
+    {offers.map(offer => <OfferCard {...cardProps} hideShop key={offerIdentity(offer)} offer={offer} />)}
     {detailQuery.isError ? <div role="alert" className="catalog-error">报价加载失败<button type="button" onClick={() => detailQuery.isFetchNextPageError ? detailQuery.fetchNextPage() : detailQuery.refetch()}>重试</button></div>
       : detailQuery.isPending ? <p role="status">正在加载…</p>
       : detailQuery.hasNextPage ? <button type="button" className="text-button" disabled={detailQuery.isFetching} onClick={() => detailQuery.fetchNextPage()}>加载更多店内报价</button>
@@ -709,6 +713,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const [queryPinned, setQueryPinned] = useState(false);
   const shopListState = useRef(null);
   const [expandedShops, setExpandedShops] = useState(() => new Set());
+  const focusShopToggle = useRef(null);
   const restoreScroll = useRef(null);
   const scrollFrame = useRef(null);
   const onHeightChanged = useCallback(height => {
@@ -865,17 +870,28 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
     </button>;
     const best = state.offerSort === 'price' && rank === 1;
     if (!isShops) return <OfferCard {...cardProps} key={offerIdentity(entry, index)} offer={entry} rank={rank} best={best} />;
-    const expanded = expandedShops.has(entry.key);
-    const label = expanded ? '收起报价' : `另有 ${entry.count - 1} 条报价`;
+    const expanded = entry.count > 1 && expandedShops.has(entry.key);
+    const label = expanded ? '收起' : `另有 ${entry.count - 1} 条报价`;
     const toggle = entry.count > 1 && <button type="button" className="shop-toggle" aria-expanded={expanded} aria-label={`${entry.name}，${label}`}
-      onClick={() => setExpandedShops(current => {
-        const next = new Set(current);
-        if (next.has(entry.key)) next.delete(entry.key); else next.add(entry.key);
-        return next;
-      })}><span className="history-disclosure">{label}</span></button>;
-    return <div className="shop-group" key={entry.key}>
-      <OfferCard {...cardProps} offer={entry.offer} best={best} shopToggle={toggle} />
-      {toggle && expanded && <ShopQuotes params={params} entry={entry} cardProps={cardProps} />}
+      ref={button => {
+        if (button && focusShopToggle.current === entry.key) {
+          button.focus({ preventScroll: true });
+          focusShopToggle.current = null;
+        }
+      }}
+      onClick={event => {
+        if (event.currentTarget === document.activeElement) focusShopToggle.current = entry.key;
+        const next = new Set(expandedShops);
+        if (expanded) next.delete(entry.key); else next.add(entry.key);
+        setExpandedShops(next);
+      }}><span className="history-disclosure">{label}</span></button>;
+    return <div className="shop-group" key={entry.key} role="group" aria-label={`${entry.name}的报价`}>
+      {expanded && <header className="shop-group-heading">
+        <div className="quote-shop"><QuoteShopIdentity offer={entry.offer} /><span>共 {entry.count} 条报价</span></div>
+        {toggle}
+      </header>}
+      <OfferCard {...cardProps} offer={entry.offer} best={best} hideShop={expanded} shopToggle={!expanded && toggle} />
+      {expanded && <ShopQuotes params={params} entry={entry} cardProps={cardProps} />}
     </div>;
   }
   if (missingPage) return <section className="product-route-state" role="alert"><h1>商品分页不存在</h1><header className="product-page-heading"><a href={productPagePath(detail.item.id, 1, fixedMembershipKind)}>返回商品首页</a><a href="/" onClick={returnToCatalog}>返回</a><span className="official-reference-slot" ref={referenceRef} /></header></section>;
