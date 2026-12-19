@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useLayoutEffect, useState } from 'react';
 import PublicPage from './PublicPage.jsx';
 import PurchaseGuidePage from './PurchaseGuidePage.jsx';
 import QualityToolsPage from './QualityToolsPage.jsx';
@@ -50,8 +50,10 @@ export default function App({ catalogPage }) {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.body.className = route === 'admin' ? 'admin-shell' : route === 'assistant' ? 'assistant-shell' : route === 'tools' ? 'tools-shell' : route === 'guide' ? 'guide-shell' : 'public-shell';
+  }, [route]);
+  useEffect(() => {
     if (!route.startsWith('/products/')) updatePageMetadata(catalog ?? route);
   }, [route, catalog]);
   if (route === 'admin') return <AdminRouteBoundary><Suspense fallback={<main className="route-state" role="status">正在加载管理端…</main>}><AdminPage /></Suspense></AdminRouteBoundary>;
