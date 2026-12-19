@@ -988,9 +988,12 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const mobile = standalone && !desktop;
   const newcomerToggle = detail.item.isAiMembership && !fixedMembershipKind && <label className="catalog-newcomer-toggle"><input type="checkbox" role="switch" aria-label="新手" checked={state.newcomer && !state.membershipKinds.length}
     onChange={event => update({ newcomer: event.target.checked, membershipKinds: [] })} /><span>新手</span></label>;
-  const showMarket = ProductMarket && !state.invalidFilters && !state.newcomer && !state.membershipKinds.length && !state.keyword && !state.shopId && !state.priceMin && !state.priceMax;
-  const commonPrice = !showMarket && firstDetailItems[0]?.detail?.commonPrice;
-  const minimum = standalone && !showMarket && state.page === 1 && (state.offerSort === 'price' || (!isShops && visible.length === total))
+  const marketScope = fixedMembershipKind ? { feature: fixedMembershipKind }
+    : state.invalidFilters || state.newcomer || state.membershipKinds.length || state.keyword || state.shopId || state.priceMin || state.priceMax ? null
+    : { quantity: Number(state.quantity || 1), currency: state.currency, tags: state.tags, checkoutKey: state.checkoutKey };
+  const useOfferPrices = !ProductMarket || !marketScope || fixedMembershipKind;
+  const commonPrice = useOfferPrices && firstDetailItems[0]?.detail?.commonPrice;
+  const minimum = standalone && useOfferPrices && state.page === 1 && (state.offerSort === 'price' || (!isShops && visible.length === total))
     ? visible.reduce((best, entry) => {
       const offer = isShops ? entry.offer : entry;
       if (!availableOffer(offer) || offer.priceStatus === 'expired' || offer.settlementQuantity !== 1 || offer.merchantMinimum > 1) return best;
@@ -1035,8 +1038,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
         {commonPrice && <span className="common-price">常见价 <strong>
           {formatMoney(commonPrice[0], state.currency)}{Number(commonPrice[0]) !== Number(commonPrice[1]) && ` – ${formatMoney(commonPrice[1], state.currency)}`}
         </strong></span>}
-        {showMarket &&
-          <ProductMarket standardProductId={String(detail.item.id)} quantity={Number(state.quantity || 1)} currency={state.currency} tags={state.tags} checkoutKey={state.checkoutKey} />}
+        {ProductMarket && marketScope && <ProductMarket standardProductId={String(detail.item.id)} {...marketScope} />}
         {history}
         {conditions}
       </div>

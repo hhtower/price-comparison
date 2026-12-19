@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { VirtuosoMockContext } from 'react-virtuoso';
 import App from './App.jsx';
+import { ProductMarketContext } from './PublicPage.jsx';
 
 const originalHead = document.head.innerHTML;
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); document.head.innerHTML = originalHead; });
@@ -64,6 +65,15 @@ test('homepage feature link opens a fixed feature page and feature modal cannot 
   fireEvent.click(link);
   await screen.findByRole('heading', { name: 'ChatGPT GO · 租号', level: 1 });
   expect(window.location.pathname).toBe('/products/42/features/rental');
+});
+
+test('feature headers pass the fixed scope to the market extension independently of offer filters', async () => {
+  mockApi();
+  history.replaceState({}, '', '/products/42/features/rental?quantity=3&membershipKind=account');
+  const Market = vi.fn(() => null);
+  render(<ProductMarketContext.Provider value={Market}><App /></ProductMarketContext.Provider>);
+  await screen.findByRole('heading', { name: 'ChatGPT GO · 租号', level: 1 });
+  expect(Market.mock.calls.at(-1)[0]).toEqual({ standardProductId: '42', feature: 'rental' });
 });
 
 test('route kind overrides malicious query and stays fixed after reset, clear, search, sort and shop navigation', async () => {
