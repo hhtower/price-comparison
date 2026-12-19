@@ -3,9 +3,10 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import App from './App.jsx';
 
-const virtual = vi.hoisted(() => ({ endReached: null }));
-vi.mock('react-virtuoso', () => ({ Virtuoso: ({ data, itemContent, endReached, totalListHeightChanged }) => {
+const virtual = vi.hoisted(() => ({ endReached: null, scrollToIndex: vi.fn() }));
+vi.mock('react-virtuoso', () => ({ Virtuoso: ({ ref, data, itemContent, endReached, totalListHeightChanged }) => {
   virtual.endReached = endReached;
+  React.useImperativeHandle(ref, () => virtual, []);
   React.useEffect(() => { totalListHeightChanged?.(data.length * 200); }, [data.length, totalListHeightChanged]);
   return <>{data.map((item, index) => <React.Fragment key={index}>{itemContent(index, item)}</React.Fragment>)}</>;
 } }));
@@ -289,6 +290,30 @@ test('shop expansion preserves the list and scroll position and pages through di
   expect(window.location.href).toBe(url);
   expect(scrollTo).not.toHaveBeenCalled();
   expect(calls.filter(({ url }) => url.searchParams.get('detailKind') === 'shops')).toHaveLength(before);
+});
+
+test.each([
+  { groupTop: -1000, headingTop: 76, pinned: true },
+  { groupTop: 652, headingTop: 652, pinned: false },
+  { groupTop: 76, headingTop: 76, pinned: false },
+  { groupTop: -1000, headingTop: 54, pinned: false }
+])('collapsing a shop only scrolls when pinned (group $groupTop, heading $headingTop)', async ({ groupTop, headingTop, pinned }) => {
+  mockApi();
+  window.history.replaceState({}, '', '/products/42?detailKind=shops&page=2');
+  const scrollTo = vi.fn(); vi.stubGlobal('scrollTo', scrollTo);
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: /商铺12.*另有 13 条报价/ }));
+  await screen.findByText('筛选1');
+  const collapse = screen.getByRole('button', { name: '商铺12，收起' });
+  vi.spyOn(document.querySelector('.detail-query-panel'), 'getBoundingClientRect').mockReturnValue({ bottom: 76 });
+  vi.spyOn(collapse.closest('header'), 'getBoundingClientRect').mockReturnValue({ top: headingTop });
+  vi.spyOn(collapse.closest('.shop-group'), 'getBoundingClientRect').mockReturnValue({ top: groupTop });
+  virtual.scrollToIndex.mockClear();
+  scrollTo.mockClear();
+  fireEvent.click(collapse);
+  expect(scrollTo).not.toHaveBeenCalled();
+  if (pinned) expect(virtual.scrollToIndex).toHaveBeenCalledWith({ index: 0, align: 'start', offset: -76 });
+  else expect(virtual.scrollToIndex).not.toHaveBeenCalled();
 });
 
 test('retrying a failed shop page keeps the existing quotes and sorting within the group', async () => {

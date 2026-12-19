@@ -1306,7 +1306,12 @@
   margin-inline: calc(-1 * var(--group-inset)); padding-inline: var(--group-inset);
   background: color-mix(in srgb, var(--catalog-accent) 4%, white); border-radius: 12px;
 }
-.shop-group-heading { display: flex; align-items: center; gap: 12px; padding: 12px 0 0 calc(var(--price-width) + 8px); }
+.shop-group-heading {
+  position: sticky; top: var(--detail-toolbar-height); z-index: 5;
+  display: flex; align-items: center; gap: 12px; padding: 8px var(--group-inset);
+  padding-left: calc(var(--group-inset) + var(--price-width) + 8px); margin-inline: calc(-1 * var(--group-inset));
+  background: inherit; border-radius: 12px 12px 0 0;
+}
 .shop-group-heading .quote-shop { align-self: center; min-width: 0; overflow-wrap: anywhere; }
 .shop-group-heading .quote-shop > span:last-child { white-space: nowrap; }
 .shop-group-heading .shop-toggle { flex: none; margin: 0 0 0 auto; min-height: 34px; padding-inline: 10px; }
@@ -1349,7 +1354,7 @@
   .quote-shop > strong ~ .quote-stock { border: 0; padding: 0; }
   .shop-group .quote-shop > strong { font-size: 16px; }
   .shop-group:has(.shop-group-heading) { --group-inset: 8px; }
-  .shop-group-heading { padding: 8px 0 0; align-items: flex-start; gap: 4px; }
+  .shop-group-heading { padding: 5px var(--group-inset); align-items: flex-start; gap: 4px; }
   .shop-group-heading .shop-toggle { padding-inline: 5px; }
   .shop-group:has(.shop-group-heading) .quote-row.shop-offer { padding-block: 10px; }
   .shop-toggle { min-height: 32px; }

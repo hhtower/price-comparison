@@ -178,12 +178,24 @@ function verifiedBulk(offer) {
   return offer?.priceStatus === 'verified' && offer.settlementQuantity > 1 && availableOffer(offer);
 }
 
+function observeToolbarHeight(panel, scope, property) {
+  if (!panel) return;
+  const container = panel.closest(scope);
+  const measure = () => container.style.setProperty(property, `${Math.ceil(panel.getBoundingClientRect().height)}px`);
+  measure();
+  if (typeof ResizeObserver === 'undefined') return;
+  const observer = new ResizeObserver(measure);
+  observer.observe(panel, { box: 'border-box' });
+  return () => observer.disconnect();
+}
+
 function positionOfferHint(tooltip) {
   const toolbar = tooltip.closest('.product-page-heading') ? null : tooltip.closest('.product-page-details')?.querySelector('.detail-query-panel');
+  const shopHeading = tooltip.closest('.quote-row')?.closest('.shop-group')?.querySelector('.shop-group-heading');
   function update() {
     const anchor = tooltip.offsetParent?.getBoundingClientRect();
     if (!anchor) return;
-    const above = anchor.top - (toolbar?.getBoundingClientRect().bottom ?? 0);
+    const above = anchor.top - ((shopHeading ?? toolbar)?.getBoundingClientRect().bottom ?? 0);
     const below = window.innerHeight - anchor.bottom;
     tooltip.toggleAttribute('data-below', above < tooltip.offsetHeight + 8 && below > above);
   }
@@ -714,6 +726,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const shopListState = useRef(null);
   const [expandedShops, setExpandedShops] = useState(() => new Set());
   const focusShopToggle = useRef(null);
+  const detailList = useRef(null);
   const restoreScroll = useRef(null);
   const scrollFrame = useRef(null);
   const onHeightChanged = useCallback(height => {
@@ -777,6 +790,9 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
     observer.observe(controls.current);
     return () => observer.disconnect();
   }, [standalone, missingPage]);
+  useEffect(() => {
+    if (standalone && isShops) return observeToolbarHeight(toolbar.current, '.product-page-details', '--detail-toolbar-height');
+  }, [standalone, isShops, missingPage]);
   useEffect(() => {
     if (loadedProductId) onProductLoaded?.(loadedProductId);
   }, [loadedProductId, onProductLoaded]);
@@ -882,7 +898,15 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
       onClick={event => {
         if (event.currentTarget === document.activeElement) focusShopToggle.current = entry.key;
         const next = new Set(expandedShops);
-        if (expanded) next.delete(entry.key); else next.add(entry.key);
+        if (expanded) {
+          const heading = event.currentTarget.closest('header');
+          const headingTop = heading.getBoundingClientRect().top;
+          const toolbarBottom = toolbar.current.getBoundingClientRect().bottom;
+          if (Math.abs(headingTop - toolbarBottom) < 1 && headingTop > heading.parentElement.getBoundingClientRect().top) {
+            detailList.current.scrollToIndex({ index, align: 'start', offset: -toolbarBottom });
+          }
+          next.delete(entry.key);
+        } else next.add(entry.key);
         setExpandedShops(next);
       }}><span className="history-disclosure">{label}</span></button>;
     return <div className="shop-group" key={entry.key} role="group" aria-label={`${entry.name}的报价`}>
@@ -1027,7 +1051,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
             : <a href="/">去首页找商品</a>}
         </div>
       ) : <p className="detail-empty">没有匹配的{label}</p> : standalone || scrollElement ? <div className={standalone ? 'quote-list' : undefined}>
-        <Virtuoso key={url} useWindowScroll={standalone} customScrollParent={standalone ? undefined : scrollElement} data={rows} computeItemKey={(_index, row) => isShops ? row[0].key : offerIdentity(row[0])}
+        <Virtuoso ref={detailList} key={url} useWindowScroll={standalone} customScrollParent={standalone ? undefined : scrollElement} data={rows} computeItemKey={(_index, row) => isShops ? row[0].key : offerIdentity(row[0])}
           increaseViewportBy={CATALOG_OVERSCAN} totalListHeightChanged={onHeightChanged} endReached={loadNextPage} itemContent={(index, row) =>
             <div className={isShops && !standalone ? 'product-shop-row' : 'product-offer-row'}>{row.map((entry, column) => renderEntry(entry, index * columns + column))}</div>} />
       </div> : null}
@@ -1205,16 +1229,7 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
     observer.observe(header);
     return () => observer.disconnect();
   }, []);
-  useEffect(() => {
-    const panel = catalogToolbar.current;
-    if (!panel) return;
-    const measure = () => panel.closest('.compact-catalog').style.setProperty('--catalog-toolbar-height', `${Math.ceil(panel.getBoundingClientRect().height)}px`);
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(panel, { box: 'border-box' });
-    return () => observer.disconnect();
-  }, []);
+  useEffect(() => observeToolbarHeight(catalogToolbar.current, '.compact-catalog', '--catalog-toolbar-height'), []);
   useEffect(() => {
     if (composing || query.trim() === search) return undefined;
     const timer = window.setTimeout(() => submitSearch(query.trim()), QUERY_DEBOUNCE_MS);
