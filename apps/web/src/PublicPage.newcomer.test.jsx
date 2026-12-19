@@ -580,14 +580,21 @@ test.each([['', ['报价1', '报价2', '报价3', '报价6', '报价7']], ['&mem
   const requests = mockMembershipCatalog();
   window.history.replaceState({}, '', '/products/10?newcomer=false&detailKind=shops' + query);
   mount('10');
-  const row = await screen.findByRole('button', { name: /会员店/ });
+  await screen.findByText('会员店');
   expect(screen.getByRole('button', { name: '按商铺' })).toHaveAttribute('aria-pressed', 'true');
-  expect(screen.getAllByRole('button', { name: /会员店/ })).toHaveLength(1);
-  fireEvent.click(row);
+  expect(document.querySelectorAll('.quote-row')).toHaveLength(1);
+  expect(requests.some(url => url.searchParams.has('shopId'))).toBe(false);
+  if (names.length === 1) {
+    expect(screen.queryByRole('button', { name: /另有.*报价/ })).toBeNull();
+    expect(screen.getByText(names[0])).toBeVisible();
+    return;
+  }
+  const toggle = screen.getByRole('button', { name: /会员店.*另有 4 条报价/ });
+  fireEvent.click(toggle);
   for (const name of names) await screen.findByText(new RegExp('^' + name));
   expect(requests.filter(url => url.searchParams.has('shopId')).at(-1).searchParams.getAll('membershipKind'))
     .toEqual(new URLSearchParams(query).getAll('membershipKind'));
-  if (query) expect(screen.queryByText(/^报价1/)).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: /返回商铺列表/ }));
-  await screen.findByRole('button', { name: /会员店/ });
+  expect(document.querySelectorAll('.quote-row')).toHaveLength(5);
+  fireEvent.click(toggle);
+  expect(document.querySelectorAll('.quote-row')).toHaveLength(1);
 });

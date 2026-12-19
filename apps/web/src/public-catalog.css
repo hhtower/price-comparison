@@ -1261,7 +1261,7 @@
   grid-template-areas: 'price spec compare history buy' 'price shop compare history buy';
   gap: 8px; min-height: 104px; padding: 19px 0; border-radius: 0; font-size: 13px; font-variant-numeric: tabular-nums;
 }
-.quote-list .product-offer-row:has(:checked) { background: var(--detail-soft); }
+.quote-list .quote-row:has(:checked) { background: var(--detail-soft); }
 .quote-row > * { min-width: 0; overflow-wrap: anywhere; }
 .quote-row .offer-check { grid-area: compare; position: relative; display: flex; align-items: center; justify-content: center; gap: 5px; min-height: 38px; padding: 0 5px; border-radius: 8px; color: var(--catalog-muted); }
 .quote-row .offer-check input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
@@ -1295,7 +1295,13 @@
 .quote-prefix { font-weight: 400; color: #384e59; }
 .quote-shop { grid-area: shop; align-self: start; color: var(--catalog-muted); font-size: 12px; }
 .compact-catalog .quote-spec .offer-facts { margin-top: 0; }
-.quote-stock { border-left: 1px solid var(--catalog-line); padding-left: 10px; }
+.quote-shop > strong ~ .quote-stock { border-left: 1px solid var(--catalog-line); padding-left: 10px; }
+.quote-spec .quote-shop > strong { color: var(--catalog-ink); font-size: 17px; font-weight: 650; }
+.shop-group .offer-name { font-size: 15px; font-weight: 500; }
+.shop-toggle { padding: 5px 6px; margin-block: -5px; background: transparent; border: 0; border-radius: 6px; color: var(--detail-emphasis); font-size: 13px; cursor: pointer; }
+.shop-toggle:hover { background: var(--detail-soft); }
+.shop-quotes .quote-row { border-top: 1px dashed var(--catalog-line); }
+.shop-quotes > :is(p, button) { display: block; margin: 0 auto; padding: 10px; color: var(--detail-emphasis); font-size: 13px; text-align: center; }
 .quote-row .price-history-individual { display: contents; }
 .quote-row .price-history-content { grid-column: 1 / -1; margin-top: 6px; border-top: 1px solid var(--catalog-line); }
 .quote-row .price-history-summary { align-items: baseline; margin-top: 6px; }
@@ -1329,7 +1335,9 @@
   .quote-price > :is(.bulk-note, .offer-listed-price) { flex-basis: auto; }
   .quote-spec .offer-name { font-size: 16px; }
   .quote-shop, .quote-stock { column-gap: 6px; }
-  .quote-stock { border: 0; padding: 0; }
+  .quote-shop > strong ~ .quote-stock { border: 0; padding: 0; }
+  .quote-spec .quote-shop > strong { font-size: 16px; }
+  .shop-toggle { min-height: 32px; }
   .quote-price, .quote-shop { position: relative; }
   .quote-row .offer-hint { position: static; }
 }
@@ -1362,7 +1370,6 @@
 .product-page-title .price-history-chart text { font-size: 16px; }
 .product-page-title .price-history-records > summary { padding: 2px 0; width: fit-content; color: var(--catalog-muted); }
 .product-shop-row { padding-bottom: 8px; }
-.product-page-details .catalog-shop-entry { min-height: 64px; background: #fff; }
 .product-load-more { display: block; margin: 0 auto; }
 .product-no-quotes { display: grid; justify-items: center; gap: 15px; padding: clamp(32px, 6vh, 68px) 12px; background: white; border: 1px solid var(--catalog-line); border-radius: 16px; }
 .product-no-quotes svg { color: var(--catalog-accent); }

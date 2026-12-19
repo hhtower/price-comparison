@@ -168,8 +168,13 @@ test.each(kinds.filter(kind => kind !== 'unclassified'))('%s cards, both dialogs
   await screen.findByText(`已显示全部 ${values.length} 条报价`);
   expect(document.querySelectorAll('.product-page-details .shop-offer')).toHaveLength(values.length);
   fireEvent.click(screen.getByRole('button', { name: '按商铺' }));
-  await screen.findByRole('button', { name: new RegExp(`${labels[group]}店甲.*12 条报价`) });
-  expect(document.querySelectorAll('.catalog-shop-entry')).toHaveLength(2);
+  const expand = await screen.findByRole('button', { name: new RegExp(`${labels[group]}店甲.*另有 11 条报价`) });
+  expect(document.querySelectorAll('.quote-row')).toHaveLength(2);
+  fireEvent.click(expand);
+  await screen.findByRole('button', { name: `${values[1].name}，查看商品说明` });
+  expect(screen.getAllByText(values[0].name, { selector: '.offer-name' })).toHaveLength(1);
+  expect(screen.getByRole('button', { name: '按商铺' })).toHaveAttribute('aria-pressed', 'true');
+  assertOnlyFeature(document.querySelector('.product-page-details'), kind);
 });
 
 test('changing feature clears old quotes, counts, history and facets during loading and facet failure', async () => {

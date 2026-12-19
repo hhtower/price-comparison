@@ -20,16 +20,18 @@ function mockApi({ failNext = false } = {}) {
     if (url.pathname === '/api/catalog/facets') return Response.json({ tagFacets: [] });
     if (url.pathname === '/api/catalog') {
       const page = Number(url.searchParams.get('detailPage'));
-      if (failNext && page === 1) { failNext = false; return new Response(null, { status: 503 }); }
+      if (failNext && page === 1 && url.searchParams.get('detailKind') === 'offers') { failNext = false; return new Response(null, { status: 503 }); }
       const filtered = Boolean(url.searchParams.get('q') || url.searchParams.get('shopId'));
-      const total = filtered ? 2 : 25;
+      const shop = url.searchParams.get('shopId');
+      const total = shop === '12' ? 14 : filtered ? 2 : 25;
       const size = Number(url.searchParams.get('detailPageSize'));
       const entries = Array.from({ length: Math.max(0, Math.min(size, total - page * size)) }, (_, index) => {
         const id = page * size + index;
-        return { productId: String(id), shopId: String(id), shop: '商铺' + id, name: (filtered ? '筛选' : '报价') + id,
+        const productId = shop && id ? `${shop}-${id}` : shop || String(id);
+        return { productId, shopId: shop || String(id), shop: '商铺' + (shop || id), name: (filtered ? '筛选' : '报价') + id, settlementQuantity: 1,
           price: id + 10, currency: 'CNY', priceStatus: 'verified', priceExpiresAt: '2099-01-01T00:00:00Z', tags: [] };
       });
-      const values = url.searchParams.get('detailKind') === 'shops' ? entries.map(offer => ({ key: offer.shopId, name: offer.shop, count: 2, offer })) : entries;
+      const values = url.searchParams.get('detailKind') === 'shops' ? entries.map(offer => ({ key: offer.shopId, name: offer.shop, count: offer.shopId === '12' ? 14 : 1, offer })) : entries;
       return Response.json({ items: [{ ...product, offers: [], detail: { page, pageSize: size, entries: values, total } }] });
     }
     return new Response(null, { status: 204 });
@@ -244,7 +246,7 @@ test('applying an unchanged query does not leave a scroll reset pending for the 
   expect(scrollTo).not.toHaveBeenCalled();
 });
 
-test('returning from a shop restores its cached continuous list and scroll position', async () => {
+test('shop expansion preserves the list and scroll position and pages through distinct additional quotes', async () => {
   const calls = mockApi();
   const scrollTo = vi.fn(); vi.stubGlobal('scrollTo', scrollTo);
   render(<App />);
@@ -254,13 +256,43 @@ test('returning from a shop restores its cached continuous list and scroll posit
   await act(async () => virtual.endReached());
   await screen.findByText('商铺12');
   const before = calls.filter(({ url }) => url.searchParams.get('detailKind') === 'shops').length;
-  vi.spyOn(window, 'scrollY', 'get').mockReturnValue(800);
-  fireEvent.click(screen.getByText('商铺12'));
-  await screen.findByText('筛选0');
-  fireEvent.click(screen.getByRole('button', { name: '← 返回商铺列表' }));
-  await screen.findByText('商铺12');
-  await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(0, 800));
+  const url = window.location.href;
+  const toggle = screen.getByRole('button', { name: /商铺12.*另有 13 条报价/ });
+  expect(document.querySelector('.single-minimum')).toHaveTextContent('¥10 起');
+  scrollTo.mockClear();
+  fireEvent.click(toggle);
+  await screen.findByText('筛选1');
+  expect(screen.queryByText('筛选0')).toBeNull();
+  expect(screen.getByText('报价12')).toBeVisible();
+  expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.queryByText('筛选13')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '加载更多店内报价' }));
+  await screen.findByText('筛选11');
+  fireEvent.click(screen.getByRole('button', { name: '加载更多店内报价' }));
+  await screen.findByText('筛选13');
+  expect(screen.queryByRole('button', { name: '加载更多店内报价' })).toBeNull();
+  fireEvent.click(toggle);
+  expect(screen.queryByText('筛选1')).toBeNull();
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  expect(window.location.href).toBe(url);
+  expect(scrollTo).not.toHaveBeenCalled();
   expect(calls.filter(({ url }) => url.searchParams.get('detailKind') === 'shops')).toHaveLength(before);
+});
+
+test('retrying a failed shop page keeps the existing quotes and sorting within the group', async () => {
+  const calls = mockApi({ failNext: true });
+  window.history.replaceState({}, '', '/products/42?detailKind=shops&offerSort=sales&page=2');
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: /商铺12.*另有 13 条报价/ }));
+  await screen.findByText('筛选1');
+  fireEvent.click(screen.getByRole('button', { name: '加载更多店内报价' }));
+  await screen.findByRole('alert');
+  expect(screen.getByText('筛选1')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '重试' }));
+  await screen.findByText('筛选11');
+  const pages = calls.map(call => call.url.searchParams).filter(params => params.get('shopId') === '12');
+  expect(pages.map(params => params.get('detailPage'))).toEqual(['0', '1', '1']);
+  expect(pages.every(params => params.get('offerSort') === 'sales')).toBe(true);
 });
 
 test('changing filters cancels a pending batch and discards its old results', async () => {
