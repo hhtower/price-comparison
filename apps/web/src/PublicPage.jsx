@@ -1470,7 +1470,7 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
   };
   const draftRequest = catalogParams(searchMembership.text, platform, draftTags, draftProduct, newcomer, draftKinds).toString();
   const replacingCatalog = catalogQuery.isPlaceholderData || !membershipReady;
-  const { ListHeader, ItemExtra, itemHeading } = catalogPage ?? {};
+  const { SearchLayout = React.Fragment, ListHeader, ItemExtra, itemHeading } = catalogPage ?? {};
   const visibleItems = useMemo(() => (catalogQuery.data?.pages ?? EMPTY_LIST).flatMap(page =>
     (page.items ?? EMPTY_LIST).flatMap(item => {
       const entry = group => ({ item, group, key: `${item.id}:${group?.kind || 'standard'}`, hasListHeader: Boolean(ListHeader),
@@ -1606,10 +1606,12 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
       <section className="search-panel" aria-label="搜索和筛选">
         <div className="catalog-search-row">
         {!brandVisible ? <a className="catalog-home-link" href="/" aria-label="返回首页"><img src={logoUrl} width="28" height="28" alt="" aria-hidden="true" /></a> : null}
-        <label className="search-field"><span aria-hidden="true">⌕</span><input aria-label="搜索商品" value={query} maxLength={500} placeholder="搜索商品，如 Plus、Claude" autoComplete="off" onChange={(event) => changeSearch(event.target.value)}
-          onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
-          onKeyDown={event => { if (event.key === 'Enter' && !composing && !event.nativeEvent.isComposing && query.trim() !== search) submitSearch(query.trim()); }} />{query ? <button type="button" className="text-button" aria-label="清除搜索" onClick={() => changeSearch('')}>×</button> : null}</label>
-        <button type="button" className={`icon-button ${loading ? 'is-refreshing' : ''}`} title={loading ? '正在刷新价格' : '刷新价格'} aria-label={loading ? '正在刷新价格' : '刷新价格'} aria-busy={loading} onClick={refreshCatalog}><span className="refresh-icon" aria-hidden="true">↻</span></button>
+        <SearchLayout>
+          <label className="search-field"><span aria-hidden="true">⌕</span><input aria-label="搜索商品" value={query} maxLength={500} placeholder={catalogPage && !desktopFilters ? '搜索商品' : '搜索商品，如 Plus、Claude'} autoComplete="off" onChange={(event) => changeSearch(event.target.value)}
+            onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
+            onKeyDown={event => { if (event.key === 'Enter' && !composing && !event.nativeEvent.isComposing && query.trim() !== search) submitSearch(query.trim()); }} />{query ? <button type="button" className="text-button" aria-label="清除搜索" onClick={() => changeSearch('')}>×</button> : null}</label>
+          <button type="button" className={`icon-button ${loading ? 'is-refreshing' : ''}`} title={loading ? '正在刷新价格' : '刷新价格'} aria-label={loading ? '正在刷新价格' : '刷新价格'} aria-busy={loading} onClick={refreshCatalog}><span className="refresh-icon" aria-hidden="true">↻</span></button>
+        </SearchLayout>
         </div>
         <div className="catalog-toolbar" role="group" aria-label="平台与排序">
           {desktopFilters ? <div className="platform-tabs" role="group" aria-label="商品平台">{platforms.map((item) => <button key={item} type="button" aria-pressed={item === platform} className={item === platform ? 'active' : ''} onClick={() => changePlatform(item)}>{displayPlatform(item)}</button>)}</div>

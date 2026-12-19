@@ -40,6 +40,7 @@ test('embedded catalogs can add a sort control and page-scoped row content', asy
   const latestCapturedAt = new Date(Date.now() - 14 * 3600000).toISOString();
   const requests = mockCatalog({ latestCapturedAt });
   const catalogPage = { path: '/catalog', title: '目录', description: '目录',
+    SearchLayout: ({ children }) => <div role="group" aria-label="目录搜索">{children}</div>,
     itemHeading: (_item, _group, name) => <strong>精选 {name}</strong>,
     ListHeader: ({ onSort }) => <button onClick={() => onSort('price')}>按价格</button>,
     ItemExtra: ({ page, item, group }) => <span>{page.total} 款 · {item.name} · {group?.kind || '标准'}</span> };
@@ -47,6 +48,9 @@ test('embedded catalogs can add a sort control and page-scoped row content', asy
     <PublicPage catalogPage={catalogPage} />
   </VirtuosoMockContext.Provider>);
   expect(await screen.findByText('1 款 · ChatGPT Plus · 标准')).toBeVisible();
+  const search = within(screen.getByRole('group', { name: '目录搜索' }));
+  expect(search.getByRole('textbox', { name: '搜索商品' })).toBeVisible();
+  expect(search.getByRole('button', { name: '刷新价格' })).toBeEnabled();
   expect(screen.getByText('精选 ChatGPT Plus')).toBeVisible();
   expect(screen.getByText('14 小时前')).toHaveAttribute('datetime', latestCapturedAt);
   fireEvent.click(screen.getByText('按价格'));
