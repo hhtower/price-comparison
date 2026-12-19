@@ -88,6 +88,22 @@ test('filtering resets continuous results and keeps filters in the URL', async (
   expect(new URLSearchParams(window.location.search).has('detailPage')).toBe(false);
 });
 
+test('detail queries reserve the summary height until the viewport width changes', async () => {
+  mockApi(); render(<App />);
+  await screen.findByText('报价0');
+  const header = document.querySelector('.product-detail-controls');
+  vi.spyOn(header, 'getBoundingClientRect').mockReturnValue({ height: 129, bottom: 129 });
+  fireEvent.change(screen.getByRole('textbox', { name: '搜索商铺或报价' }), { target: { value: '筛选' } });
+  fireEvent.submit(screen.getByRole('form', { name: '详情查询' }));
+  await screen.findByText('筛选0');
+  expect(screen.getByRole('button', { name: '重置' })).toBeEnabled();
+  fireEvent.resize(window);
+  expect(header.style.getPropertyValue('--summary-height')).toBe('129px');
+  vi.stubGlobal('innerWidth', 390);
+  fireEvent.resize(window);
+  expect(header.style.getPropertyValue('--summary-height')).toBe('');
+});
+
 test('filter popover tracks available viewport space while scrolling and resizing', async () => {
   mockApi(); render(<App />);
   await screen.findByText('报价0');

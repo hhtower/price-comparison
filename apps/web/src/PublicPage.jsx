@@ -828,8 +828,21 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
     return () => observer.disconnect();
   }, [standalone, missingPage]);
   useEffect(() => {
-    if (standalone && isShops) return observeToolbarHeight(toolbar.current, '.product-page-details', '--detail-toolbar-height');
-  }, [standalone, isShops, missingPage]);
+    if (!standalone || !controls.current) return;
+    const disconnect = observeToolbarHeight(toolbar.current, '.product-page-details', '--detail-toolbar-height');
+    const header = controls.current;
+    let width = window.innerWidth;
+    const resize = () => {
+      if (width === window.innerWidth) return;
+      width = window.innerWidth;
+      header.style.removeProperty('--summary-height');
+    };
+    window.addEventListener('resize', resize);
+    return () => {
+      disconnect?.();
+      window.removeEventListener('resize', resize);
+    };
+  }, [standalone, missingPage]);
   useEffect(() => {
     if (loadedProductId) onProductLoaded?.(loadedProductId);
   }, [loadedProductId, onProductLoaded]);
@@ -853,7 +866,15 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const loadNextPage = useCallback(() => {
     if (detailQuery.hasNextPage && !detailQuery.isFetching && !detailQuery.isError) void detailQuery.fetchNextPage({ cancelRefetch: false });
   }, [detailQuery.hasNextPage, detailQuery.isFetching, detailQuery.isError, detailQuery.fetchNextPage]);
-  const queryScrollTop = () => window.scrollY + Math.min(0, controls.current?.getBoundingClientRect().bottom ?? 0);
+  const queryScrollTop = () => {
+    const header = controls.current;
+    if (!header) return window.scrollY;
+    const { height, bottom } = header.getBoundingClientRect();
+    if (!header.querySelector('.price-history-content, .detail-conditions, .dialog-header, [role=alert]')) {
+      header.style.setProperty('--summary-height', `${height}px`);
+    }
+    return Math.ceil(window.scrollY + Math.min(0, bottom));
+  };
   const update = patch => {
     setExpandedShops(new Set());
     restoreScroll.current = null;
@@ -906,6 +927,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const extraFilters = values => Number(Boolean(values.priceMin || values.priceMax)) + Number(Boolean(values.quantity)) + (fixedMembershipKind ? 0 : values.membershipKinds.length);
   const selectedCount = state.tags.length + extraFilters(state);
   const filtered = selectedCount > 0 || state.newcomer || state.keyword || state.checkoutKey || state.invalidFilters;
+  const hideReset = standalone && !filtered && state.offerSort === 'price';
   function resetFilters() {
     navigate({ keyword: '', tags: [], priceMin: '', priceMax: '', quantity: '', offerSort: 'price', membershipKinds: [],
       ...(standalone && { checkoutKey: null, newcomer: false, invalidFilters: false }) });
@@ -978,7 +1000,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const history = <PriceHistory compact={standalone} wide={standalone && desktop} key={`${detail.item.id}:${state.currency}`} standardProductId={detail.item.id} currency={state.currency} quantity={state.quantity} checkoutKey={state.checkoutKey}
     shopId={state.shopId} keyword={state.keyword} priceMin={state.priceMin} priceMax={state.priceMax}
     tags={state.tags} membershipKinds={state.membershipKinds} newcomer={state.newcomer} />;
-  const count = !loading && !error && !state.shopId && <span>{total}</span>;
+  const count = !state.shopId && <span>{loading || error ? '–' : total}</span>;
   const views = standalone && <div className="detail-kind-tabs" role="group" aria-label="报价视图">
     <button type="button" aria-label="全部报价" title="全部报价" aria-pressed={!isShops} onClick={() => navigate({ kind: 'offers', shopId: '', shopName: '' })}>
       全部报价{!isShops && count}
@@ -1052,11 +1074,12 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
             </select>
           </label>}
         {!mobile && newcomerToggle}
-        <button type="button" className={`filter-open-button ${selectedCount ? 'has-selection' : ''}`} aria-busy={filterOpen && facets.isPending} aria-expanded={filterOpen && !facets.isPending} aria-controls="detail-purchase-filters" onClick={() => { if (filterOpen) setFilterOpen(false); else { setDraft({ ...state, tags: new Set(state.tags) }); setRangeError(''); setFilterOpen(true); } }}>
+        <button type="button" className={`filter-open-button ${selectedCount ? 'has-selection' : ''}`} aria-label={selectedCount ? `筛选（${selectedCount}）` : '筛选'} aria-busy={filterOpen && facets.isPending} aria-expanded={filterOpen && !facets.isPending} aria-controls="detail-purchase-filters" onClick={() => { if (filterOpen) setFilterOpen(false); else { setDraft({ ...state, tags: new Set(state.tags) }); setRangeError(''); setFilterOpen(true); } }}>
+          {standalone && selectedCount > 0 && <span className="detail-filter-count">{selectedCount}</span>}
           {standalone && <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="M3 7h5m4 0h9M3 17h10m4 0h4" /><circle cx="10" cy="7" r="2" /><circle cx="15" cy="17" r="2" /></svg>}
-          筛选{selectedCount ? `（${selectedCount}）` : ''}<span className="filter-chevron" aria-hidden="true" />
+          筛选{!standalone && selectedCount ? `（${selectedCount}）` : ''}<span className="filter-chevron" aria-hidden="true" />
         </button>
-        {(!standalone || filtered || state.offerSort !== 'price') && <button type="button" className="text-button" onClick={resetFilters}>重置</button>}
+        <button type="button" className="text-button" disabled={hideReset} aria-hidden={hideReset} onClick={resetFilters}>重置</button>
       </form>
       <div className="detail-filter-popover">{filterOpen && facets.isPending && <span className="filter-loading-status" role="status">正在加载筛选条件…</span>}
       <FilterPanel id="detail-purchase-filters" open={filterOpen && !facets.isPending} inline extraCount={extraFilters(draft)} tags={facets.data?.tagFacets || EMPTY_LIST} loading={facets.isFetching && !facets.data} error={facets.isError ? '筛选条件加载失败' : ''} onRetry={() => facets.refetch()}
