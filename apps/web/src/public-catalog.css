@@ -1219,7 +1219,6 @@
 @media (min-width: 761px) {
   .single-minimum:has(+ .common-price) { margin-right: 12px; }
 }
-.product-page-title .detail-conditions { order: 4; }
 .product-back-link { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; color: var(--catalog-muted); font-size: 12px; text-decoration: none; white-space: nowrap; }
 .product-detail-controls .product-back-link { padding-right: 18px; border-right: 1px solid var(--catalog-line); }
 .product-page-heading:has(.price-history-content) > :is(.product-back-link, .product-mark, .official-reference-slot) { align-self: flex-start; }
@@ -1266,7 +1265,7 @@
 .product-page-details .detail-sort button:is([aria-expanded=true], [aria-pressed=true], :active) { background: var(--detail-soft); color: var(--detail-emphasis); }
 .product-page-details .sort-options button[aria-pressed=true] { font-weight: 600; }
 .product-page-details .detail-filter-popover { right: 0; width: min(600px, 100%); }
-.detail-conditions { display: flex; flex-wrap: wrap; gap: 8px; }
+.detail-conditions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; overflow-wrap: anywhere; }
 .detail-conditions button { border: 0; border-radius: 8px; background: var(--detail-soft); padding: 6px 10px; font-size: 12px; line-height: 1.4; cursor: pointer; color: var(--detail-emphasis); }
 .detail-conditions button:hover { background: var(--catalog-line); }
 .product-page-details .detail-scroll { max-height: none; overflow: visible; padding-top: 0; }
@@ -1461,8 +1460,7 @@
   .product-page-title .common-price { gap: 6px; font-size: 13px; }
   .common-price strong { font-size: 14px; }
   .product-detail-controls .official-reference-slot { grid-column: 3; grid-row: 1; }
-  .product-detail-controls .detail-conditions { gap: 4px; }
-  .product-detail-controls .detail-conditions button { padding-inline: 5px; }
+  .detail-conditions { gap: 4px; margin-top: 6px; }
   .product-page-heading { gap: 4px 10px; padding-bottom: 4px; }
   .product-page-heading h1 { font-size: 18px; }
   .product-back-link { font-size: 11px; }

@@ -1002,7 +1002,12 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const conditions = (state.checkoutKey || state.quantity || (standalone && state.tags.length > 0)) && <div className="detail-conditions">
     {state.checkoutKey && <button type="button" aria-label="仅看相同规格和支付方式 ×" onClick={() => update({ checkoutKey: null })}>同规格和支付方式 ×</button>}
     {state.quantity && <button type="button" onClick={() => update({ quantity: '' })}>实测 {state.quantity} 件 ×</button>}
-    {standalone && state.tags.map(key => <button type="button" key={key} onClick={() => update({ tags: state.tags.filter(tag => tag !== key) })}>{displayPurchaseTagText(JSON.parse(key))} ×</button>)}
+    {standalone && state.tags.map(key => {
+      const tag = JSON.parse(key);
+      return <button type="button" key={key} onClick={() => update({ tags: state.tags.filter(value => value !== key) })}>
+        {tag.name === 'duration' && '使用期限：'}{displayPurchaseTagText(tag)} ×
+      </button>;
+    })}
   </div>;
   const history = <PriceHistory compact={standalone} wide={standalone && desktop} key={`${detail.item.id}:${state.currency}`} standardProductId={detail.item.id} currency={state.currency} quantity={state.quantity} checkoutKey={state.checkoutKey}
     shopId={state.shopId} keyword={state.keyword} priceMin={state.priceMin} priceMax={state.priceMax}
@@ -1039,7 +1044,6 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
         </strong></span>}
         {ProductMarket && marketScope && <ProductMarket standardProductId={String(detail.item.id)} {...marketScope} />}
         {history}
-        {conditions}
       </div>
       {mobile && newcomerToggle}
       <span className="official-reference-slot" ref={referenceRef} />
@@ -1053,7 +1057,6 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
           <p><MembershipHint kind={fixedMembershipKind} />{loading ? '…' : total} {countUnit}</p>
         </>}
       </div>}
-      {!standalone && conditions}
       {!standalone && <div className="detail-header-actions">
         {comparison.length ? <button type="button" className="text-button" onClick={onOpenComparison}>对比（{comparison.length}）</button> : null}
         {!standalone && <button type="button" aria-label={`关闭${label}详情`} onClick={onClose}>×</button>}
@@ -1087,6 +1090,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
         </button>
         <button type="button" className="text-button" disabled={hideReset} aria-hidden={hideReset} onClick={resetFilters}>重置</button>
       </form>
+      {conditions}
       <div className="detail-filter-popover">{filterOpen && facets.isPending && <span className="filter-loading-status" role="status">正在加载筛选条件…</span>}
       <FilterPanel id="detail-purchase-filters" open={filterOpen && !facets.isPending} inline extraCount={extraFilters(draft)} tags={facets.data?.tagFacets || EMPTY_LIST} loading={facets.isFetching && !facets.data} error={facets.isError ? '筛选条件加载失败' : ''} onRetry={() => facets.refetch()}
         draftTags={draft.tags}

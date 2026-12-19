@@ -275,6 +275,19 @@ test('feature filters stay in the filter panel and apply to history too', async 
   await waitFor(() => expect(new URLSearchParams(window.location.search).has('tag')).toBe(false));
 });
 
+test('duration is a named, removable filter below the query toolbar, not part of the title', async () => {
+  const duration = { name: 'duration', value: 30 };
+  window.history.replaceState({}, '', `/products/42?${new URLSearchParams({ tag: JSON.stringify(duration) })}`);
+  mockApi({ tags: [duration] });
+  await renderWithOffers();
+  const toolbar = await screen.findByRole('form', { name: '详情查询' });
+  const filter = within(toolbar.nextElementSibling).getByRole('button', { name: '使用期限：1个月 ×' });
+  expect(screen.getByRole('button', { name: '筛选（1）' })).toBeVisible();
+  fireEvent.click(filter);
+  await waitFor(() => expect(new URLSearchParams(window.location.search).has('tag')).toBe(false));
+  expect(toolbar.parentElement.querySelector('.detail-conditions')).toBeNull();
+});
+
 test('quantity filter applies and clears for quotes and daily minima', async () => {
   window.history.replaceState({}, '', '/products/42');
   const calls = mockApi({ settlementQuantity: 1 });
