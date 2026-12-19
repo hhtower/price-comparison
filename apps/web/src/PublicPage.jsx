@@ -1140,7 +1140,8 @@ const StandardProductCard = memo(function StandardProductCard({ entry, expanded,
   const estimated = (group ? group.minPrice != null : availableOffer(minOffer))
     && minOffer?.priceStatus === 'estimated';
   const latestCapturedAt = group ? group.latestCapturedAt : item.latestCapturedAt;
-  const updatedLabel = formatRelativeTime(latestCapturedAt);
+  const updatedTime = formatRelativeTime(latestCapturedAt);
+  const updatedLabel = entry.hasListHeader ? updatedTime.replace(/\s*更新$/u, '') : updatedTime;
   const shopCount = Number(group ? group.shopCount : item.shopCount ?? new Set(offers.map((offer) => offer.shopId || offer.shop)).size);
   const productCount = Number(group ? group.productCount : item.productCount ?? offers.length);
   const titleId = `product-${item.id}-${kind || 'standard'}-title`;
@@ -1472,7 +1473,7 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
   const { ListHeader, ItemExtra, itemHeading } = catalogPage ?? {};
   const visibleItems = useMemo(() => (catalogQuery.data?.pages ?? EMPTY_LIST).flatMap(page =>
     (page.items ?? EMPTY_LIST).flatMap(item => {
-      const entry = group => ({ item, group, key: `${item.id}:${group?.kind || 'standard'}`,
+      const entry = group => ({ item, group, key: `${item.id}:${group?.kind || 'standard'}`, hasListHeader: Boolean(ListHeader),
         heading: itemHeading?.(item, group, formatStandardName(item.name)),
         extra: ItemExtra && <ItemExtra page={page} item={item} group={group} request={request} /> });
       if (!item.isAiMembership && !item.membershipGroups) {
@@ -1482,7 +1483,7 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
       const groups = (item.membershipGroups || EMPTY_LIST).filter(group => (group.offers || EMPTY_LIST).some(currentInventory));
       return groups.filter(group => group.kind !== 'unclassified').map(entry);
     })),
-  [catalogQuery.data, priceRevision, ItemExtra, itemHeading, request]);
+  [catalogQuery.data, priceRevision, ListHeader, ItemExtra, itemHeading, request]);
   const clearFilters = () => { if (selectedCount) { setSelectedTags(new Set()); setSelectedProduct(''); setMembershipKinds([]); if (searchMembership.kinds.length) changeSearch(searchMembership.text); trackUsage('filter'); } setDraftTags(new Set()); setDraftProduct(''); setDraftMembershipKinds([]); };
   const applyFilters = () => {
     if (!equalTags(selectedTags, draftTags) || selectedProduct !== draftProduct || membershipKinds.join() !== draftKinds.join()) {

@@ -37,7 +37,8 @@ function mockCatalog(overrides = {}) {
 
 test('embedded catalogs can add a sort control and page-scoped row content', async () => {
   history.replaceState({}, '', '/catalog');
-  const requests = mockCatalog();
+  const latestCapturedAt = new Date(Date.now() - 14 * 3600000).toISOString();
+  const requests = mockCatalog({ latestCapturedAt });
   const catalogPage = { path: '/catalog', title: '目录', description: '目录',
     itemHeading: (_item, _group, name) => <strong>精选 {name}</strong>,
     ListHeader: ({ onSort }) => <button onClick={() => onSort('price')}>按价格</button>,
@@ -47,6 +48,7 @@ test('embedded catalogs can add a sort control and page-scoped row content', asy
   </VirtuosoMockContext.Provider>);
   expect(await screen.findByText('1 款 · ChatGPT Plus · 标准')).toBeVisible();
   expect(screen.getByText('精选 ChatGPT Plus')).toBeVisible();
+  expect(screen.getByText('14 小时前')).toHaveAttribute('datetime', latestCapturedAt);
   fireEvent.click(screen.getByText('按价格'));
   expect(screen.getByLabelText('商品排序')).toHaveValue('price');
   await waitFor(() => expect(requests.some(url => url.pathname === '/api/catalog' && url.searchParams.get('sort') === 'price')).toBe(true));
