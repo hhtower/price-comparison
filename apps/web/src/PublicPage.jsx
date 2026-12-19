@@ -224,7 +224,7 @@ function OfferPrice({ offer, className = '', starting = false, detailed = false 
     ? formatMoney(listed, available ? '' : offer.currency) : '—';
   const estimated = offer?.priceStatus === 'estimated';
   const expired = offer?.priceStatus === 'expired';
-  const showListed = !starting && listedAmount !== '—' && (!available || amount !== formatMoney(listed, offer.currency));
+  const showListed = !starting && listedAmount !== '—' && (!available || (!detailed && amount !== formatMoney(listed, offer.currency)));
   const fee = detailed && available && offer.priceStatus === 'verified' && checkoutFeeLabel(offer.paymentMethod);
   const measuredBulk = !starting && verifiedBulk(offer);
   const minimum = measuredBulk && (offer.merchantMinimum ?? offer.settlementQuantity);
@@ -250,7 +250,7 @@ function OfferPrice({ offer, className = '', starting = false, detailed = false 
       : <span className="offer-price-suffix price-estimate">预估</span>)}
     {!detailed && expired && <small>价格已过期{offer.priceVerifiedAt && ` · ${new Date(offer.priceVerifiedAt).toLocaleDateString('zh-CN')}`}</small>}
     {starting && available ? <span className="offer-price-suffix"> 起</span> : null}
-    {showListed && <span className="offer-listed-price"><span className="offer-price-separator" aria-hidden="true"> / </span>标价 {detailed ? formatMoney(listed, offer.currency) : listedAmount}{measuredBulk && '/件'}</span>}
+    {showListed && <span className="offer-listed-price"><span className="offer-price-separator" aria-hidden="true"> / </span>标价 {listedAmount}{measuredBulk && '/件'}</span>}
   </span>;
 }
 
@@ -483,21 +483,22 @@ function offerIdentity(offer, index) {
 }
 
 const SHOP_RISK_NOTE = '风险相对更高';
-function ShopScore({ offer }) {
+function ShopScore({ offer, compact = false }) {
   const [open, setOpen] = useState(false);
   const details = offer.shopScoreDetails;
   const score = offer.shopScore;
   if ((typeof score !== 'string' && typeof score !== 'number') || String(score).trim() === '') return null;
   const value = Number(score);
+  const display = compact ? Math.round(value) : Number(value.toFixed(2));
   return Number.isFinite(value) && value >= 0 && value <= 100
     ? <><span className="shop-score" role="button" tabIndex={0} aria-haspopup="dialog" aria-expanded={open}
-      aria-label={`商铺评分 ${Number(value.toFixed(2))}`}
+      aria-label={`商铺评分 ${display}`}
       onClick={event => { event.stopPropagation(); event.currentTarget.focus(); setOpen(true); }}
       onKeyDown={event => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault(); event.stopPropagation(); setOpen(true);
         }
-      }}>评分 {Number(value.toFixed(2))}</span>
+      }}>评分 {display}</span>
       {open && createPortal(<div onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
         <ModalDialog open className="shop-score-dialog" aria-label="商铺评分说明" onClose={() => setOpen(false)}>
           <header className="dialog-header"><h2>商铺评分说明</h2><button type="button" aria-label="关闭评分说明" onClick={() => setOpen(false)}>×</button></header>
@@ -544,7 +545,12 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, b
   const checked = comparison?.some(entry => offerIdentity(entry.offer) === offerIdentity(offer));
   const fullName = offer.name || item.name;
   const details = () => onOfferDetails(offer, item);
-  const compare = onCompare && <label className="offer-check"><input type="checkbox" aria-label={`对比报价 ${fullName} ${offer.shop || ''}`} checked={Boolean(checked)} disabled={!checked && comparison.length >= 3} onChange={() => onCompare(offer, item)} />对比</label>;
+  const compare = onCompare && <label className="offer-check">
+    <input type="checkbox" aria-label={`对比报价 ${fullName} ${offer.shop || ''}`} checked={Boolean(checked)} disabled={!checked && comparison.length >= 3} onChange={() => onCompare(offer, item)} />
+    {row && <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={checked ? 'M3 10l5 5 9-10' : 'M3 6h14l-4-4M17 14H3l4 4'} />
+    </svg>}对比
+  </label>;
   const merchantLink = offer.productUrl && currentInventory(offer) ? <a href={offer.productUrl} target="_blank" rel="noreferrer" onClick={() => trackUsage('outbound', item.id ? { standardProductId: item.id } : undefined)}>去商家</a> : null;
   const stock = Number.isSafeInteger(offer.stockQuantity) && offer.stockQuantity > 0 ? `库存 ${offer.stockQuantity}` : '有货';
   const sales = Number.isSafeInteger(offer.soldCount) && offer.soldCount > 0 ? <span className="offer-sales" title="商家公示商品总销量，仅供参考">已售 {offer.soldCount.toLocaleString('zh-CN')}</span> : null;
@@ -557,7 +563,7 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, b
     </div>
     <div className="quote-shop">
       <strong><svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" aria-hidden="true"><path d="M3 3h14l1 5a2.7 2.7 0 0 1-5.33 0 2.67 2.67 0 0 1-5.34 0A2.7 2.7 0 0 1 2 8zM4 11v6h12v-6M8 17v-4h4v4" /></svg>{offer.shop || '未知商铺'}</strong>
-      <ShopScore offer={offer} />
+      <ShopScore offer={offer} compact />
       {offer.independentShop && <OfferHint className="offer-shop-badge" note="商家独立运营，风险相对更高。付款前请核对商家身份、售后条款和支付保障。">⚠ 自建站</OfferHint>}
       <div className="quote-stock"><span title="采集时库存，实际数量以商家页面为准">{stock}</span>{sales}<small>{formatRelativeTime(offer.capturedAt)}</small></div>
     </div>
@@ -853,8 +859,12 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const newcomerToggle = detail.item.isAiMembership && !fixedMembershipKind && <label className="catalog-newcomer-toggle"><input type="checkbox" role="switch" aria-label="新手" checked={state.newcomer && !state.membershipKinds.length}
     onChange={event => update({ newcomer: event.target.checked, membershipKinds: [] })} /><span>新手</span></label>;
   const showMarket = ProductMarket && !state.invalidFilters && !state.newcomer && !state.membershipKinds.length && !state.keyword && !state.shopId && !state.priceMin && !state.priceMax;
-  const singlePrices = !showMarket && !isShops && state.page === 1 && (state.offerSort === 'price' || visible.length === total)
-    ? visible.filter(offer => offer.priceStatus === 'verified' && offer.settlementQuantity === 1 && availableOffer(offer)).map(offer => Number(offer.price)) : [];
+  const minimum = standalone && !showMarket && !isShops && state.page === 1 && (state.offerSort === 'price' || visible.length === total)
+    ? visible.reduce((best, offer) => {
+      if (!availableOffer(offer) || offer.priceStatus === 'expired' || offer.settlementQuantity !== 1 || offer.merchantMinimum > 1) return best;
+      if (!best || Number(offer.price) < Number(best.price)) return offer;
+      return Number(offer.price) === Number(best.price) && offer.priceStatus === 'verified' ? offer : best;
+    }, null) : null;
   const conditions = (state.checkoutKey || state.quantity || (standalone && state.tags.length > 0)) && <div className="detail-conditions">
     {state.checkoutKey && <button type="button" aria-label="仅看相同规格和支付方式 ×" onClick={() => update({ checkoutKey: null })}>同规格和支付方式 ×</button>}
     {state.quantity && <button type="button" onClick={() => update({ quantity: '' })}>实测 {state.quantity} 件 ×</button>}
@@ -887,7 +897,9 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
       <div className="product-page-title">
         <h1 id="catalog-detail-title">{title}</h1>
         {isNewcomerMembership(fixedMembershipKind) && <span className="membership-note">商家保订阅</span>}
-        {singlePrices.length > 0 && <strong className="single-minimum">单件 {formatMoney(Math.min(...singlePrices), state.currency)} 起</strong>}
+        {minimum && <span className="single-minimum"><strong>{formatMoney(minimum.price, state.currency)} 起</strong>
+          {minimum.priceStatus === 'estimated' && <OfferHint className="price-estimate" note={ESTIMATE_NOTE}>预估</OfferHint>}
+        </span>}
         {showMarket &&
           <ProductMarket standardProductId={String(detail.item.id)} quantity={Number(state.quantity || 1)} currency={state.currency} tags={state.tags} checkoutKey={state.checkoutKey} />}
         {history}

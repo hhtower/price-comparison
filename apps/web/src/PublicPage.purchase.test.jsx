@@ -148,8 +148,10 @@ test.each([
   mockApi({ paymentMethod, priceStatus, settlementQuantity: 1, listedPrice: fee === '含手续费' ? '12' : quote.price });
   await renderWithOffers();
   const card = await screen.findByRole('article');
-  if (fee === '含手续费') expect(card.querySelector('.offer-listed-price')).toHaveTextContent('标价 ¥12');
-  else expect(card.querySelector('.offer-listed-price')).toBeNull();
+  expect(card.querySelector('.offer-listed-price')).toBeNull();
+  const minimum = document.querySelector('.single-minimum');
+  expect(minimum).toHaveTextContent(/^¥12.5 起/);
+  expect(Boolean(within(minimum).queryByRole('button', { name: '预估' }))).toBe(priceStatus === 'estimated');
   const price = card.querySelector('.quote-price');
   expect(price).not.toHaveTextContent(/单件实测|与标价一致|手续费|ⓘ/);
   expect(Boolean(within(price).queryByText('预估'))).toBe(priceStatus === 'estimated');
@@ -159,6 +161,7 @@ test.each([
   expect(amount.closest('[title]')).toBeNull();
   fireEvent.click(amount);
   expect(screen.getByRole('tooltip')).toHaveTextContent(paymentMethod);
+  if (fee === '含手续费') expect(screen.getByRole('tooltip')).toHaveTextContent('商家标价 ¥12');
   if (fee) expect(screen.getByRole('tooltip')).toHaveTextContent(fee);
   fireEvent.keyDown(amount, { key: 'Escape' });
   expect(screen.queryByRole('tooltip')).toBeNull();
@@ -312,7 +315,12 @@ test.each(['/', '/products/42'])('shows verified checkout quantity once in cards
   const tile = facts.closest('.shop-offer');
   expect(within(tile).getByText('¥2', { exact: true })).toBeInTheDocument();
   expect(tile).toHaveTextContent(path === '/' ? '5件合计 ¥10.01' : '5 件起购 · 合计 ¥10.01');
-  if (path === '/products/42') expect(tile).toHaveTextContent('标价 ¥9/件');
+  if (path === '/products/42') {
+    expect(tile).not.toHaveTextContent('标价');
+    expect(document.querySelector('.single-minimum')).toBeNull();
+    fireEvent.click(within(tile).getByRole('button', { name: /查看价格明细/ }));
+    expect(screen.getByRole('tooltip')).toHaveTextContent('商家标价 ¥9/件');
+  }
   fireEvent.click(within(tile).getByRole('checkbox', { name: /对比报价/ }));
   openComparison();
   const comparison = within(screen.getByRole('dialog', { name: '报价对比' }));
@@ -515,6 +523,14 @@ test('detail rows keep the full merchant title and only add missing facts', asyn
   fireEvent.click(heading);
   expect(screen.getByRole('dialog')).toHaveTextContent(offerName);
   expect(screen.getByRole('dialog')).toHaveTextContent('1个月');
+});
+
+test.each(['月卡', '30天', '1个月'])('a standalone %s in the merchant title already covers the monthly duration', async period => {
+  window.history.replaceState({}, '', '/products/42');
+  mockApi({ offerName: `会员 ${period} | 质保7天`, tags: [{ name: 'duration', value: 30 }] });
+  await renderWithOffers();
+  const card = await screen.findByRole('article');
+  expect(card.querySelector('[data-field="duration"]')).toBeNull();
 });
 
 test('detail badges distinguish use duration from a complete warranty promise', async () => {

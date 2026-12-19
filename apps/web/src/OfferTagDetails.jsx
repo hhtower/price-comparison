@@ -37,7 +37,7 @@ export function OfferFacts({ tags, merchantMinimum, settlementQuantity, priceSta
     key: `${fact.name}:${fact.value}`, name: fact.name, text: displayPurchaseTagText(fact, fact.value), group: fact.displayGroup, warranty: ['subscription_warranty', 'usage_warranty'].includes(fact.name),
   })).filter(fact => {
     if (!titleParts) return true;
-    if (fact.name === 'duration' && fact.text === '1个月' && titleParts.some(part => /^(?:个人|按)?月付$/u.test(part))) return false;
+    if (fact.name === 'duration' && fact.text === '1个月' && titleParts.some(part => /^(?:(?:个人|按)?月付|月卡|30天)$/u.test(part))) return false;
     return fact.text !== heading && !titleParts.includes(fact.text);
   });
   return values.length ? <div className="offer-facts" role="group" tabIndex={0} aria-label="商品标签">
