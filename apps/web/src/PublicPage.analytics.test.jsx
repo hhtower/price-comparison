@@ -79,7 +79,8 @@ test('direct product load emits its canonical int64 ID once, including StrictMod
     .map(([, options]) => JSON.parse(options.body)).find(payload => payload.actions.some(action => action.name === 'product_view'));
   expect(view.channel).toBe('a');
   page.rerender(<StrictMode><App /></StrictMode>);
-  fireEvent.change(screen.getByLabelText('报价排序'), { target: { value: 'updated' } });
+  fireEvent.click(screen.getByRole('button', { name: '报价排序' }));
+  fireEvent.click(screen.getByRole('button', { name: '最近更新' }));
   await waitFor(() => expect(fetch.mock.calls.some(([url]) => url.includes('offerSort=updated'))).toBe(true));
   fireEvent.change(screen.getByLabelText('搜索商铺或报价'), { target: { value: 'private search' } });
   fireEvent.submit(screen.getByRole('form', { name: '详情查询' }));

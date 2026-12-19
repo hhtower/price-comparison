@@ -698,7 +698,7 @@ function ShopQuotes({ params, entry, cardProps }) {
 
 const OFFER_SORT_LABELS = { price: '价格从低到高', priceDesc: '价格从高到低', sales: '销量优先', updated: '最近更新' };
 
-function MobileOfferSort({ value, onOpen, onChange }) {
+function OfferSort({ mobile, value, onOpen, onChange }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef(null);
   useEffect(() => {
@@ -720,7 +720,8 @@ function MobileOfferSort({ value, onOpen, onChange }) {
   }}>
     <button ref={trigger} type="button" className="sort-trigger" aria-label="报价排序" aria-description={OFFER_SORT_LABELS[value]}
       aria-expanded={open} onClick={() => { if (!open) onOpen(); setOpen(!open); }}>
-      <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 4h9M3 9h6M3 14h3M15 4v12m-3-3 3 3 3-3" /></svg>
+      {mobile ? <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 4h9M3 9h6M3 14h3M15 4v12m-3-3 3 3 3-3" /></svg>
+        : <>{OFFER_SORT_LABELS[value]}<span className="filter-chevron" aria-hidden="true" /></>}
     </button>
     {open && <div className="sort-options" role="group" aria-label="报价排序">
       {Object.entries(OFFER_SORT_LABELS).map(([key, label]) => <button type="button" key={key} aria-pressed={value === key}
@@ -1044,7 +1045,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
           <input aria-label="搜索商铺或报价" placeholder={mobile && selectedCount ? '搜索' : '搜商铺或报价'} maxLength={500} value={keyword} onChange={event => setKeyword(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault(); }} />
           {keyword ? <button type="button" className="text-button" aria-label="清除搜索" onClick={() => setKeyword('')}>×</button> : null}
         </label>
-        {mobile ? <MobileOfferSort value={state.offerSort} onOpen={() => setFilterOpen(false)} onChange={offerSort => update({ offerSort })} /> :
+        {standalone ? <OfferSort mobile={mobile} value={state.offerSort} onOpen={() => setFilterOpen(false)} onChange={offerSort => update({ offerSort })} /> :
           <label className="detail-sort">
             <select aria-label="报价排序" value={state.offerSort} onChange={event => update({ offerSort: event.target.value })}>
               {Object.entries(OFFER_SORT_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}

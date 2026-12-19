@@ -80,7 +80,8 @@ test('route kind overrides malicious query and stays fixed after reset, clear, s
   fireEvent.change(screen.getByRole('textbox', { name: '搜索商铺或报价' }), { target: { value: '成品号' } });
   fireEvent.submit(screen.getByRole('form', { name: '详情查询' }));
   await waitFor(() => expect(requests.some(url => url.searchParams.get('q') === '成品号')).toBe(true));
-  fireEvent.change(screen.getByRole('combobox', { name: '报价排序' }), { target: { value: 'updated' } });
+  fireEvent.click(screen.getByRole('button', { name: '报价排序' }));
+  fireEvent.click(screen.getByRole('button', { name: '最近更新' }));
   fireEvent.click(screen.getByRole('button', { name: '重置', exact: true }));
   fireEvent.click(screen.getByRole('button', { name: '按商铺', exact: true }));
   fireEvent.click(await screen.findByRole('button', { name: /会员店.*另有 24 条报价/ }));

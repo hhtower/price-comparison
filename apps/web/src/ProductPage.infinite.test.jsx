@@ -135,20 +135,26 @@ test('detail Enter searches immediately once and keeps applied price filters whe
   await act(async () => new Promise(resolve => setTimeout(resolve, 300)));
   expect(calls.filter(({ url }) => url.searchParams.get('q') === '筛选').map(({ url }) => url.pathname).sort())
     .toEqual(['/api/catalog', '/api/catalog/products/42/price-history']);
-  fireEvent.change(screen.getByRole('combobox', { name: '报价排序' }), { target: { value: 'updated' } });
+  const trigger = screen.getByRole('button', { name: '报价排序' });
+  expect(trigger).toHaveTextContent('价格从低到高');
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole('button', { name: '最近更新' }));
+  expect(trigger).toHaveTextContent('最近更新');
+  expect(trigger).toHaveFocus();
   await waitFor(() => expect(calls.at(-1).url.searchParams.get('offerSort')).toBe('updated'));
   expect(calls.at(-1).url.searchParams.get('priceMin')).toBe('10');
   expect(calls.at(-1).url.searchParams.get('priceMax')).toBe('20');
   expect(new URLSearchParams(window.location.search).get('priceMin')).toBe('10');
 });
 
-test('mobile sorting shows the current choice, dismisses and preserves the shop view', async () => {
+test.each(['desktop', 'mobile'])('%s sorting shows the current choice, dismisses and preserves the shop view', async mode => {
   mockApi();
-  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  vi.stubGlobal('matchMedia', () => ({ matches: mode === 'desktop', addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   window.history.replaceState({}, '', '/products/42?detailKind=shops&offerSort=sales');
   render(<App />);
   await screen.findByText('商铺0');
   const trigger = screen.getByRole('button', { name: '报价排序' });
+  expect(trigger.textContent).toBe(mode === 'desktop' ? '销量优先' : '');
   fireEvent.click(trigger);
   expect(screen.getByRole('button', { name: '销量优先' })).toHaveAttribute('aria-pressed', 'true');
   fireEvent.keyDown(screen.getByRole('button', { name: '最近更新' }), { key: 'Escape' });
@@ -170,7 +176,7 @@ test('old page bookmarks start from the first batch while keeping search and sor
   render(<App />);
   await screen.findByText('筛选0');
   await waitFor(() => expect(calls.some(({ url }) => url.searchParams.get('detailPage') === '0')).toBe(true));
-  expect(screen.getByRole('combobox', { name: '报价排序' })).toHaveValue('updated');
+  expect(screen.getByRole('button', { name: '报价排序' })).toHaveTextContent('最近更新');
 });
 
 test('crawlable quote page starts at the requested batch and resets pagination on search', async () => {

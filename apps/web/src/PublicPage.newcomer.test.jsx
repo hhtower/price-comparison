@@ -415,7 +415,8 @@ test('AI detail filters persist and reset, and newcomer never broadens an empty 
   fireEvent.click(screen.getByRole('button', { name: '应用筛选（1）' }));
   await screen.findByText(/^报价3/);
   expect(new URLSearchParams(window.location.search).getAll('membershipKind')).toEqual(['short_term']);
-  fireEvent.change(screen.getByRole('combobox', { name: '报价排序' }), { target: { value: 'updated' } });
+  fireEvent.click(screen.getByRole('button', { name: '报价排序' }));
+  fireEvent.click(screen.getByRole('button', { name: '最近更新' }));
   expect(new URLSearchParams(window.location.search).getAll('membershipKind')).toEqual(['short_term']);
   fireEvent.click(screen.getByRole('button', { name: '重置', exact: true }));
   expect(new URLSearchParams(window.location.search).has('membershipKind')).toBe(false);

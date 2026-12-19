@@ -822,7 +822,7 @@ test('refresh keeps product page filters and starts continuous loading from the 
   expect(request.searchParams.has('shopQuery')).toBe(false);
   expect(request.searchParams.get('q')).toBe('示例');
   expect(screen.getByRole('textbox', { name: '搜索商铺或报价' })).toHaveValue('示例');
-  expect(screen.getByRole('combobox', { name: '报价排序' })).toHaveValue('updated');
+  expect(screen.getByRole('button', { name: '报价排序' })).toHaveTextContent('最近更新');
 });
 
 test('product 404 and service failure remain distinct and retry is available', async () => {
