@@ -196,22 +196,16 @@ function positionOfferHint(tooltip) {
   };
 }
 
-function OfferHint({ children, note, className, label, openOnHover = true }) {
+function OfferHint({ children, note, className }) {
   const [open, setOpen] = useState(false);
   const id = React.useId();
   return <span className="offer-hint" onPointerLeave={event => { if (event.pointerType !== 'touch') setOpen(false); }}>
-    <button type="button" className={className} aria-label={label} aria-expanded={open} aria-describedby={open ? id : undefined}
-      onPointerEnter={event => { if (openOnHover && event.pointerType !== 'touch') setOpen(true); }}
+    <button type="button" className={className} aria-expanded={open} aria-describedby={open ? id : undefined}
+      onPointerEnter={event => { if (event.pointerType !== 'touch') setOpen(true); }}
       onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} onClick={() => setOpen(true)}
       onKeyDown={event => { if (open && event.key === 'Escape') { event.stopPropagation(); setOpen(false); } }}>{children}</button>
     {open && <span role="tooltip" id={id} ref={positionOfferHint}>{note}</span>}
   </span>;
-}
-
-function checkoutFeeLabel(method = '') {
-  const statement = method?.trim().match(/(?:^|[-（(，\s])(无手续费|免手续费|含手续费|手续费\s*(\d+(?:\.\d+)?)%|(\d+(?:\.\d+)?)%手续费)[）)]?$/u);
-  if (!statement || /预估|不含|另收|另付|手续费.*手续费/u.test(method)) return '';
-  return statement[1] === '含手续费' || Number(statement[2] ?? statement[3]) > 0 ? '含手续费' : '无手续费';
 }
 
 const ESTIMATE_NOTE = '按标价估算，以商家为准';
@@ -221,25 +215,18 @@ function OfferPrice({ offer, className = '', starting = false, detailed = false 
   const amount = available ? formatMoney(offer.price, offer.currency) : '—';
   const listed = Number(offer?.listedPrice);
   const listedAmount = offer?.listedPrice != null && String(offer.listedPrice).trim() && Number.isFinite(listed) && listed >= 0
-    ? formatMoney(listed, available ? '' : offer.currency) : '—';
+    ? formatMoney(listed, offer.currency) : '—';
   const estimated = offer?.priceStatus === 'estimated';
   const expired = offer?.priceStatus === 'expired';
-  const showListed = !starting && listedAmount !== '—' && (!available || (!detailed && amount !== formatMoney(listed, offer.currency)));
-  const fee = detailed && available && offer.priceStatus === 'verified' && checkoutFeeLabel(offer.paymentMethod);
+  const showListed = !starting && listedAmount !== '—' && amount !== listedAmount;
   const measuredBulk = !starting && verifiedBulk(offer);
   const minimum = measuredBulk && (offer.merchantMinimum ?? offer.settlementQuantity);
   const total = measuredBulk && offer.settlementTotalAmount != null ? formatMoney(offer.settlementTotalAmount, offer.currency) : null;
   const hint = available ? [offer.paymentMethod,
     offer.priceVerifiedAt ? `核价于 ${new Date(offer.priceVerifiedAt).toLocaleString('zh-CN')}` : null].filter(Boolean).join(' · ') : undefined;
   const label = expired ? '上次实测' : estimated ? '预估价' : measuredBulk ? '结算单价' : '结算价';
-  const details = detailed && available && [
-    estimated ? ESTIMATE_NOTE : expired && '上次核价已过期。',
-    listedAmount !== '—' && `商家标价 ${formatMoney(listed, offer.currency)}${measuredBulk ? '/件' : ''}`,
-    fee && !hint.includes(fee) && fee, hint,
-  ].filter(Boolean).join(' · ');
   return <span className={`offer-price ${className}${available ? '' : ' price-unavailable'}`} title={detailed ? undefined : hint}>
-    {details ? <OfferHint className="price-details" openOnHover={false} label={`${label} ${amount}，查看价格明细`} note={details}>{amount}</OfferHint>
-      : <span aria-label={available ? `${label} ${amount}${hint ? `，${hint}` : ''}` : '暂无报价'}>{amount}</span>}
+    <span aria-label={available ? `${label} ${amount}${hint ? `，${hint}` : ''}` : '暂无报价'}>{amount}</span>
     {measuredBulk && <span className="offer-price-suffix">/件</span>}
     {detailed && measuredBulk && <small className="bulk-note">{minimum} 件起购{total && <>
       {' · '}{minimum !== offer.settlementQuantity && `${offer.settlementQuantity} 件`}合计 <strong>{total}</strong>
@@ -250,7 +237,7 @@ function OfferPrice({ offer, className = '', starting = false, detailed = false 
       : <span className="offer-price-suffix price-estimate">预估</span>)}
     {!detailed && expired && <small>价格已过期{offer.priceVerifiedAt && ` · ${new Date(offer.priceVerifiedAt).toLocaleDateString('zh-CN')}`}</small>}
     {starting && available ? <span className="offer-price-suffix"> 起</span> : null}
-    {showListed && <span className="offer-listed-price"><span className="offer-price-separator" aria-hidden="true"> / </span>标价 {listedAmount}{measuredBulk && '/件'}</span>}
+    {showListed && <span className="offer-listed-price">{!detailed && <span className="offer-price-separator" aria-hidden="true"> / </span>}标价 {detailed || !available ? listedAmount : formatMoney(listed, '')}{measuredBulk && '/件'}</span>}
   </span>;
 }
 
@@ -901,7 +888,9 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
         {minimum && <span className="single-minimum"><strong>{formatMoney(minimum.price, state.currency)} 起</strong>
           {minimum.priceStatus === 'estimated' && <OfferHint className="price-estimate" note={ESTIMATE_NOTE}>预估</OfferHint>}
         </span>}
-        {commonPrice && <span className="common-price">常见价 {formatMoney(commonPrice[0], state.currency)}{Number(commonPrice[0]) !== Number(commonPrice[1]) && `–${formatMoney(commonPrice[1], state.currency)}`}</span>}
+        {commonPrice && <span className="common-price">常见价 <strong>
+          {formatMoney(commonPrice[0], state.currency)}{Number(commonPrice[0]) !== Number(commonPrice[1]) && ` – ${formatMoney(commonPrice[1], state.currency)}`}
+        </strong></span>}
         {showMarket &&
           <ProductMarket standardProductId={String(detail.item.id)} quantity={Number(state.quantity || 1)} currency={state.currency} tags={state.tags} checkoutKey={state.checkoutKey} />}
         {history}

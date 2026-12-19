@@ -138,33 +138,29 @@ test('removing the checkout filter expands both quotes and history without chang
 });
 
 test.each([
-  ['支付宝（免手续费）', 'verified', '无手续费'],
-  ['支付宝-2%手续费', 'verified', '含手续费'],
-  ['支付宝（手续费0%）', 'verified', '无手续费'],
-  ['支付宝（不含手续费）', 'verified', ''],
-  ['支付宝（含手续费）', 'estimated', ''],
-  ['pay', 'verified', ''],
-])('quote cards show distinct prices and only label explicit fees for %s', async (paymentMethod, priceStatus, fee) => {
+  ['verified', '12', '标价 ¥12'],
+  ['estimated', '9.00', '标价 ¥9'],
+  ['verified', '12.5', null],
+  ['estimated', null, null],
+])('quote cards show distinct list prices inline for %s with list price %s', async (priceStatus, listedPrice, expected) => {
   window.history.replaceState({}, '', '/products/42');
-  mockApi({ paymentMethod, priceStatus, settlementQuantity: 1, listedPrice: fee === '含手续费' ? '12' : quote.price });
+  mockApi({ paymentMethod: '支付宝-2%手续费', priceStatus, settlementQuantity: 1, listedPrice });
   await renderWithOffers();
   const card = await screen.findByRole('article');
-  expect(card.querySelector('.offer-listed-price')).toBeNull();
+  if (expected) expect(within(card).getByText(expected)).toBeVisible();
+  else expect(card.querySelector('.offer-listed-price')).toBeNull();
   const minimum = document.querySelector('.single-minimum');
   expect(minimum).toHaveTextContent(/^¥12.5 起/);
   expect(Boolean(within(minimum).queryByRole('button', { name: '预估' }))).toBe(priceStatus === 'estimated');
   const price = card.querySelector('.quote-price');
   expect(price).not.toHaveTextContent(/单件实测|与标价一致|手续费|ⓘ/);
   expect(Boolean(within(price).queryByText('预估'))).toBe(priceStatus === 'estimated');
-  const amount = within(price).getByRole('button', { name: /查看价格明细/ });
+  const amount = within(price).getByText('¥12.5');
+  expect(amount.closest('button')).toBeNull();
   fireEvent.pointerEnter(amount, { pointerType: 'mouse' });
   expect(screen.queryByRole('tooltip')).toBeNull();
   expect(amount.closest('[title]')).toBeNull();
   fireEvent.click(amount);
-  expect(screen.getByRole('tooltip')).toHaveTextContent(paymentMethod);
-  if (fee === '含手续费') expect(screen.getByRole('tooltip')).toHaveTextContent('商家标价 ¥12');
-  if (fee) expect(screen.getByRole('tooltip')).toHaveTextContent(fee);
-  fireEvent.keyDown(amount, { key: 'Escape' });
   expect(screen.queryByRole('tooltip')).toBeNull();
 });
 
@@ -173,7 +169,8 @@ test('header shows the full common price range and positions estimates independe
   mockApi({ priceStatus: 'estimated', settlementQuantity: 1, pair: true });
   await renderWithOffers();
   const header = (await screen.findByRole('heading', { level: 1 })).closest('header');
-  expect(await within(header).findByText('常见价 ¥18–¥29.5')).toBeVisible();
+  const common = await within(header).findByText('常见价');
+  expect(within(common).getByText('¥18 – ¥29.5')).toBeVisible();
   const estimate = within(header).getByRole('button', { name: '预估' });
   vi.spyOn(document.querySelector('.detail-query-panel'), 'getBoundingClientRect').mockReturnValue({ bottom: 202 });
   fireEvent.pointerEnter(estimate, { pointerType: 'mouse' });
@@ -240,9 +237,7 @@ test.each([5, undefined])('bulk checkout shows one minimum and the original tota
   expect(card.textContent.match(/起购/g)).toHaveLength(1);
   expect(card).toHaveTextContent('5 件起购 · 合计 ¥95');
   expect(card.querySelector('.bulk-note strong')).toHaveTextContent('¥95');
-  fireEvent.click(within(card.querySelector('.quote-price')).getByRole('button'));
-  expect(screen.getByRole('tooltip')).toHaveTextContent('标价 ¥19/件');
-  expect(screen.getByRole('tooltip')).toHaveTextContent('核价于');
+  expect(card).not.toHaveTextContent('标价');
   fireEvent.click(within(card).getByRole('checkbox'));
   fireEvent.click(screen.getByRole('button', { name: /取消对比 示例店/ }));
   expect(within(card).getByRole('checkbox')).not.toBeChecked();
@@ -334,10 +329,8 @@ test.each(['/', '/products/42'])('shows verified checkout quantity once in cards
   expect(within(tile).getByText('¥2', { exact: true })).toBeInTheDocument();
   expect(tile).toHaveTextContent(path === '/' ? '5件合计 ¥10.01' : '5 件起购 · 合计 ¥10.01');
   if (path === '/products/42') {
-    expect(tile).not.toHaveTextContent('标价');
+    expect(within(tile).getByText('标价 ¥9/件')).toBeVisible();
     expect(document.querySelector('.single-minimum')).toBeNull();
-    fireEvent.click(within(tile).getByRole('button', { name: /查看价格明细/ }));
-    expect(screen.getByRole('tooltip')).toHaveTextContent('商家标价 ¥9/件');
   }
   fireEvent.click(within(tile).getByRole('checkbox', { name: /对比报价/ }));
   openComparison();
