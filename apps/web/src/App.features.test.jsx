@@ -147,7 +147,8 @@ for (const [tier, name] of [['team', 'Claude Team Standard 标准席位'], ['tea
 ])(`${name} feature route %s keeps offers and history scoped`, async (kind, label) => {
   const requests = mockApi({ identity: { family: 'anthropic', product: 'claude', tier }, kind, name });
   mount('/products/42/features/' + kind + '?membershipKind=account&newcomer=true');
-  await screen.findByRole('heading', { name: name + ' · ' + label, level: 1 });
+  const displayName = tier === 'team' ? 'Claude Team' : 'Claude Team Premium';
+  await screen.findByRole('heading', { name: displayName + ' · ' + label, level: 1 });
   await screen.findByText(/^租号报价0/);
   expectScope(requests, kind);
   expect(screen.queryByRole('switch', { name: '新手' })).not.toBeInTheDocument();

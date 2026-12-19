@@ -31,7 +31,9 @@ test('all product metadata reads retain identities used for matching translated 
       { family: 'openai', product: 'chatgpt', name: 'ChatGPT Premium', tier: 'team_5x', alias: 'ChatGPT Business Premium', requested: 'ChatGPT Team 5x', display: 'ChatGPT Premium' },
       { family: 'anthropic', product: 'claude', name: 'Claude Max 20x', tier: 'max_20x', alias: 'Claude Ultra', requested: 'Claude Max 20x', display: 'Claude Ultra' },
       { family: 'anthropic', product: 'claude', name: 'Claude Ultra', tier: 'max_20x', alias: 'Claude Ultra 10x', requested: 'Claude Max 20x', display: 'Claude Ultra' },
+      { family: 'anthropic', product: 'claude', name: 'Claude Team Standard 标准席位', tier: 'team', alias: 'Claude Team Standard', requested: 'Claude Team Standard 标准席位', display: 'Claude Team' },
       { family: 'anthropic', product: 'claude', name: 'Claude Team 5x', tier: 'team_5x', alias: 'Claude Team Premium', requested: 'Claude Team 5x', display: 'Claude Team Premium' },
+      { family: 'anthropic', product: 'claude', name: 'Claude Team Premium 高级席位', tier: 'team_5x', alias: 'Claude Team Premium', requested: 'Claude Team Premium 高级席位', display: 'Claude Team Premium' },
     ]) {
       row = { ...row, family: sample.family, product: sample.product, name: sample.name, tier: sample.tier, aliases: sample.family === 'anthropic' || sample.tier === 'team_5x' ? [] : [sample.alias] };
       for (const product of [(await repository.publicProducts()).items[0], await repository.publicProduct('42'),

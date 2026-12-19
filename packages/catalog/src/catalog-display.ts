@@ -112,8 +112,8 @@ export const CATALOG_PRODUCT_ALIASES: Readonly<Record<string, readonly string[]>
     'ChatGPT Team 5x', 'ChatGPT Team5x', 'ChatGPT Team 10x', 'ChatGPT Team10x', 'ChatGPT Business 5x', 'ChatGPT Business 10x'],
   'anthropic/claude/max_5x': ['Claude Max', 'Claude Max 5x', 'Claude Max 100'],
   'anthropic/claude/max_20x': ['Claude Ultra', 'Claude Max 20x', 'Claude Ultra 10x', 'Claude Max 200'],
-  'anthropic/claude/team': ['Claude Team', 'Claude Team Standard'],
-  'anthropic/claude/team_5x': ['Claude Team Premium', 'Claude Team 5x'],
+  'anthropic/claude/team': ['Claude Team', 'Claude Team Standard', 'Claude Team Standard 标准席位'],
+  'anthropic/claude/team_5x': ['Claude Team Premium', 'Claude Team 5x', 'Claude Team Premium 高级席位'],
 };
 
 export const CATALOG_DISPLAY_SEARCH_LABELS = {
