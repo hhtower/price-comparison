@@ -1287,6 +1287,7 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
   const brandHeader = useRef(null);
   const [brandVisible, setBrandVisible] = useState(true);
   const catalogToolbar = useRef(null);
+  const searchInput = useRef(null);
   useEffect(() => {
     const header = brandHeader.current;
     if (!header || typeof IntersectionObserver === 'undefined') return;
@@ -1453,7 +1454,8 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
   const facetError = productsQuery.isError || facetQuery.isError ? '筛选条件加载失败' : '';
   const platforms = useMemo(() => ['全部', ...groupCatalogPlatforms([...data.platformFacets.filter(item => item !== '全部'), ...(platform === '全部' ? [] : [platform])])], [data.platformFacets, platform]);
   const allTags = useMemo(() => uniqueTags([facetTags, [...selectedTags].map(tag => JSON.parse(tag))]), [selectedTags, facetTags]);
-  const intentTags = aiSearch && membershipNegation.test(query) ? EMPTY_LIST : searchIntentTags(membershipSearch(query, aiSearch, searchIdentity, teamSearch).text);
+  const queryMembership = membershipSearch(query, aiSearch, searchIdentity, teamSearch);
+  const intentTags = aiSearch && membershipNegation.test(query) ? EMPTY_LIST : searchIntentTags(queryMembership.text);
   const hasRecognizedIntent = intentTags.length > 0 || searchMembership.kinds.length > 0;
   const selectedTagList = useMemo(() => allTags.filter(tag => selectedTags.has(tagKey(tag))), [allTags, selectedTags]);
   const activeTagLabels = useMemo(() => selectedTagList.map(displayTag), [selectedTagList]);
@@ -1470,7 +1472,9 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
   };
   const draftRequest = catalogParams(searchMembership.text, platform, draftTags, draftProduct, newcomer, draftKinds).toString();
   const replacingCatalog = catalogQuery.isPlaceholderData || !membershipReady;
-  const { SearchLayout = React.Fragment, ListHeader, ItemExtra, itemHeading } = catalogPage ?? {};
+  const { SearchLayout = React.Fragment, ListHeader, EmptyResults, ItemExtra, itemHeading } = catalogPage ?? {};
+  const conditionCount = intentTags.length + selectedCount;
+  const showClearAll = ListHeader && conditionCount > 1;
   const visibleItems = useMemo(() => (catalogQuery.data?.pages ?? EMPTY_LIST).flatMap(page =>
     (page.items ?? EMPTY_LIST).flatMap(item => {
       const entry = group => ({ item, group, key: `${item.id}:${group?.kind || 'standard'}`, hasListHeader: Boolean(ListHeader),
@@ -1485,6 +1489,15 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
     })),
   [catalogQuery.data, priceRevision, ListHeader, ItemExtra, itemHeading, request]);
   const clearFilters = () => { if (selectedCount) { setSelectedTags(new Set()); setSelectedProduct(''); setMembershipKinds([]); if (searchMembership.kinds.length) changeSearch(searchMembership.text); trackUsage('filter'); } setDraftTags(new Set()); setDraftProduct(''); setDraftMembershipKinds([]); };
+  const clearIntents = () => setQuery(parseCatalogSearch(queryMembership.text).text);
+  const clearConditions = () => {
+    clearFilters();
+    if (intentTags.length) clearIntents();
+  };
+  const editSearch = () => {
+    searchInput.current.focus();
+    searchInput.current.select();
+  };
   const applyFilters = () => {
     if (!equalTags(selectedTags, draftTags) || selectedProduct !== draftProduct || membershipKinds.join() !== draftKinds.join()) {
       setSelectedTags(new Set(draftTags)); setSelectedProduct(draftProduct); setMembershipKinds(draftKinds);
@@ -1607,7 +1620,7 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
         <div className="catalog-search-row">
         {!brandVisible ? <a className="catalog-home-link" href="/" aria-label="返回首页"><img src={logoUrl} width="28" height="28" alt="" aria-hidden="true" /></a> : null}
         <SearchLayout>
-          <label className="search-field"><span aria-hidden="true">⌕</span><input aria-label="搜索商品" value={query} maxLength={500} placeholder={catalogPage && !desktopFilters ? '搜索商品' : '搜索商品，如 Plus、Claude'} autoComplete="off" onChange={(event) => changeSearch(event.target.value)}
+          <label className="search-field"><span aria-hidden="true">⌕</span><input ref={searchInput} aria-label="搜索商品" value={query} maxLength={500} placeholder={catalogPage && !desktopFilters ? '搜索商品' : '搜索商品，如 Plus、Claude'} autoComplete="off" onChange={(event) => changeSearch(event.target.value)}
             onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
             onKeyDown={event => { if (event.key === 'Enter' && !composing && !event.nativeEvent.isComposing && query.trim() !== search) submitSearch(query.trim()); }} />{query ? <button type="button" className="text-button" aria-label="清除搜索" onClick={() => changeSearch('')}>×</button> : null}</label>
           <button type="button" className={`icon-button ${loading ? 'is-refreshing' : ''}`} title={loading ? '正在刷新价格' : '刷新价格'} aria-label={loading ? '正在刷新价格' : '刷新价格'} aria-busy={loading} onClick={refreshCatalog}><span className="refresh-icon" aria-hidden="true">↻</span></button>
@@ -1623,7 +1636,6 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
           </div>
         </div>
       </section>
-      {ListHeader && <ListHeader sort={sort} onSort={changeSort} />}
       </div>
       </> : null}
       {productId ? <div className="product-page-content">
@@ -1644,20 +1656,37 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
         {showMembershipFilter ? <MembershipFilter identity={draftProductData?.identity} value={draftKinds} onChange={setDraftMembershipKinds} /> : null}
       </FilterPanel>
       <div className="catalog-scroll">
-        {intentTags.length ? <div className="intent-chips" aria-label="已识别购买条件">{intentTags.map((tag) => <button type="button" key={tagKey(tag)} aria-label={`移除${displayPurchaseValue(tag)}`} onClick={() => { setQuery(removeSearchIntent(query, tag)); }}>{displayPurchaseValue(tag)} <span aria-hidden="true">×</span></button>)}<button type="button" className="intent-clear" onClick={() => { setQuery(parseCatalogSearch(searchMembership.text).text); }}>清除已识别条件</button></div> : null}
-        {selectedCount ? <div className="selected-filters" aria-label="已选筛选条件">{selectedProduct ? <button type="button" onClick={() => { clearSelectedProduct(); trackUsage('filter'); }}>{selectedProductName} ×</button> : null}
-          {selectedMemberships.map(({ kind, kinds }) => <button type="button" key={kind} onClick={() => {
-            const next = effectiveKinds.filter(value => !kinds.includes(value)); setMembershipKinds(next); setDraftMembershipKinds(next);
-            if (searchMembership.kinds.length) { setQuery(searchMembership.text); setSearch(searchMembership.text); }
-          }}>AI会员：{membershipKindLabel(kind, productQuery.data?.identity)} ×</button>)}
-          {selectedTagList.map((tag) => <button type="button" key={tagKey(tag)} onClick={() => { const next = new Set(selectedTags); next.delete(tagKey(tag)); setSelectedTags(next); setDraftTags(next); trackUsage('filter'); }}>{minimumDaysDimension(tag.name) ? `${TAG_LABELS[minimumDaysDimension(tag.name)]}至少 ${tag.value} 天` : displayPurchaseTagText(tag, displayPurchaseValue(tag))} ×</button>)}<button type="button" className="clear-filter-button" onClick={clearFilters}>清除全部</button></div> : null}
+        {conditionCount > 0 && <div className="catalog-conditions">
+          {intentTags.length > 0 && <div className="intent-chips" aria-label="已识别购买条件">
+            {intentTags.map(tag => <button type="button" key={tagKey(tag)} aria-label={`移除${displayPurchaseValue(tag)}`} onClick={() => setQuery(removeSearchIntent(query, tag))}>{displayPurchaseValue(tag)} <span aria-hidden="true">×</span></button>)}
+            {!ListHeader && <button type="button" className="intent-clear" onClick={clearIntents}>清除已识别条件</button>}
+          </div>}
+          {selectedCount > 0 && <div className="selected-filters" aria-label="已选筛选条件">
+            {selectedProduct && <button type="button" onClick={() => { clearSelectedProduct(); trackUsage('filter'); }}>{selectedProductName} ×</button>}
+            {selectedMemberships.map(({ kind, kinds }) => <button type="button" key={kind} onClick={() => {
+              const next = effectiveKinds.filter(value => !kinds.includes(value)); setMembershipKinds(next); setDraftMembershipKinds(next);
+              if (searchMembership.kinds.length) { setQuery(searchMembership.text); setSearch(searchMembership.text); }
+            }}>AI会员：{membershipKindLabel(kind, productQuery.data?.identity)} ×</button>)}
+            {selectedTagList.map(tag => <button type="button" key={tagKey(tag)} onClick={() => { const next = new Set(selectedTags); next.delete(tagKey(tag)); setSelectedTags(next); setDraftTags(next); trackUsage('filter'); }}>{minimumDaysDimension(tag.name) ? `${TAG_LABELS[minimumDaysDimension(tag.name)]}至少 ${tag.value} 天` : displayPurchaseTagText(tag, displayPurchaseValue(tag))} ×</button>)}
+            {!ListHeader && <button type="button" className="clear-filter-button" onClick={clearFilters}>清除全部</button>}
+          </div>}
+          {showClearAll && <button type="button" className="text-button" onClick={clearConditions}>清除全部</button>}
+        </div>}
         {error ? <div className="catalog-error" role="alert"><span>{error}</span><button type="button" onClick={() => catalogQuery.refetch()}>重新加载</button></div> : null}
         {loading && !visibleItems.length ? <CatalogSkeleton /> : null}
+        {ListHeader && visibleItems.length > 0 && <ListHeader sort={sort} onSort={changeSort} />}
         <section id="catalog-quotes" className="catalog" aria-label="商品列表" aria-busy={loading} inert={replacingCatalog || undefined}><CatalogList offerSort={sort} items={visibleItems} priceRevision={priceRevision} onHeightChanged={onHeightChanged} activeTagLabels={activeTagLabels} onOpenDetail={openDetail} onOfferDetails={openOfferDetails} onEndReached={loadNextPage} comparison={comparison} onCompare={toggleComparison} newcomer={effectiveNewcomer} factLimit={desktopFilters ? 2 : 1} /></section>
         {catalogQuery.isFetchingNextPage ? <p className="catalog-infinite-end catalog-loading-more" role="status" aria-label="正在加载更多商品"><span className="catalog-loading-spinner" aria-hidden="true" />正在为你加载更多商品…</p> : null}
         {catalogQuery.isFetchNextPageError ? <div className="catalog-error" role="alert"><span>更多商品暂时没能加载出来</span><button type="button" onClick={() => catalogQuery.fetchNextPage()}>重试加载</button></div> : null}
         {!catalogQuery.hasNextPage && !catalogQuery.isFetching && visibleItems.length ? <p className="catalog-infinite-end">已经到底啦，当前符合条件的商品都在这里了。</p> : null}
-        <section className="empty-state" hidden={Boolean(visibleItems.length) || loading || Boolean(error) || catalogQuery.isFetchNextPageError}><strong>{hasRecognizedIntent || selectedCount ? '没有同时满足这些条件的报价' : '还没有匹配结果'}</strong><span>{hasRecognizedIntent ? '可以移除一个条件，或换个关键词继续找。' : selectedCount ? '清除部分筛选，或换个关键词试试。' : '试试其他关键词或商品平台。'}</span>{hasRecognizedIntent ? <button type="button" className="primary-button" onClick={() => { setQuery(parseCatalogSearch(searchMembership.text).text); }}>清除已识别条件</button> : selectedCount ? <button type="button" className="primary-button" onClick={clearFilters}>清除筛选</button> : null}</section>
+        {!visibleItems.length && !loading && !error && !catalogQuery.isFetchNextPageError && (
+          EmptyResults ? <EmptyResults query={query.trim()} editSearch={editSearch} clearConditions={conditionCount ? clearConditions : undefined} /> :
+          <section className="empty-state">
+            <strong>{hasRecognizedIntent || selectedCount ? '没有同时满足这些条件的报价' : '还没有匹配结果'}</strong>
+            <span>{hasRecognizedIntent ? '可以移除一个条件，或换个关键词继续找。' : selectedCount ? '清除部分筛选，或换个关键词试试。' : '试试其他关键词或商品平台。'}</span>
+            {!showClearAll && (hasRecognizedIntent ? <button type="button" className="primary-button" onClick={clearIntents}>清除已识别条件</button> : selectedCount ? <button type="button" className="primary-button" onClick={clearFilters}>清除筛选</button> : null)}
+          </section>
+        )}
       </div>
       <section className="catalog-seo-panel" aria-label="比价说明与常见问题">
         <CatalogSeoIntro />

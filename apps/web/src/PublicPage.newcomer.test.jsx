@@ -58,6 +58,40 @@ test('embedded catalogs can add a sort control and page-scoped row content', asy
   await waitFor(() => expect(requests.some(url => url.pathname === '/api/catalog' && url.searchParams.get('sort') === 'price')).toBe(true));
 });
 
+const tablePage = { path: '/catalog', title: '目录', description: '目录', ListHeader: () => <div>商品列名</div> };
+
+test('catalog column headings stay with results below recognized and selected conditions', async () => {
+  const params = new URLSearchParams({ q: 'plus 30天', tag: JSON.stringify({ name: 'region', value: 'us' }) });
+  history.replaceState({}, '', `/catalog?${params}`);
+  mockCatalog();
+  render(<PublicPage catalogPage={tablePage} />);
+  const heading = await screen.findByText('商品列名');
+  expect(heading.nextElementSibling).toBe(screen.getByRole('region', { name: '商品列表' }));
+  for (const label of ['已识别购买条件', '已选筛选条件']) {
+    expect(screen.getByLabelText(label).compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
+  fireEvent.click(screen.getByRole('button', { name: '清除全部' }));
+  expect(screen.getByRole('textbox', { name: '搜索商品' })).toHaveValue('plus');
+  expect(screen.queryByLabelText('已选筛选条件')).toBeNull();
+  expect(screen.queryByLabelText('已识别购买条件')).toBeNull();
+  await waitFor(() => expect(new URLSearchParams(location.search).get('q')).toBe('plus'));
+  expect(new URLSearchParams(location.search).has('tag')).toBe(false);
+});
+
+test('empty and loading catalogs omit column headings and keep single conditions removable', async () => {
+  history.replaceState({}, '', '/catalog?q=plus+30天');
+  const pending = Promise.withResolvers();
+  vi.stubGlobal('fetch', vi.fn(() => pending.promise));
+  render(<PublicPage catalogPage={tablePage} />);
+  expect(screen.queryByText('商品列名')).toBeNull();
+  pending.resolve(Response.json({ total: 0, items: [], platformFacets: [] }));
+  await waitFor(() => expect(screen.getByText('没有同时满足这些条件的报价')).toBeVisible());
+  expect(screen.queryByText('商品列名')).toBeNull();
+  expect(screen.getByRole('button', { name: '清除已识别条件' })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '移除1个月' }));
+  expect(screen.getByRole('textbox', { name: '搜索商品' })).toHaveValue('plus');
+});
+
 test('an embedded catalog saves only filters and sort, respecting explicit links and the default catalog mode', async () => {
   const catalogPage = { path: '/catalog', title: '商品目录', description: '按平台浏览', preferencesKey: 'catalog-test' };
   localStorage.setItem(storageKey, 'newcomer');
