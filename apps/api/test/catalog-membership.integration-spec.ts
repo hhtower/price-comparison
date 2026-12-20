@@ -25,6 +25,7 @@ import { up as removeDecisionMetadata } from '../src/database/migrations/055_mem
 import { up as mergeGoogleMail } from '../src/database/migrations/081_google_mail_20261215.js';
 import { up as initializeProducts, down as restoreProductTriggers } from '../src/database/migrations/093_product_insert_20261221.js';
 import { up as filterUpdates, down as restoreUpdates } from '../src/database/migrations/094_membership_updates_20261221.js';
+import { up as filterRevisions, down as restoreRevisions } from '../src/database/migrations/095_display_revisions_20261221.js';
 import { MEMBERSHIP_KINDS, membershipGroupKinds, MEMBERSHIP_BRANCH_POLICIES, membershipGroupingVersion, type MembershipGroup, type MembershipKind } from '@price-comparison/catalog/membership-policy';
 import { VersioningType } from '@nestjs/common';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
@@ -159,6 +160,41 @@ describe('membership catalog features share standard identities', { skip: !proce
         where id=${products.account}::bigint`.execute(tx);
       throw new Error('rollback revision probe');
     }), /rollback revision probe/);
+  });
+
+  test('display revision migration withdraws unsupported classifications once and preserves verified rows', async () => {
+    await assert.rejects(db.transaction().execute(async tx => {
+      await restoreRevisions(tx);
+      const kinds = () => tx.selectFrom('catalog_membership_kinds').selectAll().orderBy('product_id').execute();
+      const version = async () => (await tx.selectFrom('catalog_cache_versions').select('version').executeTakeFirstOrThrow()).version;
+      const expected = await kinds();
+      const before = await version();
+      await sql`insert into catalog_membership_kinds (product_id,kind,policy_version)
+        select ${products.pending}::bigint,kind,policy_version from catalog_membership_kinds where product_id=${products.account}::bigint`.execute(tx);
+      await filterRevisions(tx);
+      await filterRevisions(tx);
+      assert.deepEqual(await kinds(), expected);
+      assert.equal(await version(), before + 1n);
+      throw new Error('rollback revision migration');
+    }), /rollback revision migration/);
+  });
+
+  test('a matching display revision retains the kind without reclassifying; stale revisions withdraw it', async () => {
+    await assert.rejects(db.transaction().execute(async tx => {
+      const id = BigInt(products.account!);
+      await sql`create function reject_kind_write() returns trigger language plpgsql as $$
+        begin raise exception 'unexpected classification write'; end $$`.execute(tx);
+      await sql`create trigger reject_kind_write before insert or update on catalog_membership_kinds
+        for each row execute function reject_kind_write()`.execute(tx);
+      await sql`update products set standardization_revision=standardization_revision+1,
+        membership_features=jsonb_set(membership_features,'{revision}',to_jsonb((standardization_revision+1)::text))
+        where id=${id}`.execute(tx);
+      const kind = () => tx.selectFrom('catalog_membership_kinds').select('kind').where('product_id', '=', id).executeTakeFirst();
+      assert.deepEqual(await kind(), { kind: 'account' });
+      await sql`update products set standardization_revision=standardization_revision+1 where id=${id}`.execute(tx);
+      assert.equal(await kind(), undefined);
+      throw new Error('rollback matched revision');
+    }), /rollback matched revision/);
   });
 
   test('inserting a classified product and its tags together preserves both projections', async () => {
