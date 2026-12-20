@@ -76,6 +76,18 @@ test('deleting one name deletes all shops, specs and locked/manual members, pres
   assert.equal((await db.selectFrom('offers').select('id').where('product_id', '=', peer.id).execute()).length, 1);
 });
 
+test('batch deletion links each nonempty normalized name without linking blank peers', async () => {
+  const first = await seed('ＡＢＣ  批量');
+  const second = await seed('另一个批量');
+  const blank = await seed('  ');
+  const peer = await seed('abc 批量');
+  const other = await seed(second.name);
+  const untouched = await seed(' ');
+  await products.softDeleteBatch([first.id, second.id, blank.id]);
+  for (const row of [first, second, blank, peer, other]) assert.equal(await products.findById(row.id), undefined);
+  assert.ok(await products.findById(untouched.id));
+});
+
 test('a historical deleted name suppresses new imports, crawls and renamed listings', async () => {
   const deleted = await seed('历史删除商品 Plus 长名称', '', true);
   const shop = await seed('其他店铺占位');
