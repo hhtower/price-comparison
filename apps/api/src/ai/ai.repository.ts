@@ -24,6 +24,7 @@ import { readAiBatchLimits } from '../config/env.js';
 import { extractionProgressDelta, getJobProgress, incrementJobProgress, type ProgressSnapshot } from './ai-progress.repository.js';
 import { readLatestManualDecisions, isManualDecisionForCurrentEvidence, suppressManualDecisionTrigger, readSourceChangeReusedProducts } from '../standardization/decision-history.js';
 import { loadCatalogAliases } from '../standardization/catalog-aliases.js';
+import { memberCounts } from '../standardization/member-counts.js';
 import { canonicalizeMatchText } from '../standardization/canonical-key.js';
 import { IDENTITY_POLICY_VERSION, explicitIdentityConflict, identityEvidenceByPriority } from '../standardization/identity-policy.js';
 import { API_RELAY_EXCLUSION_CODE, API_RELAY_EXCLUSION_REASON, isExcludedApiRelay } from '../standardization/catalog-exclusion.js';
@@ -1916,18 +1917,12 @@ export class AiRepository {
     const filter = sql`sp.verification_state='verified' and sp.merged_into_id is null
       ${escaped ? sql`and (sp.name ilike ${`%${escaped}%`} or sp.standard_key ilike ${`%${escaped}%`} or sp.platform ilike ${`%${escaped}%`})` : sql``}`;
     const { rows } = await sql<Record<string, unknown>>`
+      with page as materialized (select id,standard_key,name,platform from standard_products sp
+        where ${filter} ${afterId === undefined ? sql`` : sql`and sp.id > ${afterId}`}
+        order by sp.id limit ${limit + 1})
       select sp.id as "standardProductId", sp.standard_key as "standardProductKey", sp.name as "standardName", sp.platform,
-        count(current_member.product_id)::int as "productCount", count(distinct current_member.shop_id)::int as "shopCount"
-      from standard_products sp
-      left join (
-        select m.standard_product_id, m.product_id, p.shop_id
-        from standard_product_members m
-        join products p on p.id=m.product_id and p.deleted_at is null
-        join shops s on s.id=p.shop_id and s.enabled and s.deleted_at is null
-        where m.publication_state='published'
-      ) current_member on current_member.standard_product_id=sp.id
-      where ${filter} ${afterId === undefined ? sql`` : sql`and sp.id > ${afterId}`}
-      group by sp.id order by sp.id limit ${limit + 1}
+        coalesce(member_count,0)::int as "productCount", coalesce(shop_count,0)::int as "shopCount"
+      from page sp left join (${memberCounts('published')}) counts on counts.standard_product_id=sp.id order by sp.id
     `.execute(this.database);
     const items = rows.slice(0, limit).map(row => stringifyBigints(row) as StandardProductSummary);
     const page: KeysetPage<StandardProductSummary> = { items, nextCursor: rows.length > limit ? String(items.at(-1)!.standardProductId) : null };

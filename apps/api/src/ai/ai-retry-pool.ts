@@ -20,7 +20,12 @@ export function currentUnclassifiedQuery(db: Kysely<DatabaseSchema>, jobId?: Raw
     select product.* from ai_job_input_members scope_member
     join products product on product.id = scope_member.product_id
     where scope_member.job_id = ${jobId} offset 0
-  )` : sql<ProductTable>`products`).as('p');
+  )` : sql<ProductTable>`(
+    select product.* from products product where product.id in (
+      select product_id from ai_standardization_results where status='unclassified'
+      union all select product_id from report_lost_results
+    )
+  )`).as('p');
   // Collect lost requests once instead of revisiting every product's unrelated task history.
   const report = db.with(cte => cte('report_lost_results').materialized(), () => sql`(${lostStandardizationResults()})`);
   return report.selectFrom(products)

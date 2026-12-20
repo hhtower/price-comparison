@@ -30,7 +30,7 @@ function publicStandard(alias: string): RawBuilder<boolean> {
   return sql<boolean>`${sp}.hidden = false and ${sp}.merged_into_id is null and ${sp}.verification_state = 'verified'
     and exists (select 1 from standard_product_members m join products p on p.id = m.product_id
       join shops sh on sh.id = p.shop_id where m.standard_product_id = ${sp}.id
-      and m.publication_state = 'published' and p.deleted_at is null and sh.deleted_at is null and sh.enabled = true)`;
+      and m.publication_state = 'published' and p.deleted_at is null and sh.deleted_at is null and sh.enabled = true offset 0)`;
 }
 
 function productMetadata(row: { id: string; name: string; platform: string; platform_group: string; family: string | null; product: string | null; tier: string | null; aliases: string[]; merged_into_id: string | null }): PublicCatalogProduct {

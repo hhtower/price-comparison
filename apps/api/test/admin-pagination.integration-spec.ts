@@ -171,6 +171,11 @@ describe('admin pagination bounds database reads and response payloads', () => {
       captured_at: new Date('2026-11-01T00:00:00Z'),
     }))).execute();
 
+    for (const page of [1, undefined]) {
+      const matches = await repository.listStandardProducts({ keyword: 'Verified page target', limit: 1, page });
+      assert.deepEqual(matches.items.map(row => [row.id, row.member_count, row.shop_count]), [[standard.id, 2n, 1n]]);
+      assert.equal(matches.total, page ? 1 : undefined);
+    }
     const cases: Array<[ProductListFilter, bigint[]]> = [
       [{}, ids.slice(0, 3)],
       [{ standardized: true }, [ids[1]!]],

@@ -91,6 +91,8 @@ export class DiagnosticsRepository {
     const verificationWindowMs = Math.min(3_600_000, quoteTtlMs);
     const verificationWindowStart = new Date(now.getTime() - verificationWindowMs);
     const quoteFreshAfter = new Date(now.getTime() - quoteTtlMs);
+    const supportedShops = new Set<bigint>();
+    const hostByShop = new Map<bigint, string>();
     const [queue, recent, coverage, shops, samples] = await Promise.all([
       sql<{ oldest: Date | null; queued: string; running: string; deferred: string; settlement_queued: string; settlement_running: string; settlement_deferred: string }>`
         select min(greatest(started_at, available_at)) filter (where available_at <= ${now} and (status = 'queued' or (status = 'running' and (lease_until is null or lease_until <= ${now})))) as oldest,
@@ -120,7 +122,7 @@ export class DiagnosticsRepository {
         group by shop_id, failure_cause`.execute(this.database),
       sql<{ shop_id: bigint; eligible: string; verified: string; stale: string; priced: string;
         estimated: string; expired: string; missing: string; recently_verified: string }>`
-        select latest.shop_id, count(*)::text as eligible,
+        select coverage.* from (select latest.shop_id, count(*)::text as eligible,
           count(*) filter (where latest.captured_at < ${staleBefore})::text as stale,
           count(*) filter (where latest.price >= 0 and latest.price < 'Infinity'::numeric)::text as priced,
           count(*) filter (where latest.quote_state = 'verified')::text as verified,
@@ -131,7 +133,7 @@ export class DiagnosticsRepository {
             and latest.settlement_verified_at >= ${verificationWindowStart}
             and latest.settlement_verified_at <= ${now})::text as recently_verified
         from (
-          select latest.*, case
+          select latest.shop_id, latest.captured_at, latest.price, latest.settlement_verified_at, case
             when latest.settlement_price >= 0 and latest.settlement_price < 'Infinity'::numeric
               and latest.settlement_verified_at <= ${now} and latest.captured_at <= ${now}
               and nullif(btrim(latest.settlement_payment_method), '') is not null
@@ -143,11 +145,25 @@ export class DiagnosticsRepository {
               else 'missing' end
             else 'missing' end as quote_state
           from catalog_read_offer_prices latest
-          join shops sh on sh.id = latest.shop_id and sh.enabled and sh.deleted_at is null
           join standard_products sp on sp.id = latest.standard_product_id and sp.verification_state = 'verified' and not sp.hidden and sp.merged_into_id is null
-          where latest.available
-        ) latest group by latest.shop_id`.execute(this.database),
-      this.database.selectFrom('shops').select(['id', 'platform', 'protocol', 'url', 'last_success_at']).where('enabled', '=', true).where('deleted_at', 'is', null).execute(),
+          where latest.available offset 0
+        ) latest group by latest.shop_id) coverage
+        join shops sh on sh.id = coverage.shop_id and sh.enabled and sh.deleted_at is null`.execute(this.database),
+      this.database.selectFrom('shops').select(['id', 'platform', 'protocol', 'url', 'last_success_at'])
+        .where('enabled', '=', true).where('deleted_at', 'is', null).execute().then(rows => {
+          for (const shop of rows) {
+            const host = shopHost(shop.url);
+            if (!host) continue;
+            hostByShop.set(shop.id, host);
+            try {
+              const adapter = platformForUrl(shop.url, shop.protocol);
+              if (adapter.settle && adapter.canVerifySettlement !== false) supportedShops.add(shop.id);
+            } catch {
+              // 未知或无效来源仍计入公开报价，但不推断其支持核验。
+            }
+          }
+          return rows;
+        }),
       sql<{ shop_id: bigint; list_metrics: CrawlMetricsData }>`
         select sh.id as shop_id, latest.crawl_metrics as list_metrics
         from shops sh
@@ -159,18 +175,9 @@ export class DiagnosticsRepository {
 
     const health = new Map<string, PlatformHealth>();
     const verification = new Map<string, HostVerification>();
-    const supportedShops = new Set<bigint>();
-    const hostByShop = new Map<bigint, string>();
     for (const shop of shops) {
-      const host = shopHost(shop.url);
+      const host = hostByShop.get(shop.id);
       if (!host) continue;
-      hostByShop.set(shop.id, host);
-      try {
-        const adapter = platformForUrl(shop.url, shop.protocol);
-        if (adapter.settle && adapter.canVerifySettlement !== false) supportedShops.add(shop.id);
-      } catch {
-        // 未知或无效来源仍计入公开报价，但不推断其支持核验。
-      }
       if (!verification.has(host)) verification.set(host, {
         host, supported: 0, fresh: 0, recentlyVerified: 0, requiredPerMinute: 0,
         observedPerMinute: 0, estimatedCycleMs: null, status: 'no_demand',
@@ -257,7 +264,7 @@ export class DiagnosticsRepository {
       coverage: totals,
       verification: { windowMs: verificationWindowMs, ttlMs: quoteTtlMs,
         hosts: [...verification.values()].sort((a, b) => a.host.localeCompare(b.host)) },
-      budgets: this.budgets(shops, samples.rows, config.hostMinIntervalMs, Math.min(config.concurrency, config.hostConcurrency)),
+      budgets: this.budgets(shops, hostByShop, samples.rows, config.hostMinIntervalMs, Math.min(config.concurrency, config.hostConcurrency)),
       targetIntervalMs: config.targetIntervalMs, staleAfterMs,
       health: [...health.values()].sort((a, b) => a.host.localeCompare(b.host)),
       settlementQueue: {
@@ -268,7 +275,7 @@ export class DiagnosticsRepository {
   }
 
   private budgets(
-    shops: readonly { id: bigint; platform: string; url: string }[],
+    shops: readonly { id: bigint; platform: string }[], primaryHostByShop: ReadonlyMap<bigint, string>,
     samples: readonly { shop_id: bigint; list_metrics: CrawlMetricsData }[],
     spacing: ReadonlyMap<string, number>, concurrency: number,
   ): HostBudget[] {
@@ -281,12 +288,8 @@ export class DiagnosticsRepository {
       }
       return value;
     };
-    for (const shop of shops) {
-      const host = shopHost(shop.url);
-      if (host) entry(host).shops.add(shop.id);
-    }
+    for (const [id, host] of primaryHostByShop) entry(host).shops.add(id);
     const platformByShop = new Map(shops.map(shop => [shop.id, shop.platform]));
-    const primaryHostByShop = new Map(shops.map(shop => [shop.id, shopHost(shop.url)]));
     for (const sample of samples) {
       const data = sample.list_metrics;
       if (!validMetrics(data)) continue;
@@ -301,6 +304,7 @@ export class DiagnosticsRepository {
       }
     }
     for (const budget of budgets.values()) {
+      if (!budget.platforms.size) continue;
       for (const shop of shops) if (budget.platforms.has(shop.platform)) budget.shops.add(shop.id);
     }
     return [...budgets].map(([host, budget]) => {

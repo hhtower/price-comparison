@@ -8,6 +8,7 @@ import { advanceAdminDisplayRevision } from './membership-tag-edit.js';
 import { googleMailFeature, googleMailStandard } from '../catalog/google-mail.js';
 import type { GoogleMailKind } from '@price-comparison/catalog/membership-policy';
 import { recordManualDecisions } from '../standardization/decision-history.js';
+import { memberCounts } from '../standardization/member-counts.js';
 import { publicationEvidenceConflict } from '../standardization/publication-evidence.js';
 import { productProcessingState, productProcessingReason, productProcessingResults, productProcessingSummary, productStandardizationOutcome, hasPublishedAssignment,
   hasManualIsolation, hasCurrentRelayExclusion, PROCESSING_REASON_CODES, type ProductProcessingSummary } from '../ai/product-standardization-state.js';
@@ -35,7 +36,7 @@ const publishedGoogleMailKind = sql<GoogleMailKind | null>`(select ${googleMailF
 const publishedAiMembership = sql<boolean>`exists(select 1 from standard_product_members m join standard_products sp on sp.id=m.standard_product_id
   where m.product_id=products.id and m.publication_state='published'
     and sp.verification_state='verified' and sp.merged_into_id is null
-    and is_ai_membership(sp.canonical_family,sp.canonical_product,sp.canonical_tier))`;
+    and is_ai_membership(sp.canonical_family,sp.canonical_product,sp.canonical_tier) offset 0)`;
 
 export interface ShopListFilter extends PageRequest {
   readonly standardProductId?: bigint;
@@ -340,7 +341,8 @@ export class AdminRepository {
         'products.source_category', 'products.source_data', 'products.normalized_key', 'products.url',
         'products.image_url', 'products.updated_at', 'products.content_changed_at', 'products.deleted_at',
         'products.content_version', 'products.content_fingerprint', 'products.standardization_revision', 'products.membership_features',
-        (filter.pending === true || filter.processingStatus === 'pending' ? sql<null>`null` : productStandardizationOutcome('products')).as('standardization_outcome'),
+        (filter.pending === true || filter.processingStatus === 'pending' ? sql<null>`null`
+          : sql<'classified' | 'cannot_process' | null>`(select ${productStandardizationOutcome('products')})`).as('standardization_outcome'),
         'feature_shop.name as shop_name', 'feature_shop.url as shop_url',
         'feature_shop.protocol as shop_protocol', 'feature_shop.platform as shop_platform',
         sql<string | null>`(select sp.name from standard_product_members m join standard_products sp on sp.id = m.standard_product_id where m.product_id = products.id limit 1)`.as('standard_product_name'),
@@ -388,11 +390,8 @@ export class AdminRepository {
     const page = normalizePageRequest(filter);
     let query = this.database
       .selectFrom('standard_products')
-      .select(['standard_products.id', 'standard_products.name', 'standard_products.platform', 'standard_products.sort_order', 'standard_products.standard_key', 'standard_products.canonical_family', 'standard_products.canonical_product', 'standard_products.canonical_tier', 'standard_products.aliases', 'standard_products.hidden', 'standard_products.merged_into_id', sql<bigint>`count(member_products.id)`.as('member_count'), sql<bigint>`count(distinct member_shops.id)`.as('shop_count')])
-      .leftJoin('standard_product_members', 'standard_product_members.standard_product_id', 'standard_products.id')
-      .leftJoin('products as member_products', join => join.onRef('member_products.id', '=', 'standard_product_members.product_id').on('member_products.deleted_at', 'is', null))
-      .leftJoin('shops as member_shops', join => join.onRef('member_shops.id', '=', 'member_products.shop_id').on('member_shops.deleted_at', 'is', null))
-      .groupBy(['standard_products.id', 'standard_products.name', 'standard_products.platform', 'standard_products.sort_order', 'standard_products.standard_key', 'standard_products.canonical_family', 'standard_products.canonical_product', 'standard_products.canonical_tier', 'standard_products.aliases', 'standard_products.hidden', 'standard_products.merged_into_id'])
+      .select(['id', 'name', 'platform', 'sort_order', 'standard_key', 'canonical_family', 'canonical_product',
+        'canonical_tier', 'aliases', 'hidden', 'merged_into_id'])
       .orderBy('standard_products.id', 'asc');
 
     if (filter.keyword) {
@@ -414,13 +413,17 @@ export class AdminRepository {
       query = query.where('standard_products.hidden', '=', filter.status === 'hidden').where('standard_products.merged_into_id', 'is', null);
     } else if (filter.status === 'merged') query = query.where('standard_products.merged_into_id', 'is not', null);
     else if (filter.status === 'unmerged') query = query.where('standard_products.merged_into_id', 'is', null);
-    if (page.page !== undefined) {
-      const rows = await query.select(sql<number>`count(*) over()`.as('_total')).offset((page.page - 1) * page.limit).limit(page.limit).execute();
-      return { items: rows.map(({ _total: _total, ...row }) => row), total: Number(rows[0]?._total ?? 0), page: page.page, pageSize: page.limit };
-    }
     if (page.afterId !== undefined) query = query.where('standard_products.id', '>', page.afterId);
-
-    return buildCursorPage(await query.limit(page.limit + 1).execute(), page.limit);
+    const selected = page.page === undefined ? query.limit(page.limit + 1)
+      : query.select(sql<bigint>`count(*) over()`.as('_total')).offset((page.page - 1) * page.limit).limit(page.limit);
+    const { rows } = await sql<AdminStandardProductRow & { _total?: bigint; position: bigint }>`
+      with page as materialized (select selected.*,row_number() over() as position from (${selected}) selected)
+      select page.*,coalesce(member_count,0) as member_count,coalesce(shop_count,0) as shop_count
+      from page left join (${memberCounts('all')}) counts on counts.standard_product_id=page.id order by position
+    `.execute(this.database);
+    const items = rows.map(({ _total, position, ...row }) => row);
+    return page.page === undefined ? buildCursorPage(items, page.limit)
+      : { items, total: Number(rows[0]?._total ?? 0), page: page.page, pageSize: page.limit };
   }
 
   async listTags(filter: TagListFilter = {}): Promise<CursorPage<AdminTagRow>> {
