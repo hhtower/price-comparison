@@ -47,21 +47,21 @@ export class PriceHistoryRepository {
       ? sql`and ${groupedStandard('sp')} and coalesce(${kind}, 'unclassified') = any(${scope.membershipKinds}::text[])
         ${scope.membershipKinds.includes('unclassified') ? sql`and (${kind} is not null or ${failedMembershipFeatures()})` : sql``}`
       : scope.newcomer ? sql`and (not ${ai} or ${kind} = any(${newcomerMembershipKinds()}::text[]))` : sql``;
-    // For groups, +0 matches the daily expression index, avoiding product-first misplans for parameterized ANY.
+    const order = sql`${scope.quantity ? sql`h.total_amount` : sql`h.price`}, h.verified_at desc, (h.product_id + 0), h.id desc`;
     const result = await sql<Omit<PriceHistoryPoint, 'verifiedAt'> & { verifiedAt: Date }>`
       with eligible_products as materialized (
         select p.id, p.excluded_content_version
           ${scope.quantity ? sql`, p.name, p.spec, p.content_version, ${kind} as kind` : sql``}
           ${words.length ? sql`, ${standardSearchText} as identity_text, lower(normalize(sh.name, NFKC)) as shop_text` : sql``}
-        from products p
-        join shops sh on sh.id = p.shop_id and sh.enabled and sh.deleted_at is null
-        join standard_product_members m on m.product_id = p.id and m.publication_state = 'published'
+        from standard_product_members m
+        cross join lateral (select * from products where id = m.product_id and deleted_at is null offset 0) p
+        cross join lateral (select * from shops where id = p.shop_id and enabled and deleted_at is null offset 0) sh
         join standard_products sp on sp.id = m.standard_product_id and not sp.hidden
           and sp.verification_state = 'verified' and sp.merged_into_id is null
-        where m.standard_product_id = ${standardProductId}::bigint and p.deleted_at is null
+        where m.standard_product_id = ${standardProductId}::bigint and m.publication_state = 'published'
           ${membershipScope}
           ${scope.shopId ? sql`and p.shop_id = ${scope.shopId}::bigint` : sql``}
-          ${productId ? sql`and p.id = ${productId}::bigint` : sql``}
+          ${productId ? sql`and m.product_id = ${productId}::bigint` : sql``}
       )${scope.quantity ? sql`, current_minimum as materialized (
         select r.product_spec, r.tags, r.settlement_payment_method, current_product.kind, ${verifiedTotal(scope.quantity)} as total
         from catalog_read_offers r join eligible_products current_product on current_product.id = r.product_id
@@ -78,17 +78,22 @@ export class PriceHistoryRepository {
         select ${startDate}::date + d.n as day, winner.id
         from generate_series(0, 29) as d(n)
         cross join lateral (
-          select h.id
-          from offer_price_history h
+          ${scope.googleMail ? sql`select h.id from (
+            select ${standardProductId}::bigint as id union all select id from standard_products
+            where merged_into_id = ${standardProductId}::bigint and canonical_family = 'google'
+              and canonical_product = 'gmail_code_service' and canonical_tier = 'standard'
+          ) source cross join lateral (` : sql``}
+          select h.id${scope.googleMail ? sql`, h.price, h.verified_at, h.product_id${scope.quantity ? sql`, h.total_amount` : sql``}` : sql``}
+          from ${productId ? sql`(select * from offer_price_history where product_id = ${productId}::bigint
+            and verified_at >= ((${startDate}::date + d.n)::timestamp at time zone 'Asia/Shanghai')
+            and verified_at < ((${startDate}::date + d.n + 1)::timestamp at time zone 'Asia/Shanghai') offset 0)`
+            : sql`offer_price_history`} h
           ${scope.quantity || words.length ? sql`join eligible_products current_product on current_product.id = h.product_id` : sql``}
           ${scope.quantity ? sql`and current_product.content_version = h.content_version and current_product.name = h.name and current_product.spec = h.spec
             join current_minimum minimum on minimum.total is not null and minimum.product_spec = h.spec and btrim(h.spec) <> ''
               and minimum.kind is not distinct from current_product.kind and minimum.tags = h.purchase_tags
               and minimum.settlement_payment_method = h.payment_method` : sql``}
-          where h.standard_product_id = ${scope.googleMail ? sql`any(array(
-            select ${standardProductId}::bigint union all select id from standard_products
-            where merged_into_id = ${standardProductId}::bigint and canonical_family = 'google'
-              and canonical_product = 'gmail_code_service' and canonical_tier = 'standard'))` : sql`${standardProductId}::bigint`}
+          where h.standard_product_id = ${scope.googleMail ? sql`source.id` : sql`${standardProductId}::bigint`}
             and h.currency = ${currency}
             and h.settlement_kind = 'verified'
             ${scope.priceMin ? sql`and h.price >= ${scope.priceMin}::numeric` : sql``}
@@ -98,14 +103,13 @@ export class PriceHistoryRepository {
               : scope.tags?.length ? sql`and ${sql.join(tagConditions(scope.tags, sql`h.purchase_tags`).map(tag => tag.condition), sql` and `)}` : sql``}
             and (h.product_id, h.content_version) not in (
               select id, excluded_content_version from eligible_products where excluded_content_version is not null)
-            ${productId ? sql`and h.product_id = ${productId}::bigint
-              and h.verified_at >= ((${startDate}::date + d.n)::timestamp at time zone 'Asia/Shanghai')
-              and h.verified_at < ((${startDate}::date + d.n + 1)::timestamp at time zone 'Asia/Shanghai')`
-              : sql`and (h.verified_at at time zone 'Asia/Shanghai')::date = ${startDate}::date + d.n`}
+            ${productId ? sql`` : sql`and (h.verified_at at time zone 'Asia/Shanghai')::date = ${startDate}::date + d.n`}
             and h.verified_at <= ${now}::timestamptz
-            ${scope.quantity || words.length ? sql`` : sql`and (h.product_id + 0) = any(array(select id from eligible_products))`}
-          order by ${scope.quantity ? sql`h.total_amount` : sql`h.price`}, h.verified_at desc, (h.product_id + 0), h.id desc
-          limit 1
+            ${scope.quantity || words.length ? sql`` : scope.googleMail
+              ? sql`and (h.product_id in (select id from eligible_products)) is true`
+              : sql`and (h.product_id + 0) = any(array(select id from eligible_products))`}
+          order by ${order} limit 1
+          ${scope.googleMail ? sql`) h order by ${order} limit 1` : sql``}
         ) winner
       )
       select

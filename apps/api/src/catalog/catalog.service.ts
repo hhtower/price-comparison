@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { CACHE, type Cache } from '../cache/cache.js';
-import { CatalogRepository, type CatalogFacets, type CatalogPage, type CatalogQuery, type CatalogSort, type CatalogTag, type PublicCatalogProduct, type PublicProductIdentity } from './catalog.repository.js';
+import { CatalogRepository, type CatalogFacets, type CatalogFacetsQuery, type CatalogPage, type CatalogQuery, type CatalogSort, type CatalogTag, type PublicCatalogProduct, type PublicProductIdentity } from './catalog.repository.js';
 import { DomainValidationError } from '../common/errors.js';
 import { normalizeCatalogFilter, parseOfferSearch, tagValueKey } from '@price-comparison/catalog/purchase-attributes';
 import { normalizeCatalogPlatform } from '@price-comparison/catalog/platform-groups';
@@ -180,6 +180,9 @@ export function normalizeCatalogQuery(input: CatalogQueryInput, identity?: Publi
 
 @Injectable()
 export class CatalogService {
+  pageSource?: (query: CatalogQuery) => Promise<CatalogPage | undefined>;
+  facetSource?: (query: CatalogFacetsQuery) => Promise<CatalogFacets | undefined>;
+
   constructor(
     @Inject(CatalogRepository) private readonly repository: CatalogRepository,
     @Inject(CACHE) private readonly cache: Cache,
@@ -233,11 +236,15 @@ export class CatalogService {
   async getFacets(input: Pick<CatalogQueryInput, 'platform' | 'q' | 'search' | 'searchMode' | 'tags' | 'tag' | 'newcomer' | 'quantity' | 'checkoutKey'
     | 'standardProductId' | 'shopQuery' | 'shopId' | 'priceMin' | 'priceMax' | 'currency' | 'offerSort' | 'membershipKind' | 'membershipKinds'>): Promise<CatalogFacets> {
     const { limit: _limit, offerSort: _offerSort, ...query } = await this.normalizeScopedQuery(input);
+    const facets = await this.facetSource?.(query);
+    if (facets) return facets;
     return this.readCached(`catalog:facets:v7:${membershipGroupingVersion()}:${JSON.stringify(query)}`, () => this.repository.facets(query));
   }
 
   async getCatalog(input: CatalogQueryInput): Promise<CatalogPage> {
     const query = await this.normalizeScopedQuery(input);
+    const page = await this.pageSource?.(query);
+    if (page) return page;
     return this.readCached(`catalog:page:v9:${membershipGroupingVersion()}:${JSON.stringify(query)}`, () => this.repository.search(query));
   }
 

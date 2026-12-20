@@ -441,6 +441,20 @@ test('history scopes separate membership daily minima and include only failed AI
   assert.deepEqual(await prices({ membershipKind: 'rental', productId: String(ids.account) }), []);
 });
 
+test('merged mail sources select one daily winner across sources after checking current membership', async () => {
+  const legacy = await db.insertInto('standard_products').values({ name: '历史邮箱', verification_state: 'verified',
+    canonical_family: 'google', canonical_product: 'gmail_code_service', canonical_tier: 'standard', merged_into_id: standard })
+    .returning('id').executeTakeFirstOrThrow();
+  const other = await addProduct('收码');
+  await quote();
+  await quote(other, '8.00');
+  await db.updateTable('offer_price_history').set({ standard_product_id: legacy.id }).where('product_id', '=', other).execute();
+  const daily = async () => (await history.get(String(standard), undefined, 'CNY', { googleMail: true })).points.map(row => row.productId);
+  assert.deepEqual(await daily(), [String(other)]);
+  await db.updateTable('standard_product_members').set({ publication_state: 'provisional' }).where('product_id', '=', other).execute();
+  assert.deepEqual(await daily(), [String(product)]);
+});
+
 test('newcomer history keeps non-AI products while explicit membership kinds exclude them', async () => {
   await db.updateTable('standard_products').set({ canonical_family: 'google', canonical_product: 'email', canonical_tier: 'standard' })
     .where('id', '=', standard).execute();

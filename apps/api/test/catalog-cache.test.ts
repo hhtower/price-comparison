@@ -4,6 +4,27 @@ import { createCache } from '../src/cache/cache.js';
 import { CatalogService } from '../src/catalog/catalog.service.js';
 import type { CatalogRepository } from '../src/catalog/catalog.repository.js';
 
+test('current projections receive normalized queries and supersede cached live pages', async () => {
+  const cache = createCache();
+  const page = { items: [], platformFacets: [], total: 1 };
+  const service = new CatalogService({ search: async () => page } as unknown as CatalogRepository, cache);
+  let published = false;
+  service.pageSource = async query => {
+    assert.deepEqual(query, { tags: [], limit: 20 });
+    return published ? { ...page, total: 2 } : undefined;
+  };
+  service.facetSource = async query => {
+    assert.deepEqual(query, { tags: [] });
+    return { tagFacets: [] };
+  };
+  try {
+    assert.deepEqual(await service.getFacets({}), { tagFacets: [] });
+    assert.equal((await service.getCatalog({ sort: 'default' })).total, 1);
+    published = true;
+    assert.equal((await service.getCatalog({})).total, 2);
+  } finally { await cache.disconnect(); }
+});
+
 test('equivalent catalog searches share one read and expire five seconds from its start', async context => {
   context.mock.timers.enable({ apis: ['Date'], now: 10_000 });
   let reads = 0;

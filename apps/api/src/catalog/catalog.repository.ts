@@ -449,7 +449,7 @@ function buildCatalogQuery(input: CatalogQuery, source: CatalogRepository['commo
     where r.product_id = ${id} and r.available offset 0`;
   const limit = catalogPageLimit(input.limit);
   const conditions = [sql`r.available = true`, membershipScope(input, ai, kind, failed)];
-  if (scopedSearch) conditions.push(sql`r.standard_product_id = ${input.standardProductId}::bigint`);
+  if (input.standardProductId) conditions.push(sql`r.standard_product_id = ${input.standardProductId}::bigint`);
   for (const client of supportedClients) {
     if (!input.clients?.includes(client.value)) continue;
     const names = client.terms.map(term => wordCondition(term, sql`cs.search_text`));
@@ -530,7 +530,7 @@ function buildCatalogQuery(input: CatalogQuery, source: CatalogRepository['commo
   const preparedSales = needsSales && unfilteredPrices;
   const salesSummary = preparedSales && preparedTotals;
   const preparedMembership = (!customOfferSort || needsSales) && unfilteredPrices;
-  const materializeSkus = customOfferSort && !preparedSales
+  const materializeSkus = Boolean(input.detailKind) || customOfferSort && !preparedSales
     || !preparedTotals && Boolean(offerSearch || requestedPlatform || tags.length || membershipFiltered);
   // Source changes use live rows until the worker publishes all totals in the same transaction.
   const membershipPublished = (id: RawBuilder<unknown>) => sql<boolean>`exists (
@@ -584,7 +584,8 @@ function buildCatalogQuery(input: CatalogQuery, source: CatalogRepository['commo
       ${preparedTotals ? sql`select * from prepared_totals e where ${platformCondition}` : sql`
       select standard_product_id, shop_id, min(price) as min_price,
         max(captured_at) as latest_captured_at, count(*)::int as product_count
-        ${customOfferSort ? sql`, ${quoteWinnerId} as quote_winner_id` : sql``}
+        ${customOfferSort ? sql`, ${quoteWinnerId} as quote_winner_id`
+          : input.detailKind === 'shops' ? sql`, (${minimumPick})[2]::bigint as quote_winner_id` : sql``}
       from filtered_skus e group by standard_product_id, shop_id`}
     ), product_totals as materialized (
       select standard_product_id, max(latest_captured_at) as latest_captured_at,
@@ -633,21 +634,20 @@ function buildCatalogQuery(input: CatalogQuery, source: CatalogRepository['commo
         from shop_totals s join visible_page using (standard_product_id)
       ) ranked where shop_rank <= 4
     )` : sql``}${salesSummary ? sql`` : sql`, shop_winner_ids as (
-      ${customOfferSort && !preparedTotals ? sql`
+      ${input.detailKind === 'shops' || customOfferSort && !preparedTotals ? sql`
       select quote_winner_id as product_id
         ${input.detailKind === 'shops' ? sql`, s.product_count as shop_product_count` : sql``}
       from shop_totals s join visible_page using (standard_product_id)` : sql`
       ${customOfferSort ? sql`
       select * from (
       select distinct on (e.standard_product_id, e.shop_id) e.product_id
-        ${input.detailKind === 'shops' ? sql`, s.product_count as shop_product_count` : sql``}
       from visible_page page cross join lateral (
         select * from filtered_skus e where e.standard_product_id = page.standard_product_id offset 0
       ) e join shop_totals s on s.standard_product_id = e.standard_product_id and s.shop_id = e.shop_id
       order by e.standard_product_id, e.shop_id, ${quoteOrder('e')}) live_winners`
         : preparedTotals ? sql`select winner_id as product_id from preview_shop_totals` : sql`
-      select min(e.product_id) as product_id${input.detailKind === 'shops' ? sql`, max(s.product_count)::int as shop_product_count` : sql``}
-      from filtered_skus e join ${sql.table(input.detailKind !== 'shops' ? 'preview_shop_totals' : 'shop_totals')} s using (standard_product_id, shop_id)
+      select min(e.product_id) as product_id
+      from filtered_skus e join preview_shop_totals s using (standard_product_id, shop_id)
       join visible_page using (standard_product_id) where e.price = s.min_price
       group by e.standard_product_id, e.shop_id`}`}
     )`}, shop_winners as (
