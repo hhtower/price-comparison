@@ -1,10 +1,14 @@
 import { sql, type RawBuilder } from 'kysely';
 import { MEMBERSHIP_POLICY_VERSION } from '@price-comparison/catalog/membership-policy';
 
+export function hasCheckoutEvidence(spec: RawBuilder<unknown>, tags: RawBuilder<unknown>) {
+  return sql`${tags} is not null and (btrim(${spec}) <> '' or jsonb_array_length(${tags}) > 0)`;
+}
+
 export function checkoutKey(row: 'r' | 'winners' = 'r', kind = sql`(select kind from catalog_membership_kinds
   where product_id = r.product_id and policy_version = ${MEMBERSHIP_POLICY_VERSION})`) {
   const offer = sql.table(row);
-  return sql`case when btrim(${offer}.product_spec) <> '' and ${offer}.tags is not null then
+  return sql`case when ${hasCheckoutEvidence(sql`${offer}.product_spec`, sql`${offer}.tags`)} then
     encode(sha256(convert_to(jsonb_build_array(${offer}.product_spec, ${offer}.tags, ${kind},
       ${offer}.settlement_payment_method)::text, 'UTF8')), 'hex') end`;
 }

@@ -92,9 +92,8 @@ test('quantity history follows the current minimum across shops only for matchin
   assert.deepEqual((await points()).map(point => point.price), ['8.00', '10.30']);
 });
 
-test('quantity history selects the current minimum after tag filtering and leaves unknown specifications blank', async () => {
+test('quantity history accepts matching tags without a specification but rejects missing evidence', async () => {
   const monthly = { name: 'duration', value: 30 };
-  await db.updateTable('products').set({ spec: '月付' }).execute();
   await db.insertInto('product_tags').values({ product_id: product, name: monthly.name, value: jsonb(monthly.value) }).execute();
   await quote(product, '10.30', '2026-10-14T11:00:00Z');
   await quote(await addProduct('无规格'), '1.00', '2026-10-14T11:00:00Z');
@@ -102,6 +101,9 @@ test('quantity history selects the current minimum after tag filtering and leave
   const selected = await controller.getPriceHistory(String(standard), { quantity: '1', tag: JSON.stringify(monthly) });
   assert.deepEqual(selected.points.map(point => point.price), ['10.30']);
   assert.deepEqual((await controller.getPriceHistory(String(standard), { quantity: '1' })).points, []);
+  await db.updateTable('product_tags').set({ value: jsonb(365) }).where('product_id', '=', product).execute();
+  const changed = await controller.getPriceHistory(String(standard), { quantity: '1', tag: JSON.stringify({ ...monthly, value: 365 }) });
+  assert.deepEqual(changed.points, []);
 });
 
 test('history applies the detail shop, literal keywords and unit price range before choosing minima', async () => {

@@ -2,7 +2,7 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import { sql, type Kysely } from 'kysely';
 import { DATABASE } from '../database/database.providers.js';
 import type { DatabaseSchema } from '../database/types.js';
-import { CATALOG_QUOTE_POLICY, checkoutKey, defaultQuotePolicy, verifiedCheckout, verifiedTotal, type QuotePolicy } from './quote-policy.js';
+import { CATALOG_QUOTE_POLICY, checkoutKey, defaultQuotePolicy, hasCheckoutEvidence, verifiedCheckout, verifiedTotal, type QuotePolicy } from './quote-policy.js';
 import { newcomerMembershipKinds, type MembershipGroup } from '@price-comparison/catalog/membership-policy';
 import { catalogMembershipKind, failedMembershipFeatures } from '../standardization/membership-classification.js';
 import { catalogFeature, groupedStandard } from './google-mail.js';
@@ -90,7 +90,8 @@ export class PriceHistoryRepository {
             : sql`offer_price_history`} h
           ${scope.quantity || words.length ? sql`join eligible_products current_product on current_product.id = h.product_id` : sql``}
           ${scope.quantity ? sql`and current_product.content_version = h.content_version and current_product.name = h.name and current_product.spec = h.spec
-            join current_minimum minimum on minimum.total is not null and minimum.product_spec = h.spec and btrim(h.spec) <> ''
+            join current_minimum minimum on minimum.total is not null and minimum.product_spec = h.spec
+              and ${hasCheckoutEvidence(sql`h.spec`, sql`h.purchase_tags`)}
               and minimum.kind is not distinct from current_product.kind and minimum.tags = h.purchase_tags
               and minimum.settlement_payment_method = h.payment_method` : sql``}
           where h.standard_product_id = ${scope.googleMail ? sql`source.id` : sql`${standardProductId}::bigint`}
