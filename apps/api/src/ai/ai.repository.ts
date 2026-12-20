@@ -1959,14 +1959,12 @@ export class AiRepository {
     const afterId = parseCursor(input.cursor);
     const { rows } = await sql<Record<string, unknown>>`
       with page as materialized (
-        select * from (
-          select p.id, p.name, p.spec, p.content_version, p.content_fingerprint, p.standardization_revision,
-            p.standardization_locked, s.name as "shopName"
-          from products p join shops s on s.id=p.shop_id and s.enabled and s.deleted_at is null
-          where p.deleted_at is null and not ${hasPublishedAssignment()}
-            ${afterId === undefined ? sql`` : sql`and p.id > ${afterId}`}
-          order by p.id offset 0
-        ) p where not ${hasManualIsolation()} and not ${hasCurrentRelayExclusion()}
+        select p.id, p.name, p.spec, p.content_version, p.content_fingerprint, p.standardization_revision,
+          p.standardization_locked, s.name as "shopName"
+        from products p join shops s on s.id=p.shop_id and s.enabled and s.deleted_at is null
+        where p.deleted_at is null ${afterId === undefined ? sql`` : sql`and p.id > ${afterId}`}
+          and case when (select ${hasPublishedAssignment()}) then false
+            else not ${hasManualIsolation()} and not ${hasCurrentRelayExclusion()} end
         order by p.id limit ${limit + 1}
       )
       select p.id as "productId", p.name, p.spec, p."shopName", r.job_id as "sourceJobId",
