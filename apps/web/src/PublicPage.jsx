@@ -193,6 +193,15 @@ function observeToolbarHeight(panel, scope, property) {
   return () => observer.disconnect();
 }
 
+function alignPinnedRow(target, toolbar, list, index) {
+  const heading = target.closest('header');
+  const headingTop = heading.getBoundingClientRect().top;
+  const toolbarBottom = toolbar.getBoundingClientRect().bottom;
+  if (Math.abs(headingTop - toolbarBottom) < 1 && headingTop > heading.parentElement.getBoundingClientRect().top) {
+    list.scrollToIndex({ index, align: 'start', offset: -toolbarBottom });
+  }
+}
+
 function positionOfferHint(tooltip) {
   const toolbar = tooltip.closest('.product-page-heading') ? null : tooltip.closest('.product-page-details')?.querySelector('.detail-query-panel');
   const shopHeading = tooltip.closest('.quote-row')?.closest('.shop-group')?.querySelector('.shop-group-heading');
@@ -965,12 +974,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
         if (event.currentTarget === document.activeElement) focusShopToggle.current = entry.key;
         const next = new Set(expandedShops);
         if (expanded) {
-          const heading = event.currentTarget.closest('header');
-          const headingTop = heading.getBoundingClientRect().top;
-          const toolbarBottom = toolbar.current.getBoundingClientRect().bottom;
-          if (Math.abs(headingTop - toolbarBottom) < 1 && headingTop > heading.parentElement.getBoundingClientRect().top) {
-            detailList.current.scrollToIndex({ index, align: 'start', offset: -toolbarBottom });
-          }
+          alignPinnedRow(event.currentTarget, toolbar.current, detailList.current, index);
           next.delete(entry.key);
         } else next.add(entry.key);
         setExpandedShops(next);
@@ -1133,8 +1137,9 @@ function hasOfficialReference(item, group) {
       referenceTitle(plan.name, source.appId) === referenceTitle(item.name, source.appId)));
 }
 
-const StandardProductCard = memo(function StandardProductCard({ entry, expanded, onToggle, activeTagLabels, onOpenDetail, onOfferDetails, comparison, onCompare, newcomer, factLimit, referenceCatalog, offerSort }) {
+const StandardProductCard = memo(function StandardProductCard({ entry, index, expanded, onToggle, activeTagLabels, onOpenDetail, onOfferDetails, comparison, onCompare, newcomer, factLimit, referenceCatalog, offerSort }) {
   const { item, group, heading, extra } = entry;
+  const toggle = event => onToggle(entry.key, index, expanded ? event.currentTarget : null);
   const kind = group?.kind || '';
   const offers = group?.offers || item.offers || EMPTY_LIST;
   const currency = offers[0]?.currency || 'CNY';
@@ -1159,10 +1164,10 @@ const StandardProductCard = memo(function StandardProductCard({ entry, expanded,
   return (
     <article className="standard-product-card" aria-labelledby={titleId}>
       <header className="standard-product-header" data-expanded={expanded} onClick={event => {
-        if (!event.target.closest('a, button, .membership-note')) onToggle(`${item.id}:${kind || 'standard'}`);
+        if (!event.target.closest('a, button, .membership-note')) toggle(event);
       }}>
         <div className="product-heading">
-          <h2 id={titleId}><button type="button" aria-label={membershipName(item, kind)} aria-expanded={expanded} aria-controls={offersId} onClick={() => onToggle(entry.key)}><PlatformIcon platform={item.platform} /><span>{heading ?? membershipName(item, kind)}</span></button></h2>
+          <h2 id={titleId}><button type="button" aria-label={membershipName(item, kind)} aria-expanded={expanded} aria-controls={offersId} onClick={toggle}><PlatformIcon platform={item.platform} /><span>{heading ?? membershipName(item, kind)}</span></button></h2>
           <p className="product-counts">
             {heading == null && <MembershipHint kind={kind} />}
             <button type="button" className="count-link" onClick={() => onOpenDetail(item, 'shops', kind ? [kind] : [])}>{shopCount} 家商铺</button><span aria-hidden="true">·</span>
@@ -1195,24 +1200,26 @@ const StandardProductCard = memo(function StandardProductCard({ entry, expanded,
   );
 });
 
-const CatalogList = memo(function CatalogList({ items, activeTagLabels, onOpenDetail, onOfferDetails, onEndReached, comparison, onCompare, priceRevision, onHeightChanged, newcomer, factLimit, offerSort }) {
+const CatalogList = memo(function CatalogList({ items, toolbar, activeTagLabels, onOpenDetail, onOfferDetails, onEndReached, comparison, onCompare, priceRevision, onHeightChanged, newcomer, factLimit, offerSort }) {
+  const list = useRef(null);
   const [expandedProducts, setExpandedProducts] = useState(() => new Set());
   const referenceQuery = useQuery({
     queryKey: ['official-reference'], queryFn: ({ signal }) => readCatalog(signal), staleTime: 60_000,
     enabled: items.some(entry => hasOfficialReference(entry.item, entry.group)),
   });
-  const toggleProduct = useCallback(key => {
+  const toggleProduct = useCallback((key, index, collapseTarget) => {
+    if (collapseTarget) alignPinnedRow(collapseTarget, toolbar.current, list.current, index);
     setExpandedProducts(current => {
       const next = new Set(current);
       if (next.has(key)) next.delete(key); else next.add(key);
       return next;
     });
-  }, []);
-  const renderItem = useCallback((_index, entry) => (
-    <div className="catalog-virtual-item"><StandardProductCard entry={entry} expanded={expandedProducts.has(entry.key)} onToggle={toggleProduct} priceRevision={priceRevision} activeTagLabels={activeTagLabels} onOpenDetail={onOpenDetail} onOfferDetails={onOfferDetails} comparison={comparison} onCompare={onCompare} newcomer={newcomer} factLimit={factLimit} referenceCatalog={referenceQuery.data} offerSort={offerSort} /></div>
+  }, [toolbar]);
+  const renderItem = useCallback((index, entry) => (
+    <div className="catalog-virtual-item"><StandardProductCard entry={entry} index={index} expanded={expandedProducts.has(entry.key)} onToggle={toggleProduct} priceRevision={priceRevision} activeTagLabels={activeTagLabels} onOpenDetail={onOpenDetail} onOfferDetails={onOfferDetails} comparison={comparison} onCompare={onCompare} newcomer={newcomer} factLimit={factLimit} referenceCatalog={referenceQuery.data} offerSort={offerSort} /></div>
   ), [expandedProducts, toggleProduct, activeTagLabels, onOpenDetail, onOfferDetails, comparison, onCompare, priceRevision, newcomer, factLimit, referenceQuery.data, offerSort]);
   if (!items.length) return null;
-  return <div className="catalog-list-surface"><Virtuoso useWindowScroll data={items} computeItemKey={catalogItemKey} itemContent={renderItem} endReached={onEndReached} totalListHeightChanged={onHeightChanged} increaseViewportBy={CATALOG_OVERSCAN} /></div>;
+  return <div className="catalog-list-surface"><Virtuoso ref={list} useWindowScroll data={items} computeItemKey={catalogItemKey} itemContent={renderItem} endReached={onEndReached} totalListHeightChanged={onHeightChanged} increaseViewportBy={CATALOG_OVERSCAN} /></div>;
 });
 
 function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductRoute, onPlatformChange, assistantEnabled, referenceRef, restoreCatalogScroll }) {
@@ -1679,7 +1686,7 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
         {error ? <div className="catalog-error" role="alert"><span>{error}</span><button type="button" onClick={() => catalogQuery.refetch()}>重新加载</button></div> : null}
         {loading && !visibleItems.length ? <CatalogSkeleton /> : null}
         {ListHeader && visibleItems.length > 0 && <ListHeader sort={sort} onSort={changeSort} />}
-        <section id="catalog-quotes" className="catalog" aria-label="商品列表" aria-busy={loading} inert={replacingCatalog || undefined}><CatalogList offerSort={sort} items={visibleItems} priceRevision={priceRevision} onHeightChanged={onHeightChanged} activeTagLabels={activeTagLabels} onOpenDetail={openDetail} onOfferDetails={openOfferDetails} onEndReached={loadNextPage} comparison={comparison} onCompare={toggleComparison} newcomer={effectiveNewcomer} factLimit={desktopFilters ? 2 : 1} /></section>
+        <section id="catalog-quotes" className="catalog" aria-label="商品列表" aria-busy={loading} inert={replacingCatalog || undefined}><CatalogList toolbar={catalogToolbar} offerSort={sort} items={visibleItems} priceRevision={priceRevision} onHeightChanged={onHeightChanged} activeTagLabels={activeTagLabels} onOpenDetail={openDetail} onOfferDetails={openOfferDetails} onEndReached={loadNextPage} comparison={comparison} onCompare={toggleComparison} newcomer={effectiveNewcomer} factLimit={desktopFilters ? 2 : 1} /></section>
         {catalogQuery.isFetchingNextPage ? <p className="catalog-infinite-end catalog-loading-more" role="status" aria-label="正在加载更多商品"><span className="catalog-loading-spinner" aria-hidden="true" />正在为你加载更多商品…</p> : null}
         {catalogQuery.isFetchNextPageError ? <div className="catalog-error" role="alert"><span>更多商品暂时没能加载出来</span><button type="button" onClick={() => catalogQuery.fetchNextPage()}>重试加载</button></div> : null}
         {!catalogQuery.hasNextPage && !catalogQuery.isFetching && visibleItems.length ? <p className="catalog-infinite-end">已经到底啦，当前符合条件的商品都在这里了。</p> : null}

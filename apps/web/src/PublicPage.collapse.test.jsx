@@ -5,9 +5,13 @@ import userEvent from '@testing-library/user-event';
 import { VirtuosoMockContext } from 'react-virtuoso';
 import PublicPage from './PublicPage.jsx';
 
+const scrollToIndex = vi.hoisted(() => vi.fn());
 vi.mock('react-virtuoso', async importOriginal => {
   const original = await importOriginal();
-  return { ...original, Virtuoso: props => <original.Virtuoso {...props} endReached={undefined} /> };
+  return { ...original, Virtuoso: ({ ref, ...props }) => {
+    React.useImperativeHandle(ref, () => ({ scrollToIndex }), []);
+    return <original.Virtuoso {...props} endReached={undefined} />;
+  } };
 });
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -36,6 +40,27 @@ function mount(membership = false, latestCapturedAt, inStock = true, stockQuanti
     <PublicPage />
   </VirtuosoMockContext.Provider>);
 }
+
+test.each([
+  { cardTop: -120, headingTop: 94, target: 'button', pinned: true },
+  { cardTop: -120, headingTop: 94, target: 'header', pinned: true },
+  { cardTop: 94, headingTop: 94, target: 'button', pinned: false },
+  { cardTop: -120, headingTop: 52, target: 'header', pinned: false },
+])('collapsing a product via $target only scrolls when pinned (card $cardTop, heading $headingTop)', async ({ cardTop, headingTop, target, pinned }) => {
+  mount();
+  const trigger = await screen.findByRole('button', { name: 'ChatGPT Go' });
+  const heading = trigger.closest('header');
+  vi.spyOn(document.querySelector('.catalog-sticky-header'), 'getBoundingClientRect').mockReturnValue({ bottom: 93.5 });
+  vi.spyOn(heading, 'getBoundingClientRect').mockReturnValue({ top: headingTop });
+  vi.spyOn(trigger.closest('article'), 'getBoundingClientRect').mockReturnValue({ top: cardTop });
+  scrollToIndex.mockClear();
+  fireEvent.click(trigger);
+  expect(scrollToIndex).not.toHaveBeenCalled();
+  fireEvent.click(trigger.closest(target));
+  expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  if (pinned) expect(scrollToIndex).toHaveBeenCalledWith({ index: 1, align: 'start', offset: -93.5 });
+  else expect(scrollToIndex).not.toHaveBeenCalled();
+});
 
 test('platform icon belongs to the product title and clicking it expands quotes without repeating icons', async () => {
   mount();
