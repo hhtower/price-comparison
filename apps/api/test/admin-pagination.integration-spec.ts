@@ -95,6 +95,16 @@ describe('admin pagination bounds database reads and response payloads', () => {
     assert.deepEqual(empty.items, []);
     assert.equal(empty.total, 3);
     assert.equal((await controller.listAiJobs({ ...filter, status: 'failed' })).total, 0);
+    const all = await controller.listAiJobs({ limit: 1, page: 2 });
+    assert.deepEqual(all.items.map(row => row.id), [jobIds[1]]);
+    assert.equal(all.total, 3);
+    await db.updateTable('ai_jobs').set({ status: 'failed' }).where('id', '=', BigInt(jobIds[1]!)).execute();
+    const passed = await controller.listAiJobs({ status: 'succeeded', limit: 1, page: 2 });
+    assert.deepEqual(passed.items.map(row => row.id), [jobIds[2]]);
+    assert.equal(passed.total, 2);
+    const pastEnd = await controller.listAiJobs({ status: 'failed', limit: 1, page: 2 });
+    assert.deepEqual(pastEnd.items, []);
+    assert.equal(pastEnd.total, 1);
   });
 
   test('platform pages use bounded SQL and one count query rather than per-row lookups', async () => {

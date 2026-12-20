@@ -476,16 +476,31 @@ export class AdminRepository {
   }
   async listAiJobs(filter: AiJobListFilter = {}): Promise<CursorPage<AdminAiJobRow>> {
     const { limit, page = 1 } = normalizePageRequest(filter);
+    const offset = (page - 1) * limit;
     let query = this.database.selectFrom('ai_jobs');
-    if (filter.status) query = query.where('status', '=', filter.status);
-    if (filter.shopId !== undefined) query = query.where('scope_shop_id', '=', filter.shopId);
+    let totals;
+    if (filter.shopId !== undefined) {
+      query = query.where('scope_shop_id', '=', filter.shopId);
+      if (filter.status) query = query.where('status', '=', filter.status);
+      totals = query.select(({ fn }) => fn.countAll<string>().as('total'));
+      query = query.offset(offset);
+    } else {
+      const status = filter.status ? sql`where profile.status=${filter.status}` : sql``;
+      totals = this.database.selectNoFrom(sql<string>`(select coalesce(sum((select count(*) from ai_job_report_rows link
+        where link.identity_hash=profile.identity_hash)),0) from ai_job_report_profiles profile ${status})`.as('total'));
+      const matches = filter.status ? sql`ai_job_report_profiles profile cross join lateral (
+        select job_id from ai_job_report_rows link where link.identity_hash=profile.identity_hash
+        order by job_id limit ${offset + limit}
+      ) candidates ${status}` : sql`ai_job_report_rows`;
+      query = query.where(sql<boolean>`id=any(array(select job_id from ${matches} order by job_id limit ${limit} offset ${offset}))`);
+    }
     const [items, count] = await Promise.all([
       query.select([
         'id', 'status', 'total', 'processed', 'applied', 'model', 'auto_apply', 'error',
         'created_at', 'finished_at', 'scope_shop_id', 'prompt_version', 'phase',
         'pause_requested', 'cancel_requested', 'failed_batches',
-      ]).orderBy('id', 'asc').offset((page - 1) * limit).limit(limit).execute(),
-      query.select(({ fn }) => fn.countAll<string>().as('total')).executeTakeFirstOrThrow(),
+      ]).orderBy('id', 'asc').limit(limit).execute(),
+      totals.executeTakeFirstOrThrow(),
     ]);
     return { items, total: Number(count.total), page, pageSize: limit };
   }
