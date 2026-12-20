@@ -13,7 +13,7 @@ export class AnalyticsController {
     const input = parseCollection(body);
     const snapshot = await this.repository.visitNetwork(input);
     const needsLocation = !snapshot || (snapshot.ip && ['unknown', 'unavailable'].includes(snapshot.geoStatus));
-    const network = needsLocation ? await this.network.lookup(snapshot ? snapshot.ip : analyticsClientIp(request)) : snapshot;
+    const network = needsLocation ? await this.network.lookup(snapshot ? snapshot.ip : analyticsClientIp(request), 'collect') : snapshot;
     await this.repository.collect(input, network);
   }
 }

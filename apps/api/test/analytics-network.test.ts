@@ -14,6 +14,21 @@ test('client IP uses transport by default, trusts only explicitly enabled forwar
   assert.equal(analyticsClientIp(request('127.0.0.1', 'malformed, 8.8.8.8'), true), '127.0.0.1');
   assert.equal(analyticsClientIp(request('not-an-ip')), null);
 });
+test('collection returns the IP immediately and fills the report cache without a second lookup', async () => {
+  let calls = 0;
+  let complete!: (response: Response) => void;
+  const response = new Promise<Response>(resolve => { complete = resolve; });
+  const service = new AnalyticsNetworkService({ environment: {}, fetchImpl: async () => { calls++; return response; } });
+  const first = await service.lookup(identity.ip, 'collect');
+  assert.equal(first.ip, identity.ip);
+  assert.equal(first.geoStatus, 'unknown');
+  complete(Response.json(identity));
+  const known = await service.lookup(identity.ip);
+  assert.equal(known.geoStatus, 'resolved');
+  assert.deepEqual(await service.cached([identity.ip]), [known]);
+  assert.deepEqual(await service.lookup(identity.ip, 'collect'), known);
+  assert.equal(calls, 1);
+});
 test('public lookup validates addresses, coalesces requests and expires success after 30 days without extending on reads', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 });
   let calls = 0;

@@ -71,7 +71,7 @@ export class AnalyticsNetworkService {
     this.cache = options.cache ?? createCache(analyticsCacheOptions({}));
   }
 
-  async lookup(address: string | null): Promise<AnalyticsNetwork> {
+  async lookup(address: string | null, mode: 'collect' | 'resolve' = 'resolve'): Promise<AnalyticsNetwork> {
     const ip = normalizeIp(address);
     if (!ip) return empty(null, 'unknown');
     if (!isPublicAddress(ip)) return empty(ip, 'local');
@@ -81,7 +81,7 @@ export class AnalyticsNetworkService {
     const cached = await this.cache.get<AnalyticsNetwork>(key);
     if (cached) return { ...cached };
     // Separate cooldown keys keep a delayed failed lookup from replacing a success.
-    const result = await this.cache.wrap<AnalyticsNetwork>('lookup:' + ip, async () => {
+    const lookup = this.cache.wrap<AnalyticsNetwork>('lookup:' + ip, async () => {
       if (this.pending >= 64) return empty(ip, 'unavailable');
       this.pending++;
       try {
@@ -90,6 +90,11 @@ export class AnalyticsNetworkService {
         return value;
       } finally { this.pending--; }
     }, FAILURE_TTL_MS);
+    if (mode === 'collect') {
+      void lookup.catch(() => undefined);
+      return empty(ip, 'unknown');
+    }
+    const result = await lookup;
     return { ...(result.geoStatus === 'resolved' ? result : await this.cache.get<AnalyticsNetwork>(key) ?? result) };
   }
 
