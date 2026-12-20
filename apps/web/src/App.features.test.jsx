@@ -3,13 +3,14 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { VirtuosoMockContext } from 'react-virtuoso';
 import App from './App.jsx';
+import './AssistantPage.jsx';
 import { ProductMarketContext } from './PublicPage.jsx';
 
 const originalHead = document.head.innerHTML;
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); document.head.innerHTML = originalHead; });
+afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); document.head.innerHTML = originalHead; });
 const product = { id: '42', name: 'ChatGPT GO', platform: 'openai', isAiMembership: true };
 const offer = { productId: 'sku', shopId: '7', shop: '会员店', name: '租号报价', membershipKind: 'rental', price: '10', currency: 'CNY', inStock: true, tags: [] };
-function mockApi({ ai = true, merged = false, identity, kind = 'rental', name = product.name } = {}) {
+function mockApi({ ai = true, merged = false, identity, kind = 'rental', name = product.name, assistant = false } = {}) {
   const requests = [];
   const currentProduct = { ...product, name, identity, isAiMembership: ai };
   const currentOffer = { ...offer, membershipKind: kind };
@@ -29,7 +30,8 @@ function mockApi({ ai = true, merged = false, identity, kind = 'rental', name = 
         ...(url.searchParams.has('detailKind') ? { detail: { total: 25, page, pageSize: 12,
           entries: shops ? [{ key: '7', name: '会员店', count: 25, offer: currentOffer }] : [{ ...currentOffer, name: '租号报价' + page }] } } : {}) }] });
     }
-    if (url.pathname === '/api/assistant/status') return Response.json({ enabled: false });
+    if (url.pathname === '/api/assistant/status') return Response.json({ enabled: assistant });
+    if (url.pathname === '/api/assistant/sessions') return Response.json({ sessionId: crypto.randomUUID(), accessToken: 'test', revision: 0 });
     return Response.json({ items: [], enabled: false });
   }));
   return requests;
@@ -46,6 +48,25 @@ function expectScope(requests, kind = 'rental') {
     expect(url.searchParams.get('newcomer')).toBe('false');
   }
 }
+
+test('assistant follows the loaded product and feature, not arbitrary query text', async () => {
+  mockApi({ assistant: true });
+  mount('/products/42/features/rental?platform=anthropic');
+  await screen.findByRole('heading', { name: 'ChatGPT GO · 租号', level: 1 });
+  const launcher = await screen.findByRole('button', { name: '打开导购助手' });
+  const panel = document.getElementById(launcher.getAttribute('aria-controls'));
+  panel.show = panel.showModal;
+  fireEvent.click(launcher);
+  const dialog = screen.getByRole('dialog', { name: '导购助手' });
+  expect(await within(dialog).findByRole('button', { name: 'ChatGPT GO · 租号 现在多少钱？' })).toBeVisible();
+  history.pushState({}, '', '/products/42');
+  fireEvent(window, new PopStateEvent('popstate'));
+  expect(await within(dialog).findByRole('button', { name: 'ChatGPT GO 现在多少钱？' })).toBeVisible();
+  fireEvent.click(within(dialog).getByRole('button', { name: '设置' }));
+  fireEvent.click(within(dialog).getByRole('checkbox', { name: '识别当前筛选' }));
+  expect(within(dialog).getByRole('button', { name: 'ChatGPT Plus 现在多少钱？' })).toBeVisible();
+  expect(within(dialog).queryByRole('button', { name: /ChatGPT GO/ })).toBeNull();
+});
 
 test('homepage feature link opens a fixed feature page and feature modal cannot reset its scope', async () => {
   const requests = mockApi();

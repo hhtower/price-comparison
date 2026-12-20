@@ -45,6 +45,7 @@ export default function App({ catalogPage, mcp }) {
   const [assistantEnabled, setAssistantEnabled] = useState(false);
   const [referenceTarget, setReferenceTarget] = useState(null);
   const [catalogPlatform, setCatalogPlatform] = useState(() => new URLSearchParams(window.location.search).get('platform'));
+  const [catalogProduct, setCatalogProduct] = useState(null);
   useEffect(() => {
     const onPopState = () => setRoute(currentRoute());
     window.addEventListener('popstate', onPopState);
@@ -64,8 +65,8 @@ export default function App({ catalogPage, mcp }) {
   const invalidProductRoute = route.startsWith('/products/') && (!productRoute || membershipKind !== undefined && !MEMBERSHIP_GROUPS.includes(membershipKind));
   return <>
     {route === 'guide' ? <PurchaseGuidePage /> : route === 'tools' ? <QualityToolsPage referenceRef={setReferenceTarget} />
-      : <PublicPage catalogPage={catalog} productId={route.startsWith('/products/') ? productRoute?.[1] || route.slice('/products/'.length) : undefined} membershipKind={membershipKind} invalidProductRoute={invalidProductRoute} onPlatformChange={setCatalogPlatform} assistantEnabled={assistantEnabled} referenceRef={setReferenceTarget} />}
+      : <PublicPage catalogPage={catalog} productId={route.startsWith('/products/') ? productRoute?.[1] || route.slice('/products/'.length) : undefined} membershipKind={membershipKind} invalidProductRoute={invalidProductRoute} onPlatformChange={setCatalogPlatform} onProductChange={setCatalogProduct} assistantEnabled={assistantEnabled} referenceRef={setReferenceTarget} />}
     {route !== 'guide' && !catalog && <OfficialReference target={referenceTarget} />}
-    <AssistantWidget catalogPlatform={route === 'public' ? catalogPlatform : null} onEnabledChange={setAssistantEnabled} />
+    <AssistantWidget catalogPlatform={route === 'public' ? catalogPlatform : null} starterSubject={catalogProduct} onEnabledChange={setAssistantEnabled} />
   </>;
 }

@@ -6,7 +6,7 @@ import './assistant.css';
 
 const AssistantPage = lazy(() => import('./AssistantPage.jsx'));
 const MOBILE = '(max-width: 600px)';
-export default function AssistantWidget({ api = assistantApi, catalogPlatform, onEnabledChange }) {
+export default function AssistantWidget({ api = assistantApi, catalogPlatform, starterSubject, onEnabledChange }) {
   const [enabled, setEnabled] = useState(false);
   const [open, setOpen] = useState(false);
   const [visited, setVisited] = useState(false);
@@ -66,7 +66,7 @@ export default function AssistantWidget({ api = assistantApi, catalogPlatform, o
       {/* Keep the runtime mounted while collapsed, including its draft and read subscription. */}
       {visited && <Suspense fallback={<AssistantLoading embedded onCollapse={collapse} />}>
         <AssistantPage api={api} embedded enabled focusInput={open && !mobile} onActivity={setActivity}
-          onCollapse={collapse} catalogPlatform={catalogPlatform} />
+          onCollapse={collapse} catalogPlatform={catalogPlatform} starterSubject={starterSubject} />
       </Suspense>}
     </dialog>
   </div>;

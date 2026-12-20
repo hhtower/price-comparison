@@ -1222,7 +1222,7 @@ const CatalogList = memo(function CatalogList({ items, toolbar, activeTagLabels,
   return <div className="catalog-list-surface"><Virtuoso ref={list} useWindowScroll data={items} computeItemKey={catalogItemKey} itemContent={renderItem} endReached={onEndReached} totalListHeightChanged={onHeightChanged} increaseViewportBy={CATALOG_OVERSCAN} /></div>;
 });
 
-function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductRoute, onPlatformChange, assistantEnabled, referenceRef, restoreCatalogScroll }) {
+function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductRoute, onPlatformChange, onProductChange, assistantEnabled, referenceRef, restoreCatalogScroll }) {
   usePageAnalytics('catalog');
   const [loadedProductId, setLoadedProductId] = useState(null);
   useEffect(() => {
@@ -1334,6 +1334,12 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
   const productQuery = useQuery({ queryKey: ['product', lookupProductId], enabled: Boolean(lookupProductId) && !invalidProductPage && !invalidProductRoute, queryFn: ({ signal }) => fetchCatalog('/api/catalog/products/' + encodeURIComponent(lookupProductId), signal) });
   const invalidFeature = invalidProductRoute || Boolean(membershipKind && productQuery.data && !productQuery.data.mergedIntoId
     && ((!productQuery.data.isAiMembership && !isGoogleMail(productQuery.data.identity)) || !membershipGroupKinds(productQuery.data.identity).includes(membershipKind)));
+  const assistantProduct = lookupProductId && !invalidFeature && !invalidProductPage && productQuery.isSuccess && !productQuery.data.mergedIntoId
+    ? membershipName(productQuery.data, membershipKind) : null;
+  useEffect(() => {
+    onProductChange?.(assistantProduct);
+    return () => onProductChange?.(null);
+  }, [assistantProduct, onProductChange]);
   const hasMembershipWords = Boolean(search.match(membershipWords));
   const productsQuery = useQuery({ queryKey: ['public-products'], enabled: !productId && (filterOpen || hasMembershipWords || Boolean(membershipKinds.length)),
     queryFn: ({ signal }) => fetchCatalog('/api/catalog/products', signal) });
@@ -1724,7 +1730,7 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
 }
 
 
-export default function PublicPage({ catalogPage, productId, membershipKind, invalidProductRoute = false, onPlatformChange, assistantEnabled = false, referenceRef }) {
+export default function PublicPage({ catalogPage, productId, membershipKind, invalidProductRoute = false, onPlatformChange, onProductChange, assistantEnabled = false, referenceRef }) {
   const previousProductId = useRef(productId);
   const restoreCatalogScroll = !productId && Boolean(previousProductId.current);
   useEffect(() => { previousProductId.current = productId; }, [productId]);
@@ -1732,5 +1738,5 @@ export default function PublicPage({ catalogPage, productId, membershipKind, inv
     staleTime: 5_000, gcTime: 300_000, retry: false, refetchOnWindowFocus: false,
   } } }));
   useEffect(() => () => client.clear(), [client]);
-  return <QueryClientProvider client={client}><PublicCatalog catalogPage={catalogPage} key={productId ? `${productId}:${membershipKind || ''}:${invalidProductRoute}` : 'catalog'} productId={productId} membershipKind={membershipKind} invalidProductRoute={invalidProductRoute} onPlatformChange={onPlatformChange} assistantEnabled={assistantEnabled} referenceRef={referenceRef} restoreCatalogScroll={restoreCatalogScroll} /></QueryClientProvider>;
+  return <QueryClientProvider client={client}><PublicCatalog catalogPage={catalogPage} key={productId ? `${productId}:${membershipKind || ''}:${invalidProductRoute}` : 'catalog'} productId={productId} membershipKind={membershipKind} invalidProductRoute={invalidProductRoute} onPlatformChange={onPlatformChange} onProductChange={onProductChange} assistantEnabled={assistantEnabled} referenceRef={referenceRef} restoreCatalogScroll={restoreCatalogScroll} /></QueryClientProvider>;
 }

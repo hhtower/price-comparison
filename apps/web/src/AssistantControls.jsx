@@ -1,7 +1,24 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { CATALOG_PLATFORMS } from '@price-comparison/catalog/platform-groups';
 
-export const ASSISTANT_STARTERS = ['成品号和短期有什么区别？', '本站收录了多少商品？', '写代码', '读论文', '日常办公'];
+const defaultStarters = [
+  'ChatGPT Plus 现在多少钱？',
+  '每月预算 50 元，能买什么 AI 会员？',
+  '写代码用 Claude 还是 Cursor？',
+  '成品号和充值有什么区别？',
+  '为什么同一个会员价格差这么多？',
+  '购买 AI 会员需要注意什么？',
+];
+
+export function assistantStarters(subject, platform) {
+  const name = subject || platform?.label;
+  if (!name) return defaultStarters;
+  return [
+    `${name} 现在多少钱？`,
+    subject || ['ip', 'email'].includes(platform.id) ? `${name} 的报价为什么有高有低？` : `${name} 有哪些套餐，怎么选？`,
+    `购买 ${name} 要注意什么？`,
+  ];
+}
 
 export function selectedAssistantPlatform(embedded, value) {
   if (!embedded) return null;
@@ -70,10 +87,10 @@ export function AssistantSendIcon() {
   return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5m-6 6 6-6 6 6" /></svg>;
 }
 
-export function AssistantWelcome({ disabled, onStart }) {
+export function AssistantWelcome({ starters, disabled, onStart }) {
   return <div className="assistant-welcome">
-    <h2>想了解什么？</h2>
-    <div className="assistant-starters">{ASSISTANT_STARTERS.map(text =>
+    <h2>有什么可以帮你选的？</h2>
+    <div className="assistant-starters" role="group" aria-label="推荐问题">{starters.map(text =>
       <button type="button" key={text} disabled={disabled} onClick={() => onStart(text)}>{text}</button>)}</div>
   </div>;
 }

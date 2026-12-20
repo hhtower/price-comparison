@@ -533,11 +533,11 @@ test('new conversation stays on the skeleton until the empty session is confirme
   const api = mockApi({ createSession: vi.fn(() => new Promise(resolve => { connect = resolve; })) });
   render(<AssistantPage api={api} enabled />);
   expect(screen.getByRole('status', { name: '正在加载导购助手' })).toBeVisible();
-  expect(screen.queryByRole('heading', { name: '想了解什么？' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: '有什么可以帮你选的？' })).not.toBeInTheDocument();
   expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
   await act(async () => connect({ ...credentials, revision: 0 }));
   expect(await screen.findByRole('textbox', { name: '告诉助手你的需求' })).toBeVisible();
-  expect(screen.getByRole('heading', { name: '想了解什么？' })).toBeVisible();
+  expect(screen.getByRole('heading', { name: '有什么可以帮你选的？' })).toBeVisible();
   expect(api.sendTurn).not.toHaveBeenCalled();
 });
 
@@ -550,11 +550,11 @@ test('failed session restoration keeps the skeleton and retries without showing 
   render(<AssistantPage api={api} />);
   expect(screen.getByRole('status', { name: '正在加载导购助手' })).toBeVisible();
   await waitFor(() => expect(api.readSession).toHaveBeenCalledTimes(1));
-  expect(screen.queryByRole('heading', { name: '想了解什么？' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: '有什么可以帮你选的？' })).not.toBeInTheDocument();
   await act(async () => fail(new Error('连接失败')));
   expect(screen.getByRole('status', { name: '正在加载导购助手' })).toBeVisible();
   expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
-  expect(screen.queryByRole('heading', { name: '想了解什么？' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: '有什么可以帮你选的？' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '重试连接' }));
   expect(await screen.findByRole('textbox', { name: '告诉助手你的需求' })).toBeVisible();
   expect(api.createSession).not.toHaveBeenCalled();
@@ -567,18 +567,20 @@ test('existing conversation stays on the skeleton until history is restored', as
   render(<AssistantPage api={api} />);
   await waitFor(() => expect(api.readSession).toHaveBeenCalledTimes(1));
   expect(screen.getByRole('status', { name: '正在加载导购助手' })).toBeVisible();
-  expect(screen.queryByRole('heading', { name: '想了解什么？' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: '有什么可以帮你选的？' })).not.toBeInTheDocument();
   expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
   await act(async () => restore({ id: sessionId, revision: 1, needs: emptyShoppingNeeds(), turns: [done] }));
   expect(await screen.findByText('预算大概是多少？')).toBeVisible();
-  expect(screen.queryByRole('heading', { name: '想了解什么？' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: '有什么可以帮你选的？' })).not.toBeInTheDocument();
 });
 
 test('platform chip and settings share state, track catalog changes, and control sent context', async () => {
   const api = mockApi();
   const view = render(<AssistantPage api={api} embedded catalogPlatform="anthropic" />);
   await screen.findByRole('textbox', { name: '告诉助手你的需求' });
+  expect(screen.getByRole('button', { name: 'Claude 有哪些套餐，怎么选？' })).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '不参考 Claude' }));
+  expect(screen.getByRole('button', { name: 'ChatGPT Plus 现在多少钱？' })).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '设置' }));
   expect(screen.getByRole('checkbox', { name: '识别当前筛选' })).not.toBeChecked();
   fireEvent.click(screen.getByRole('checkbox', { name: '识别当前筛选' }));
@@ -586,9 +588,9 @@ test('platform chip and settings share state, track catalog changes, and control
   view.rerender(<AssistantPage api={api} embedded catalogPlatform="google" />);
   expect(screen.queryByRole('button', { name: '不参考 Claude' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: '不参考 Gemini / Google' })).toBeVisible();
-  fireEvent.click(screen.getByRole('button', { name: '写代码', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Gemini / Google 现在多少钱？' }));
   await waitFor(() => expect(api.sendTurn).toHaveBeenCalledTimes(1));
-  expect(api.sendTurn.mock.calls[0][1].text).toBe('当前页面筛选：Gemini / Google\n写代码');
+  expect(api.sendTurn.mock.calls[0][1].text).toBe('当前页面筛选：Gemini / Google\nGemini / Google 现在多少钱？');
 });
 
 test('status resolving after unmount cannot start session initialization', async () => {
@@ -646,7 +648,7 @@ test('real assistant-ui composer sends only current text and quick options as th
   fireEvent.change(input, { target: { value: '写代码' } });
   fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
   expect(await screen.findByText('预算大概是多少？')).toBeInTheDocument();
-  expect(screen.queryByRole('heading', { name: '想了解什么？' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: '有什么可以帮你选的？' })).not.toBeInTheDocument();
   expect(api.sendTurn.mock.calls[0][1]).toEqual({ clientMessageId: expect.any(String), expectedRevision: 0, text: '写代码' });
   fireEvent.click(screen.getByRole('button', { name: '50元以内' }));
   await waitFor(() => expect(api.sendTurn).toHaveBeenCalledTimes(2));
@@ -890,15 +892,20 @@ test('restored no-match keeps the authoritative hard budget and displays no inve
   expect(screen.queryByRole('link', { name: '按条件浏览商品' })).not.toBeInTheDocument();
 });
 
-test('starter choices send a short message immediately and update the conversation title', async () => {
+test('starter questions send the visible text immediately and update the conversation title', async () => {
   const api = mockApi();
   render(<AssistantPage api={api} />);
   await screen.findByRole('textbox', { name: '告诉助手你的需求' });
-  fireEvent.click(screen.getByRole('button', { name: '写代码', exact: true }));
+  const choices = within(screen.getByRole('group', { name: '推荐问题' })).getAllByRole('button');
+  expect(choices.map(choice => choice.textContent)).toEqual([
+    'ChatGPT Plus 现在多少钱？', '每月预算 50 元，能买什么 AI 会员？', '写代码用 Claude 还是 Cursor？',
+    '成品号和充值有什么区别？', '为什么同一个会员价格差这么多？', '购买 AI 会员需要注意什么？',
+  ]);
+  fireEvent.click(choices[2]);
   await waitFor(() => expect(api.sendTurn).toHaveBeenCalledTimes(1));
-  expect(api.sendTurn.mock.calls[0][1].text).toBe('写代码');
-  expect(screen.getByRole('heading', { name: '写代码' })).toBeVisible();
-  expect(screen.queryByRole('heading', { name: '想了解什么？' })).not.toBeInTheDocument();
+  expect(api.sendTurn.mock.calls[0][1].text).toBe('写代码用 Claude 还是 Cursor？');
+  expect(screen.getByRole('heading', { name: '写代码用 Claude 还是 Cursor？' })).toBeVisible();
+  expect(screen.queryByRole('heading', { name: '有什么可以帮你选的？' })).not.toBeInTheDocument();
 });
 
 test('standalone mobile page does not automatically focus the input', async () => {
@@ -912,16 +919,16 @@ test('starter shortcut does not overwrite an existing draft', async () => {
   render(<AssistantPage api={api} />);
   const input = await screen.findByRole('textbox', { name: '告诉助手你的需求' });
   fireEvent.change(input, { target: { value: '我自己的需求' } });
-  fireEvent.click(screen.getByRole('button', { name: '写代码', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'ChatGPT Plus 现在多少钱？' }));
   await waitFor(() => expect(api.sendTurn).toHaveBeenCalledTimes(1));
-  expect(api.sendTurn.mock.calls[0][1].text).toBe('写代码');
+  expect(api.sendTurn.mock.calls[0][1].text).toBe('ChatGPT Plus 现在多少钱？');
   expect(input).toHaveValue('我自己的需求');
 });
 
 test('cancelling clear returns focus to the options menu when input autofocus is off', async () => {
   render(<AssistantPage api={mockApi()} focusInput={false} />);
   await screen.findByRole('textbox', { name: '告诉助手你的需求' });
-  fireEvent.click(screen.getByRole('button', { name: '写代码', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'ChatGPT Plus 现在多少钱？' }));
   await screen.findByText('预算大概是多少？');
   const menu = screen.getByRole('button', { name: '设置' });
 
@@ -936,9 +943,9 @@ test('empty conversation disables clearing and settings dismisses outside or on 
   const onCollapse = vi.fn();
   render(<AssistantPage api={mockApi()} embedded catalogPlatform="anthropic" onCollapse={onCollapse} />);
   const input = await screen.findByRole('textbox', { name: '告诉助手你的需求' });
-  expect(input).toHaveAttribute('placeholder', '问知识、查统计，或说说选购需求…');
+  expect(input).toHaveAttribute('placeholder', '告诉我你的预算、用途，或者想买的商品…');
   expect(input.closest('.assistant-composer')).toContainElement(screen.getByRole('button', { name: '不参考 Claude' }));
-  expect(screen.getByRole('button', { name: '日常办公' })).toBeVisible();
+  expect(screen.getByRole('button', { name: '购买 Claude 要注意什么？' })).toBeVisible();
   const settings = screen.getByRole('button', { name: '设置' });
   fireEvent.click(settings);
   expect(screen.getByRole('button', { name: '清空对话' })).toBeDisabled();
@@ -978,7 +985,7 @@ test.each([false, true])('running progress stays in the reply area, including re
   });
   render(<AssistantPage api={api} />);
   await screen.findByRole('textbox');
-  if (!restored) fireEvent.click(screen.getByRole('button', { name: '写代码', exact: true }));
+  if (!restored) fireEvent.click(screen.getByRole('button', { name: 'ChatGPT Plus 现在多少钱？' }));
   await waitFor(() => expect(api.subscribeTurn).toHaveBeenCalled());
   act(() => update(active));
   const progress = screen.getByRole('status');
@@ -1090,7 +1097,7 @@ test('new embedded conversation defaults to checked platform context without fil
   expect(screen.getByRole('checkbox', { name: '识别当前筛选' })).toBeChecked();
   expect(api.sendTurn).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: '设置' }));
-  fireEvent.click(screen.getByRole('button', { name: '写代码' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Claude 现在多少钱？' }));
   expect(input).toHaveValue('');
   await waitFor(() => expect(api.sendTurn).toHaveBeenCalledTimes(1));
   expect(api.sendTurn.mock.calls[0][1].text).toContain('Claude');
@@ -1119,7 +1126,7 @@ test('restored conversation ignores catalog platform and clearing reads the curr
   fireEvent.click(screen.getByRole('button', { name: '设置' }));
   fireEvent.click(screen.getByRole('button', { name: '清空对话' }));
   fireEvent.click(screen.getByRole('button', { name: '确认清空' }));
-  await screen.findByRole('button', { name: '写代码' });
+  await screen.findByRole('button', { name: 'Gemini / Google 现在多少钱？' });
   fireEvent.change(screen.getByRole('textbox'), { target: { value: '找报价' } });
   fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', code: 'Enter' });
   await waitFor(() => expect(api.sendTurn).toHaveBeenCalledTimes(1));

@@ -19,7 +19,7 @@ import { formatMoney } from './money.js';
 import { readCatalog, formatPeriod, findOfficialPrice } from './official-reference.js';
 import OfferTagDetails, { offerConditions } from './OfferTagDetails.jsx';
 import AssistantLoading from './AssistantLoading.jsx';
-import { AssistantHeader, AssistantWelcome, AssistantPlatformChip, AssistantSendIcon, ASSISTANT_STARTERS, selectedAssistantPlatform } from './AssistantControls.jsx';
+import { AssistantHeader, AssistantWelcome, AssistantPlatformChip, AssistantSendIcon, assistantStarters, selectedAssistantPlatform } from './AssistantControls.jsx';
 import './assistant.css';
 
 const STORAGE_KEY = 'shopping-assistant';
@@ -219,7 +219,7 @@ function Message() {
 }
 
 function Conversation({ api, credentials, initialSession, onNew, locked, focusInput, onActivity, embedded,
-  onCollapse, recognizeFilters, onRecognizeFilters, expandReasoning, onExpandReasoning, catalogPlatform, notice }) {
+  onCollapse, recognizeFilters, onRecognizeFilters, expandReasoning, onExpandReasoning, catalogPlatform, starterSubject, notice }) {
   const session = useRef(initialSession);
   const pending = useRef(null);
   const active = useRef(initialSession.turns.find(turn => !isTurnTerminal(turn.status)) ?? null);
@@ -238,9 +238,11 @@ function Conversation({ api, credentials, initialSession, onNew, locked, focusIn
   const [completed, setCompleted] = useState(null);
   const reportedTurns = useRef(new Set(initialSession.turns.filter(turn => isTurnTerminal(turn.status)).map(turn => turn.id)));
   const [started, setStarted] = useState(initialSession.turns.length > 0);
+  const platform = recognizeFilters ? selectedAssistantPlatform(embedded, catalogPlatform) : null;
+  const starters = assistantStarters(recognizeFilters && starterSubject, platform);
   const [topic, setTopic] = useState(() => {
     const text = initialSession.turns[0]?.inputText.split('\n').at(-1);
-    return ASSISTANT_STARTERS.includes(text) ? text : '';
+    return starters.includes(text) ? text : '';
   });
   const input = useRef(null);
 
@@ -394,7 +396,6 @@ function Conversation({ api, credentials, initialSession, onNew, locked, focusIn
   }, [focusInput]);
   const blocked = busy || uncertain || locked;
   const labels = needsLabels(needs);
-  const platform = recognizeFilters ? selectedAssistantPlatform(embedded, catalogPlatform) : null;
   const purpose = needs.purpose || topic;
   const title = purpose || '咨询';
   function messageWithContext(text) {
@@ -406,7 +407,7 @@ function Conversation({ api, credentials, initialSession, onNew, locked, focusIn
       return null;
     }
     setDraftError('');
-    if (!started && ASSISTANT_STARTERS.includes(text)) setTopic(text);
+    if (!started && starters.includes(text)) setTopic(text);
     setStarted(true);
     return message;
   }
@@ -434,7 +435,7 @@ function Conversation({ api, credentials, initialSession, onNew, locked, focusIn
       {notice}
       {session.current.needsInvalidated && <p role="status" className="assistant-draft-error">旧筛选条件已失效，请重新说明需求；聊天记录已保留。</p>}
       <ThreadPrimitive.Root className={'assistant-thread' + (!started ? ' assistant-thread-empty' : '')}>
-        {!started && <AssistantWelcome disabled={blocked} onStart={sendOption} />}
+        {!started && <AssistantWelcome starters={starters} disabled={blocked} onStart={sendOption} />}
         <ThreadPrimitive.Viewport className="assistant-viewport" turnAnchor="top" autoScroll>
           <ThreadPrimitive.Messages components={{ UserMessage: Message, AssistantMessage: Message }} />
           <RestoredRunStatus />
@@ -446,7 +447,7 @@ function Conversation({ api, credentials, initialSession, onNew, locked, focusIn
         <ComposerPrimitive.Root className="assistant-composer" onSubmit={sendDraft}>
           <AssistantPlatformChip platform={platform} disabled={blocked} onRemove={() => { onRecognizeFilters(false); setDraftError(''); }} />
           <div className="assistant-composer-row">
-            <ComposerPrimitive.Input ref={input} aria-label="告诉助手你的需求" placeholder="问知识、查统计，或说说选购需求…" minRows={1} maxRows={4}
+            <ComposerPrimitive.Input ref={input} aria-label="告诉助手你的需求" placeholder="告诉我你的预算、用途，或者想买的商品…" minRows={1} maxRows={4}
               maxLength={ASSISTANT_LIMITS.userTextMaxChars} disabled={uncertain || locked} addAttachmentOnPaste={false}
               cancelOnEscape={false} unstable_focusOnRunStart={false} unstable_focusOnScrollToBottom={false}
               unstable_focusOnThreadSwitched={false}
@@ -465,7 +466,7 @@ function Conversation({ api, credentials, initialSession, onNew, locked, focusIn
 }
 
 export default function AssistantPage({ api = assistantApi, embedded = false, enabled = false,
-  focusInput = !embedded && !window.matchMedia?.('(max-width: 600px)').matches, onActivity, onCollapse, catalogPlatform }) {
+  focusInput = !embedded && !window.matchMedia?.('(max-width: 600px)').matches, onActivity, onCollapse, catalogPlatform, starterSubject }) {
   usePageAnalytics(embedded ? null : 'assistant', 'assistant_open');
   const [state, setState] = useState({ loading: true });
   const [generation, setGeneration] = useState(0);
@@ -554,7 +555,7 @@ export default function AssistantPage({ api = assistantApi, embedded = false, en
       onNew={onNew} locked={confirmClear || clearing} focusInput={focusInput && !confirmClear} onActivity={onActivity}
       onCollapse={onCollapse} recognizeFilters={recognizeFilters} onRecognizeFilters={setRecognizeFilters}
       expandReasoning={expandReasoning} onExpandReasoning={changeExpandReasoning}
-      catalogPlatform={catalogPlatform} notice={confirmation} />
+      catalogPlatform={catalogPlatform} starterSubject={starterSubject} notice={confirmation} />
       : <>
         <AssistantHeader recognizeFilters={recognizeFilters} onRecognizeFilters={setRecognizeFilters}
           expandReasoning={expandReasoning} onExpandReasoning={changeExpandReasoning}
