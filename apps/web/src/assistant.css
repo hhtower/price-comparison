@@ -134,6 +134,9 @@
 .assistant-answer-details dd{margin:4px 0 12px;white-space:pre-wrap}
 .assistant-widget-panel{position:fixed;inset:auto 20px 20px auto;z-index:33;box-sizing:border-box;width:min(440px,calc(100vw - 40px));max-width:none;height:auto;min-height:min(360px,calc(100dvh - 40px));max-height:min(640px,calc(100dvh - 40px));margin:0;padding:0;overflow:hidden;border:1px solid #dce5e5;border-radius:16px;background:#fff;color:#14232c;box-shadow:0 16px 56px #14232c26}
 .assistant-widget-panel::backdrop{background:#14232c66}
+.assistant-widget-panel .assistant-clear{inset:auto;margin:0;transform:translate(-50%,-50%)}
+.assistant-widget-panel .assistant-clear::backdrop{background:transparent}
+.assistant-widget-panel:has(.assistant-clear[open])::after{content:"";position:absolute;inset:0;z-index:6;background:#17212b80}
 .assistant-widget-panel[open]{display:flex;flex-direction:column}
 .assistant-embedded{display:flex;flex-direction:column;flex:1;min-height:0;width:100%;padding:0 16px 12px}
 .assistant-embedded .assistant-conversation-header{margin:0 -16px 8px;padding:0 16px;background:#f7faf9}

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AssistantRuntimeProvider, ComposerPrimitive, ExportedMessageRepository, MessagePrimitive,
   ThreadPrimitive, useAuiState, useLocalRuntime,
@@ -520,6 +520,24 @@ export default function AssistantPage({ api = assistantApi, embedded = false, en
   useEffect(() => {
     if (!confirmClear) clearOpener.current?.focus({ preventScroll: true });
   }, [confirmClear]);
+  useLayoutEffect(() => {
+    if (!confirmClear || !embedded) return;
+    const panel = clearOpener.current?.closest('.assistant-widget-panel');
+    if (!panel) return;
+    const dialog = panel.querySelector('.assistant-clear');
+    function center() {
+      const { left, top, width, height } = panel.getBoundingClientRect();
+      dialog.style.left = `${left + width / 2}px`;
+      dialog.style.top = `${top + height / 2}px`;
+      dialog.style.maxWidth = `${width - 32}px`;
+      dialog.style.maxHeight = `${height - 32}px`;
+    }
+    center();
+    const observer = new ResizeObserver(center);
+    observer.observe(panel);
+    window.addEventListener('resize', center);
+    return () => { observer.disconnect(); window.removeEventListener('resize', center); };
+  }, [confirmClear, embedded]);
   async function newConversation() {
     if (clearing) return;
     setClearing(true); setClearError('');

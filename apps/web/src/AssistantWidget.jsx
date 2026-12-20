@@ -34,9 +34,12 @@ export default function AssistantWidget({ api = assistantApi, catalogPlatform, s
     const panel = dialog.current;
     if (!panel) return;
     if (!open) { if (panel.open) panel.close(); return; }
+    const confirmation = panel.querySelector('.assistant-clear[open]');
+    confirmation?.close();
     if (mobile) panel.showModal();
     else panel.show();
-    (mobile ? panel.querySelector('[aria-label="收起导购助手"]') : panel.querySelector('textarea:not(:disabled)') ?? panel.querySelector('[aria-label="收起导购助手"]'))?.focus({ preventScroll: true });
+    if (confirmation) confirmation.showModal();
+    else (mobile ? panel.querySelector('[aria-label="收起导购助手"]') : panel.querySelector('textarea:not(:disabled)') ?? panel.querySelector('[aria-label="收起导购助手"]'))?.focus({ preventScroll: true });
     return () => {
       if (panel.open) panel.close();
       launcher.current?.focus({ preventScroll: true });

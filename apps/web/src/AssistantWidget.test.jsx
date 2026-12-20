@@ -67,8 +67,14 @@ test('Escape dismisses only the clear confirmation and cannot interrupt a pendin
   fireEvent.click(await screen.findByRole('button', { name: '打开导购助手' }));
   fireEvent.click(await screen.findByRole('button', { name: 'ChatGPT Plus 现在多少钱？' }));
   const clear = await screen.findByRole('button', { name: '清空对话' });
+  const panel = screen.getByRole('dialog', { name: '导购助手' });
+  const bounds = vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(new DOMRect(900, 420, 440, 360));
   fireEvent.click(clear);
   const dialog = screen.getByRole('alertdialog', { name: '清空当前对话？' });
+  expect(dialog).toHaveStyle({ left: '1120px', top: '600px' });
+  bounds.mockReturnValue(new DOMRect(8, 200, 304, 360));
+  fireEvent.resize(window);
+  expect(dialog).toHaveStyle({ left: '160px', top: '380px', maxWidth: '272px' });
   expect(dialog).toHaveAccessibleDescription(/无法恢复/);
   expect(within(dialog).getByRole('button', { name: '取消' })).toHaveFocus();
   fireEvent.keyDown(dialog, { key: 'Escape' });
