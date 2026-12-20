@@ -1,7 +1,7 @@
 import { currentExecutionPipeline, STANDARDIZATION_POLICY_VERSION, taskExecutionVersions, taskResultVersions } from './pipeline-versions.js';
 import { STANDARDIZATION_PROMPT_VERSION } from './standardization-request.js';
 import { isAttributeJobType, jsonb, type AttributeJobType } from '../database/types.js';
-import { sql, type Kysely } from 'kysely';
+import { sql, type Kysely, type RawBuilder } from 'kysely';
 import { DomainValidationError } from '../common/errors.js';
 import { buildCursorPage, normalizePageRequest, type PageRequest } from '../common/pagination.js';
 import type { AiJobStatus, AiJobType, DatabaseSchema, JsonValue } from '../database/types.js';
@@ -55,15 +55,15 @@ const currentPending = (scopeShopId?: bigint) => sql<bigint>`(select count(disti
         and newer_job.job_type not in ('tag_extraction', 'membership_features', 'text_review')))`;
 
 /** Job history stays available; attention and pending counts project current product state. */
-export async function readAiTaskQueue(db: Kysely<DatabaseSchema>, input: TaskQueueFilter): Promise<TaskQueuePage> {
-  if (db.isTransaction) return readTaskQueue(db, input);
+export async function readAiTaskQueue(db: Kysely<DatabaseSchema>, input: TaskQueueFilter, source?: RawBuilder<unknown>): Promise<TaskQueuePage> {
+  if (db.isTransaction) return readTaskQueue(db, input, source);
   return db.transaction().setIsolationLevel('repeatable read').execute(async tx => {
     await sql`set local jit = off`.execute(tx);
-    return readTaskQueue(tx, input);
+    return readTaskQueue(tx, input, source);
   });
 }
 
-async function readTaskQueue(db: Kysely<DatabaseSchema>, input: TaskQueueFilter) {
+async function readTaskQueue(db: Kysely<DatabaseSchema>, input: TaskQueueFilter, source?: RawBuilder<unknown>) {
   if (input.jobType !== undefined && !isAttributeJobType(input.jobType) && !['identity','incremental','manual_full','calibration'].includes(input.jobType)) throw new DomainValidationError('INVALID_TASK_TYPE','任务类型无效');
   if(input.scopeShopId!==undefined && input.scopeShopId<=0n) throw new DomainValidationError('INVALID_ID','店铺 ID 无效');
   if(input.jobType && isAttributeJobType(input.jobType)) return readAttributeTaskQueue(db,{...input,jobType:input.jobType});
@@ -75,11 +75,13 @@ async function readTaskQueue(db: Kysely<DatabaseSchema>, input: TaskQueueFilter)
   const scopedPending = currentPending(input.scopeShopId);
   const current = currentUnclassifiedQuery(db, sql<bigint>`j.id`).where(productScope)
     .where(sql<boolean>`r.job_id = j.id`);
-  const attention = filter === 'attention'
-    ? sql<boolean>`exists (select 1 from report_unclassified r where r.job_id = j.id)`
+  const failures = source ? sql`(select "sourceJobId" as job_id, "reasonCode" as reason_code from (${source}) p where ${productScope})`
+    : sql`(${currentUnclassifiedQuery(db).where(productScope).select(['r.job_id', 'r.reason_code'])})`;
+  const attention = source
+    ? sql<boolean>`j.id in (select job_id from ${failures} r)`
     : sql<boolean>`exists (${current.select(sql<number>`1`.as('present'))})`;
-  const currentCount = filter === 'attention'
-    ? sql<bigint>`(select count(*) from report_unclassified r where r.job_id = j.id)`
+  const currentCount = filter === 'attention' ? sql<bigint>`selected.failures` : source
+    ? sql<bigint>`(select count(*) from ${failures} r where r.job_id = j.id)`
     : current.select(sql<bigint>`count(*)`.as('count'));
   const reasonClass = sql<string>`case
     when r.reason_code = 'provider_policy_rejection' then 'provider_policy_rejection'
@@ -94,54 +96,64 @@ async function readTaskQueue(db: Kysely<DatabaseSchema>, input: TaskQueueFilter)
       ${filter === 'unfinished' ? sql`` : sql`or (not (${unfinished})
         and j.pipeline_versions @> ${jsonb(taskResultVersions('standardization'))})`}))`;
   const typeScope=sql<boolean>`j.job_type not in ('tag_extraction', 'membership_features', 'text_review') ${input.jobType==='incremental'||input.jobType==='manual_full'||input.jobType==='calibration'?sql`and j.job_type=${input.jobType}`:sql``} and ${taskShopScope(input.scopeShopId)}`;
-  const statusScope=filter==='unfinished'?unfinished:filter==='attention'?attention:sql<boolean>`true`;
+  const statusScope=filter==='unfinished'?unfinished:sql<boolean>`true`;
   let query = db.selectFrom('ai_jobs as j').leftJoin('shops as s', 's.id', 'j.scope_shop_id')
     .select(['j.id', 'j.status', 'j.total', 'j.model', 'j.job_type', 'j.source_fetch_run_id', 'j.scope_shop_id',
       'j.created_at', 'j.finished_at', 'j.unclassified', 's.name as shop_name', processed.as('processed'),
       currentCount.as('current_unclassified'), scopedPending.as('current_pending')])
-    .where(typeScope)
-    .where(configCurrent)
     .orderBy('j.id', 'desc').limit(page.limit + 1);
-  if (filter === 'unfinished') query = query.where(unfinished);
-  if (filter === 'attention') query = query.where(attention);
-  if (page.afterId !== undefined) query = query.where('j.id', '<', page.afterId);
-  // Shop membership and current failures require live joins; plain history totals only need metadata.
+  if (filter === 'attention') {
+    query = query.innerJoin(sql<{ id: bigint; failures: bigint }>`(select id, failures from attention_jobs
+      ${page.afterId === undefined ? sql`` : sql`where id < ${page.afterId}`}
+      order by id desc limit ${page.limit + 1})`.as('selected'), 'selected.id', 'j.id');
+  } else {
+    query = query.where(typeScope).where(configCurrent).where(statusScope);
+    if (page.afterId !== undefined) query = query.where('j.id', '<', page.afterId);
+  }
   const profileTotal = input.totalOnly && filter !== 'attention' && input.scopeShopId === undefined;
+  const jobs = input.scopeShopId === undefined && filter !== 'unfinished'
+    ? sql`(select link.job_id as id, profile.* from ai_job_report_profiles profile
+        join ai_job_report_rows link using (identity_hash))` : sql`ai_jobs`;
+  const countedJobs = filter === 'attention' ? sql`attention_jobs j`
+    : sql`${profileTotal ? sql`ai_job_report_profiles` : jobs} j where ${typeScope} and ${configCurrent} and ${statusScope}`;
   const totalQuery = sql<Record<string, string | number | bigint>>`
       select ${profileTotal ? sql`coalesce(sum((select count(*) from ai_job_report_rows r where r.identity_hash=j.identity_hash)), 0)` : sql`count(*)`} as total ${input.totalOnly ? sql`` : sql`, count(*) filter (where ${unfinished}) as unfinished,
         count(*) filter (where j.status = 'queued') as queued,
         count(*) filter (where j.status = 'running') as running,
         count(*) filter (where j.status in ('paused', 'ready')) as paused,
-        count(*) filter (where ${attention}) as attention,
+        count(*) filter (where ${filter === 'attention' ? sql`true` : attention}) as attention,
         coalesce(sum(${scopedPending}) filter (where ${unfinished}), 0) as pending_products`}
-      from ${profileTotal ? sql`ai_job_report_profiles` : sql`ai_jobs`} j where ${typeScope} and ${configCurrent} and ${statusScope}
+      from ${countedJobs}
     `;
   const pendingQuery = sql<{ count: bigint }>`select count(distinct o.product_id) as count from standardization_outbox o
       join product_change_events e on e.id = o.event_id join products p on p.id = o.product_id join shops s on s.id = p.shop_id
       where ${input.scopeShopId===undefined?sql`true`:sql`p.shop_id=${input.scopeShopId}`} and ${filter==='attention'?sql`false`:sql`true`} and o.status in ('queued', 'running') and e.content_version = p.content_version
         and p.deleted_at is null and s.deleted_at is null and s.enabled = true`;
-  const report = async () => {
+  const load = async () => {
     if (filter !== 'attention') {
       let totals = profileTotal ? await totalQuery.execute(db) : undefined;
       const rows = totals && Number(totals.rows[0]!.total) === 0 ? [] : await query.execute();
       totals ??= await totalQuery.execute(db);
       const pending = input.totalOnly ? undefined : await pendingQuery.execute(db);
-      const reasons = input.totalOnly ? [] : await currentUnclassifiedQuery(db).where(productScope).innerJoin('ai_jobs as j','j.id','r.job_id')
-          .where(typeScope).where(configCurrent).where(statusScope)
-          .select([reasonClass.as('reason'), sql<number>`count(*)::int`.as('count')]).groupBy(reasonClass).execute();
+      const reasons = input.totalOnly ? [] : (await sql<{ reason: string; count: number }>`
+        select ${reasonClass} as reason, count(*)::int as count from ${failures} r join ${jobs} j on j.id=r.job_id
+        where ${typeScope} and ${configCurrent} and ${statusScope} group by ${reasonClass}`.execute(db)).rows;
       return { rows, counts: totals.rows[0]!, pending, reasons };
     }
     type Task = Awaited<ReturnType<typeof query.execute>>[number];
-    const unresolved = currentUnclassifiedQuery(db).where(productScope).select(['r.job_id', 'r.reason_code']);
     const results = await sql<Task & {
       counts: Record<string, string | number | bigint>; reasons: Array<{ reason: string; count: number }>;
-    }>`with report_unclassified as materialized (${unresolved}),
+    }>`with report_unclassified as materialized (
+        select r.job_id, r.reason_code, j.status from ${failures} r join ${jobs} j on j.id=r.job_id
+        where ${typeScope} and ${configCurrent}
+      ), attention_jobs as materialized (
+        select job_id as id, status, count(*) as failures from report_unclassified group by job_id, status
+      ),
       totals as (${totalQuery}), page as (${query})
       select page.*, to_jsonb(totals) as counts,
         ${input.totalOnly ? sql`'[]'::jsonb` : sql`(
           select coalesce(jsonb_agg(reasons), '[]'::jsonb) from (
             select ${reasonClass} as reason, count(*)::int as count from report_unclassified r
-            join ai_jobs j on j.id = r.job_id where ${typeScope} and ${configCurrent}
             group by ${reasonClass}
           ) reasons
         )`} as reasons
@@ -153,7 +165,7 @@ async function readTaskQueue(db: Kysely<DatabaseSchema>, input: TaskQueueFilter)
       pending: input.totalOnly ? undefined : { rows: [{ count: 0n }] },
     };
   };
-  const { rows, counts, pending, reasons } = await report();
+  const { rows, counts, pending, reasons } = await load();
   const result = buildCursorPage(rows, page.limit);
   const currentReasons: Record<string, number> = { technical_failure: 0, provider_policy_rejection: 0,
     evidence_invalid: 0, attribute_conflict: 0, identity_conflict: 0, publication_blocked: 0, review_rejected: 0, other_unclassified: 0 };

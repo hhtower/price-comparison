@@ -10,7 +10,7 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import { MEMBERSHIP_KINDS, isAiMembership } from '@price-comparison/catalog/membership-policy';
 import { buildMembershipFeatures, readCurrentMembershipFeatures } from '../standardization/membership-classification.js';
 import { isDeepStrictEqual } from 'node:util';
-import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
+import { sql, type Kysely, type RawBuilder, type Selectable, type Transaction } from 'kysely';
 import { Pool } from 'pg';
 import { PgNotifications } from '../database/pg-notifications.js';
 import { DATABASE, PG_POOL } from '../database/database.providers.js';
@@ -162,6 +162,8 @@ function publicationMembers(
 
 @Injectable()
 export class AiRepository {
+  unclassifiedSource?: RawBuilder<unknown>;
+  publishedCountsSource?: RawBuilder<unknown>;
   private candidateCatalog?: {
     readonly version: bigint;
     readonly aliasPolicyVersion: string;
@@ -1627,7 +1629,7 @@ export class AiRepository {
   }
 
   /** Read-only projections used by the administrator AI workbench. */
-  adminTaskQueue(input: TaskQueueFilter) { return readAiTaskQueue(this.database, input); }
+  adminTaskQueue(input: TaskQueueFilter) { return readAiTaskQueue(this.database, input, this.unclassifiedSource); }
 
   async adminStatus() {
     const job = await this.database.selectFrom('ai_jobs').selectAll().where('job_type', 'not in', ['tag_extraction', 'membership_features', 'text_review']).orderBy('id', 'desc').limit(1).executeTakeFirst();
@@ -1637,7 +1639,7 @@ export class AiRepository {
   }
 
   listRetryPool(input: { limit: number; cursor?: string }) {
-    return readRetryPool(this.database, { limit: Math.min(100, Math.max(1, Math.trunc(input.limit))), afterId: parseCursor(input.cursor) });
+    return readRetryPool(this.database, { limit: Math.min(100, Math.max(1, Math.trunc(input.limit))), afterId: parseCursor(input.cursor) }, this.unclassifiedSource);
   }
 
   /** Atomically reserve eligible products via normal job membership and an idempotent submission. */
@@ -1922,7 +1924,7 @@ export class AiRepository {
         order by sp.id limit ${limit + 1})
       select sp.id as "standardProductId", sp.standard_key as "standardProductKey", sp.name as "standardName", sp.platform,
         coalesce(member_count,0)::int as "productCount", coalesce(shop_count,0)::int as "shopCount"
-      from page sp left join (${memberCounts('published')}) counts on counts.standard_product_id=sp.id order by sp.id
+      from page sp left join (${this.publishedCountsSource ?? memberCounts('published')}) counts on counts.standard_product_id=sp.id order by sp.id
     `.execute(this.database);
     const items = rows.slice(0, limit).map(row => stringifyBigints(row) as StandardProductSummary);
     const page: KeysetPage<StandardProductSummary> = { items, nextCursor: rows.length > limit ? String(items.at(-1)!.standardProductId) : null };

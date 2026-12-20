@@ -6,6 +6,7 @@ import { CompiledQuery, Kysely, PostgresDialect, sql } from 'kysely';
 import { Pool } from 'pg';
 import { migrateToLatest } from '../scripts/migrate.js';
 import { AiRepository } from '../src/ai/ai.repository.js';
+import { unclassifiedReport } from '../src/ai/ai-retry-pool.js';
 import { JobsRepository } from '../src/jobs/jobs.repository.js';
 import { AdminRepository } from '../src/admin/admin.repository.js';
 import { jsonb, type DatabaseSchema } from '../src/database/types.js';
@@ -136,6 +137,24 @@ describe('global AI retry pool', () => {
     const empty = await repository.listRetryPool({ limit: 2, cursor: String(ids.at(-1)) });
     assert.deepEqual(empty, { items: [], total: 3, nextCursor: null });
     assert.ok(first.items[0]!.failedAt instanceof Date, 'report aggregation preserves timestamp values');
+    const reports = new AiRepository(db);
+    const filters = ['attention', 'all', 'unfinished'].map(status => ({ status, limit: 2 }));
+    const expected = await Promise.all(filters.map(filter => repository.adminTaskQueue(filter)));
+    await sql`create table frozen_failures as ${unclassifiedReport(db)}`.execute(db);
+    reports.unclassifiedSource = sql`select * from frozen_failures`;
+    assert.deepEqual(await Promise.all(filters.map(filter => reports.adminTaskQueue(filter))), expected);
+    const attention = await reports.adminTaskQueue({ status: 'attention', limit: 1 });
+    assert.equal(attention.summary.total, 2);
+    assert.deepEqual(attention.items.map(item => [item.id, item.unclassified]), [[String(newer.id), 2]]);
+    const next = await reports.adminTaskQueue({ status: 'attention', limit: 1, cursor: attention.nextCursor! });
+    assert.equal(next.summary.total, 2);
+    assert.deepEqual(next.items.map(item => [item.id, item.unclassified]), [[String(older.id), 2]]);
+    assert.deepEqual(await reports.listRetryPool({ limit: 1 }), first);
+    assert.deepEqual(await reports.listRetryPool({ limit: 2, cursor: first.nextCursor! }), second);
+    assert.deepEqual(await reports.listRetryPool({ limit: 2, cursor: String(ids.at(-1)) }), empty);
+    await db.updateTable('products').set({ standardization_locked: true }).where('id', '=', ids[1]!).execute();
+    const retry = await reports.retryPool({ model: 'mock', requestId: randomUUID() });
+    assert.equal(retry.total, 2n);
   });
 
   test('retry reports check offers only after identifying unresolved current results', async t => {
