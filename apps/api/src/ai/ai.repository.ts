@@ -1958,15 +1958,25 @@ export class AiRepository {
     const limit = Math.min(100, Math.max(1, Math.trunc(input.limit)));
     const afterId = parseCursor(input.cursor);
     const { rows } = await sql<Record<string, unknown>>`
-      select p.id as "productId", p.name, p.spec, s.name as "shopName", r.job_id as "sourceJobId",
+      with page as materialized (
+        select * from (
+          select p.id, p.name, p.spec, p.content_version, p.content_fingerprint, p.standardization_revision,
+            p.standardization_locked, s.name as "shopName"
+          from products p join shops s on s.id=p.shop_id and s.enabled and s.deleted_at is null
+          where p.deleted_at is null and not ${hasPublishedAssignment()}
+            ${afterId === undefined ? sql`` : sql`and p.id > ${afterId}`}
+          order by p.id offset 0
+        ) p where not ${hasManualIsolation()} and not ${hasCurrentRelayExclusion()}
+        order by p.id limit ${limit + 1}
+      )
+      select p.id as "productId", p.name, p.spec, p."shopName", r.job_id as "sourceJobId",
         case when p.standardization_locked or (d.evidence_known and d.content_version = p.content_version and d.content_fingerprint = p.content_fingerprint) then 'manual_decision_preserved'
           when r.job_id is null then 'not_processed'
           when r.content_version <> p.content_version or im.standardization_revision <> p.standardization_revision
             or r.fingerprint <> p.content_fingerprint or im.fingerprint <> p.content_fingerprint then 'source_changed'
           when r.status='unclassified' then r.reason_code else 'unassigned' end as "reasonCode",
         r.reason, r.evidence, b.error as "requestError", d.action as "manualAction", d.reason as "manualReason"
-      from products p
-      join shops s on s.id=p.shop_id and s.enabled and s.deleted_at is null
+      from page p
       left join lateral (
         select d.* from product_standardization_decisions d where d.product_id = p.id order by d.id desc limit 1
       ) d on true
@@ -1981,16 +1991,7 @@ export class AiRepository {
       ) r on true
       left join ai_job_input_members im on im.job_id=r.job_id and im.product_id=p.id
       left join ai_job_batches b on b.id=r.batch_id
-      where p.deleted_at is null
-        and not ${hasManualIsolation()}
-        and not ${hasCurrentRelayExclusion()}
-        and not exists (
-          select 1 from standard_product_members m
-          join standard_products sp on sp.id=m.standard_product_id and sp.verification_state='verified' and sp.merged_into_id is null
-          where m.product_id=p.id and m.publication_state='published'
-        )
-        ${afterId === undefined ? sql`` : sql`and p.id > ${afterId}`}
-      order by p.id limit ${limit + 1}
+      order by p.id
     `.execute(this.database);
     const items = rows.slice(0, limit).map(({ requestError, manualReason, ...row }) => stringifyBigints({
       ...row,

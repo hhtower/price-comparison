@@ -1,7 +1,7 @@
 import { sql, type Kysely, type RawBuilder, type Selectable } from 'kysely';
 import type { DatabaseSchema, AiStandardizationResultTable, ProductTable } from '../database/types.js';
 import { unknownRequestReason } from './request-outcome.js';
-import { hasActiveStandardizationWork, RETRYABLE_RESULT_REASONS } from './product-standardization-state.js';
+import { hasActiveStandardizationWork, hasPublishedAssignment, RETRYABLE_RESULT_REASONS } from './product-standardization-state.js';
 import { PIPELINE_VERSIONS, STANDARDIZATION_POLICY_VERSION, taskResultVersions } from './pipeline-versions.js';
 import { API_RELAY_EXCLUSION_CODE } from '../standardization/catalog-exclusion.js';
 import { lostStandardizationResults, standardizationResultSource } from './standardization-result-source.js';
@@ -19,12 +19,12 @@ export function currentUnclassifiedQuery(db: Kysely<DatabaseSchema>, jobId?: Raw
   const products = (jobId ? sql<ProductTable>`(
     select product.* from ai_job_input_members scope_member
     join products product on product.id = scope_member.product_id
-    where scope_member.job_id = ${jobId} offset 0
+    where scope_member.job_id = ${jobId} and not ${hasPublishedAssignment('product')} offset 0
   )` : sql<ProductTable>`(
     select product.* from products product where product.id in (
       select product_id from ai_standardization_results where status='unclassified'
       union all select product_id from report_lost_results
-    )
+    ) and not ${hasPublishedAssignment('product')} offset 0
   )`).as('p');
   // Collect lost requests once instead of revisiting every product's unrelated task history.
   const report = db.with(cte => cte('report_lost_results').materialized(), () => sql`(${lostStandardizationResults()})`);
@@ -51,13 +51,7 @@ export function currentUnclassifiedQuery(db: Kysely<DatabaseSchema>, jobId?: Raw
     .where(eb => eb.or([eb('r.reason_code', 'is', null), eb('r.reason_code', '!=', API_RELAY_EXCLUSION_CODE)]))
     .where('p.deleted_at', 'is', null).where('s.deleted_at', 'is', null).where('s.enabled', '=', true)
     .where('p.standardization_locked', '=', false)
-    .where(sql<boolean>`not ${currentManualDecision}`)
-    .where(sql<boolean>`not exists (
-      select 1 from standard_product_members assignment
-      join standard_products standard on standard.id = assignment.standard_product_id
-      where assignment.product_id = p.id and assignment.publication_state = 'published'
-        and standard.verification_state = 'verified' and standard.merged_into_id is null
-    )`);
+    .where(sql<boolean>`not ${currentManualDecision}`);
 }
 
 /** Current unmatched results and technical failures share the existing explicit retry controls. */
