@@ -4,7 +4,7 @@ import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { before, after, test } from 'node:test';
-import { Kysely, PostgresDialect } from 'kysely';
+import { Kysely, PostgresDialect, sql } from 'kysely';
 import { Pool } from 'pg';
 import { migrateToLatest } from '../scripts/migrate.js';
 import { jsonb, type DatabaseSchema } from '../src/database/types.js';
@@ -110,6 +110,35 @@ test('single restore cannot reactivate a name with deleted peers; sole product c
   assert.equal(await products.findById(peer.id), undefined);
   const sole = await seed('唯一的独立删除商品', '', true);
   assert.ok(await products.restore(sole.id));
+});
+
+test('mixed imports lock only requested shop and external ID pairs', async () => {
+  const unrelated = await seed('Unrelated listing');
+  const existing = await seed('Existing listing');
+  const input = [
+    { shopId: unrelated.shop_id, externalId: existing.external_id, name: 'New listing A' },
+    { shopId: existing.shop_id, externalId: unrelated.external_id, name: 'New listing B' },
+    { shopId: existing.shop_id, externalId: existing.external_id, name: 'Changed listing' },
+  ].map(item => ({ ...item, normalizedKey: item.name, url: '' }));
+  await db.transaction().execute(async holder => {
+    await holder.selectFrom('products').select('id').where('id', '=', unrelated.id).forUpdate().execute();
+    await db.connection().execute(async connection => {
+      await sql`set lock_timeout='750ms'`.execute(connection);
+      try {
+        const repository = new ProductsRepository(connection);
+        const imported = await repository.upsertBatch(input);
+        assert.equal(imported.size, 3);
+        assert.ok([...imported.values()].includes(existing.id));
+        const crawled = await connection.transaction().execute(tx => repository.upsertFetchedProducts(tx, input));
+        assert.deepEqual(crawled.productIds, imported);
+        assert.equal(crawled.unchangedProducts.length, 3);
+        assert.equal((await connection.selectFrom('standardization_outbox').select('id')
+          .where('product_id', 'in', [...imported.values()]).execute()).length, 3);
+      } finally {
+        await sql`reset lock_timeout`.execute(connection);
+      }
+    });
+  });
 });
 
 test('concurrent import and deletion cannot leave an active same-name peer', async () => {

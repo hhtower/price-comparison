@@ -23,6 +23,7 @@ import { up as upgradeTopUpKinds } from '../src/database/migrations/052_top_up_h
 import { up as requireMembershipSource } from '../src/database/migrations/054_membership_source_binding_20261124.js';
 import { up as removeDecisionMetadata } from '../src/database/migrations/055_membership_decision_metadata_20261124.js';
 import { up as mergeGoogleMail } from '../src/database/migrations/081_google_mail_20261215.js';
+import { up as initializeProducts, down as restoreProductTriggers } from '../src/database/migrations/093_product_insert_20261221.js';
 import { MEMBERSHIP_KINDS, membershipGroupKinds, MEMBERSHIP_BRANCH_POLICIES, membershipGroupingVersion, type MembershipGroup, type MembershipKind } from '@price-comparison/catalog/membership-policy';
 import { VersioningType } from '@nestjs/common';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
@@ -125,9 +126,46 @@ describe('membership catalog features share standard identities', { skip: !proce
     }
   });
 
+  test('new products without membership evidence skip classification and retain inferred clients', async () => {
+    await assert.rejects(db.transaction().execute(async tx => {
+      await restoreProductTriggers(tx);
+      await initializeProducts(tx);
+      await sql`create or replace function catalog_membership_kinds_changed() returns trigger
+        language plpgsql as $$ begin raise exception 'unexpected membership scan'; end $$`.execute(tx);
+      await sql`insert into products (shop_id, external_id, name, spec, normalized_key, url)
+        select shop_id, code, title, '', code, '' from products
+        cross join (values ('fresh-a', 'new'), ('fresh-b', '支持 Codex')) samples(code, title)
+        where id=${products.account}::bigint`.execute(tx);
+      const facts = await sql`select tags, tag_text from catalog_product_facts join products on product_id=id
+        where external_id in ('fresh-a','fresh-b') order by external_id`.execute(tx);
+      assert.deepEqual(facts.rows, [{ tags: [], tag_text: '' }, {
+        tags: [{ name: 'supported_client', value: 'codex' }], tag_text: 'codex',
+      }]);
+      throw new Error('rollback insert probe');
+    }), /rollback insert probe/);
+  });
+
+  test('inserting a classified product and its tags together preserves both projections', async () => {
+    await assert.rejects(db.transaction().execute(async tx => {
+      await sql`with copied as (
+        insert into products (shop_id, external_id, name, spec, normalized_key, url, membership_features,
+          content_version, content_fingerprint, standardization_revision)
+        select shop_id, 'copy-product', name, spec, normalized_key, url, membership_features,
+          content_version, content_fingerprint, standardization_revision from products where id=${products.account}::bigint
+        returning id
+      ) insert into product_tags (product_id, name, value) select id, 'duration', '30'::jsonb from copied`.execute(tx);
+      const result = await sql`select facts.tags, kinds.kind from products p
+        join catalog_membership_kinds kinds on kinds.product_id=p.id
+        join catalog_product_facts facts on facts.product_id=p.id where p.external_id='copy-product'`.execute(tx);
+      assert.deepEqual(result.rows, [{ tags: [{ name: 'duration', value: 30 }], kind: 'account' }]);
+      throw new Error('rollback classified insert');
+    }), /rollback classified insert/);
+  });
+
   test('membership projection backfills existing features and rolls back with their source', async () => {
     const before = await sql`select * from catalog_membership_kinds order by product_id`.execute(db);
     await assert.rejects(db.transaction().execute(async tx => {
+      await restoreProductTriggers(tx);
       await removeMembershipKinds(tx);
       await installMembershipKinds(tx);
       assert.deepEqual((await sql`select * from catalog_membership_kinds order by product_id`.execute(tx)).rows, before.rows);

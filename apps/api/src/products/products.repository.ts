@@ -102,27 +102,15 @@ export class ProductsRepository {
     if (rows.length === 0) return { changedProducts: [], unchangedProducts: [], quoteOnlyProducts: [], restoredProducts: [], productIds: new Map() };
     const rowsByKey = new Map(rows.map(row => [productMapKey(row.shopId, row.externalId), row]));
     if (rowsByKey.size !== rows.length) throw new Error('duplicate product key in snapshot');
-    const priorRows = await transaction.selectFrom('products').select('id')
-      .where('shop_id', 'in', rows.map(row => row.shopId)).where('external_id', 'in', rows.map(row => row.externalId)).execute();
-    await lockProductRowNames(transaction, priorRows.map(row => row.id), rows.map(row => row.name));
     const orderedRows = [...rowsByKey.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
       .map(([, row]) => row);
-    const createdIds = new Set<bigint>();
-    for (let start = 0; start < orderedRows.length; start += 500) {
-      const created = await upsertRows(transaction, orderedRows.slice(start, start + 500), true);
-      created.forEach(row => createdIds.add(row.id));
-    }
-    // A competing first import may have created this external ID under another name.
-    const committed = await transaction.selectFrom('products').select('id')
-      .where('shop_id', 'in', rows.map(row => row.shopId)).where('external_id', 'in', rows.map(row => row.externalId)).execute();
-    await lockProductRowNames(transaction, committed.map(row => row.id));
-    const existing = await loadExistingProducts(transaction, orderedRows);
+    const { created, existing } = await prepareBatch(transaction, orderedRows);
     const ids = new Map<string, bigint>();
     const changedProducts: bigint[] = [];
     const unchangedProducts: bigint[] = [];
     const quoteOnlyProducts: bigint[] = [];
     const invalidated: Product[] = [];
-    const existingIds = [...existing.values()].filter(row => !createdIds.has(row.id)).map(row => row.id);
+    const existingIds = [...existing.values()].map(row => row.id);
     const latestOffers = new Map<bigint, { price: string; stock_available: boolean }>();
     for (let start = 0; start < existingIds.length; start += 500) {
       const offers = await transaction.selectFrom('offers')
@@ -138,31 +126,33 @@ export class ProductsRepository {
     }> = [];
     for (const row of orderedRows) {
       const key = productMapKey(row.shopId, row.externalId);
+      const inserted = created.get(key);
+      if (inserted) {
+        changedProducts.push(inserted.id);
+        ids.set(key, inserted.id);
+        continue;
+      }
       const previous = existing.get(key)!;
       const sourceName = row.sourceName || row.name, description = row.description ?? '';
       const fingerprint = productContentFingerprint({ ...row, name: sourceName, description: row.description });
       const normalized = normalizeProductEvidence({ ...row, sourceData: row.description === undefined ? row.sourceData
         : { ...(row.sourceData ?? {}) as Record<string, JsonValue>, evidence: row.description } });
       const id = previous.id;
-      if (createdIds.has(id)) {
+      const changed = previous.content_fingerprint !== fingerprint;
+      const current = latestOffers.get(id);
+      const quoteChanged = (row.price !== undefined || row.stockAvailable !== undefined)
+        && (!current || (row.price !== undefined && String(current.price) !== String(row.price))
+          || (row.stockAvailable !== undefined && current.stock_available !== row.stockAvailable));
+      if (changed) {
         changedProducts.push(id);
-      } else {
-        const changed = previous.content_fingerprint !== fingerprint;
-        const current = latestOffers.get(id);
-        const quoteChanged = (row.price !== undefined || row.stockAvailable !== undefined)
-          && (!current || (row.price !== undefined && String(current.price) !== String(row.price))
-            || (row.stockAvailable !== undefined && current.stock_available !== row.stockAvailable));
-        if (changed) {
-          changedProducts.push(id);
-          invalidated.push(previous);
-        } else if (quoteChanged) quoteOnlyProducts.push(id);
-        else unchangedProducts.push(id);
-        updates.push({
-          id, normalizedKey: row.normalizedKey, url: row.url, imageUrl: row.imageUrl ?? null,
-          name: normalized.name, spec: normalized.spec, sourceCategory: normalized.sourceCategory,
-          sourceData: normalized.sourceData as JsonValue, sourceName, description, fingerprint, changed,
-        });
-      }
+        invalidated.push(previous);
+      } else if (quoteChanged) quoteOnlyProducts.push(id);
+      else unchangedProducts.push(id);
+      updates.push({
+        id, normalizedKey: row.normalizedKey, url: row.url, imageUrl: row.imageUrl ?? null,
+        name: normalized.name, spec: normalized.spec, sourceCategory: normalized.sourceCategory,
+        sourceData: normalized.sourceData as JsonValue, sourceName, description, fingerprint, changed,
+      });
       ids.set(key, id);
     }
     for (let start = 0; start < updates.length; start += 500) {
@@ -195,25 +185,14 @@ export class ProductsRepository {
 
   async upsertBatch(input: readonly ProductUpsert[]): Promise<ReadonlyMap<string, bigint>> {
     if (input.length === 0) return new Map();
-    const keys = input.map((item) => productMapKey(item.shopId, item.externalId));
-    if (new Set(keys).size !== keys.length) throw new Error('duplicate product key in batch');
-    if ((await this.blockedListings(input)).size) throw new DomainConflictError('ORDER_BLOCKED', '不能导入明确禁止下单的商品');
     const inputByKey = new Map(input.map(item => [productMapKey(item.shopId, item.externalId), item]));
+    if (inputByKey.size !== input.length) throw new Error('duplicate product key in batch');
+    if ((await this.blockedListings(input)).size) throw new DomainConflictError('ORDER_BLOCKED', '不能导入明确禁止下单的商品');
     const orderedInput = [...inputByKey.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, item]) => item);
     return this.database.transaction().execute(async (transaction) => {
-      // Create missing rows before locking and classifying; concurrent first imports now see the committed row.
-      const priorRows = await transaction.selectFrom('products').select('id')
-        .where('shop_id', 'in', input.map(row => row.shopId)).where('external_id', 'in', input.map(row => row.externalId)).execute();
-      await lockProductRowNames(transaction, priorRows.map(row => row.id), input.map(row => row.name));
-      const created = await upsertRows(transaction, orderedInput, true);
-      const createdIds = new Set(created.map(row => row.id));
-      const committed = await transaction.selectFrom('products').select('id')
-        .where('shop_id', 'in', input.map(row => row.shopId)).where('external_id', 'in', input.map(row => row.externalId)).execute();
-      await lockProductRowNames(transaction, committed.map(row => row.id));
-      const existing = await loadExistingProducts(transaction, input);
-      const updating = orderedInput.filter(item => !createdIds.has(existing.get(productMapKey(item.shopId, item.externalId))!.id));
+      const { created, existing, updating } = await prepareBatch(transaction, orderedInput);
       const rows = [
-        ...created,
+        ...created.values(),
         ...(await upsertRows(transaction, updating, false)),
       ];
       if (rows.length !== input.length) throw new Error('database returned incomplete product batch');
@@ -221,7 +200,7 @@ export class ProductsRepository {
       const events = rows.flatMap(row => {
         const key = productMapKey(row.shop_id, row.external_id);
         const previous = existing.get(key), item = inputByKey.get(key)!;
-        const inserted = createdIds.has(row.id);
+        const inserted = created.has(key);
         const changed = inserted || previous!.content_version !== row.content_version;
         if (!changed) return [];
         if (!inserted && changed) changedProducts.push(previous!);
@@ -491,24 +470,37 @@ export class ProductsRepository {
 
 }
 
-async function loadExistingProducts(
-  database: Kysely<DatabaseSchema>,
-  input: readonly ProductUpsert[],
-) {
-  const rows = await database.selectFrom('products')
-    .selectAll()
-    .where('shop_id', 'in', input.map((item) => item.shopId))
-    .where('external_id', 'in', input.map((item) => item.externalId))
-    .orderBy('id').forNoKeyUpdate()
-    .execute();
-  return new Map(rows.map((row) => [productMapKey(row.shop_id, row.external_id), row]));
+type WrittenProduct = Pick<Product, 'id' | 'shop_id' | 'external_id' | 'deleted_at' | 'content_fingerprint' | 'content_version'>;
+
+async function prepareBatch(transaction: Kysely<DatabaseSchema>, input: readonly ProductUpsert[]) {
+  const matching = (items: readonly ProductUpsert[]) => transaction.selectFrom('products').where(sql<boolean>`
+    (shop_id, external_id) in (select * from unnest(${items.map(item => item.shopId)}::bigint[],
+      ${items.map(item => item.externalId)}::text[]))`);
+  const prior = await matching(input).select('id').execute();
+  await lockProductRowNames(transaction, prior.map(row => row.id), input.map(row => row.name));
+  const created = new Map<string, WrittenProduct>();
+  for (let start = 0; start < input.length; start += 500) {
+    const rows = await upsertRows(transaction, input.slice(start, start + 500), true);
+    for (const row of rows) created.set(productMapKey(row.shop_id, row.external_id), row);
+  }
+  const updating = input.filter(item => !created.has(productMapKey(item.shopId, item.externalId)));
+  const existing = new Map<string, Product>();
+  if (updating.length) {
+    const conflicts = matching(updating);
+    const committed = await conflicts.select('id').execute();
+    await lockProductRowNames(transaction, committed.map(row => row.id));
+    const rows = await conflicts.selectAll().orderBy('id').forNoKeyUpdate().execute();
+    for (const row of rows) existing.set(productMapKey(row.shop_id, row.external_id), row);
+    if (existing.size !== updating.length) throw new Error('database returned incomplete product batch');
+  }
+  return { created, existing, updating };
 }
 
 async function upsertRows(
   database: Kysely<DatabaseSchema>,
   input: readonly ProductUpsert[],
   insertOnly: boolean,
-): Promise<readonly Pick<Product, 'id' | 'shop_id' | 'external_id' | 'deleted_at' | 'content_fingerprint' | 'content_version'>[]> {
+): Promise<readonly WrittenProduct[]> {
   if (input.length === 0) return [];
   const evidenceChanged = sql<boolean>`products.content_fingerprint is distinct from excluded.content_fingerprint`;
   return database
