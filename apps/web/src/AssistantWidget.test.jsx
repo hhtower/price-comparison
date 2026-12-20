@@ -60,6 +60,30 @@ test.each(['Escape', 'cancel'])('group contact closes on %s while the assistant 
   expect(api.cancelTurn).not.toHaveBeenCalled();
 });
 
+test('Escape dismisses only the clear confirmation and cannot interrupt a pending deletion', async () => {
+  const api = mockApi();
+  api.sendTurn.mockRejectedValueOnce(new Error('连接中断'));
+  render(<AssistantWidget api={api} />);
+  fireEvent.click(await screen.findByRole('button', { name: '打开导购助手' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'ChatGPT Plus 现在多少钱？' }));
+  const clear = await screen.findByRole('button', { name: '清空对话' });
+  fireEvent.click(clear);
+  const dialog = screen.getByRole('alertdialog', { name: '清空当前对话？' });
+  expect(dialog).toHaveAccessibleDescription(/无法恢复/);
+  expect(within(dialog).getByRole('button', { name: '取消' })).toHaveFocus();
+  fireEvent.keyDown(dialog, { key: 'Escape' });
+  expect(dialog).not.toBeInTheDocument();
+  expect(clear).toHaveFocus();
+  expect(api.deleteSession).not.toHaveBeenCalled();
+
+  fireEvent.click(clear);
+  fireEvent.click(screen.getByRole('button', { name: '确认清空' }));
+  fireEvent.keyDown(screen.getByRole('alertdialog'), { key: 'Escape' });
+  expect(screen.getByRole('button', { name: '正在清空' })).toBeDisabled();
+  expect(await screen.findByRole('group', { name: '推荐问题' })).toBeVisible();
+  expect(api.deleteSession).toHaveBeenCalledTimes(1);
+});
+
 test('disabled status hides the launcher and does not create a session', async () => {
   const api = mockApi(false);
   render(<AssistantWidget api={api} />);

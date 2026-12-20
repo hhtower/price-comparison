@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AssistantRuntimeProvider, ComposerPrimitive, ExportedMessageRepository, MessagePrimitive,
   ThreadPrimitive, useAuiState, useLocalRuntime,
@@ -14,6 +14,7 @@ import { assistantApi, ASSISTANT_SERVICE_ERROR } from './assistant-api.js';
 import { trackUsage } from './analytics.js';
 import { usePageAnalytics } from './usePageAnalytics.js';
 import ContactAdminButton from './ContactAdminButton.jsx';
+import ModalDialog from './components/ModalDialog.jsx';
 import { displayPurchaseTagText } from './purchase-tag-values.js';
 import { formatMoney } from './money.js';
 import { readCatalog, formatPeriod, findOfficialPrice } from './official-reference.js';
@@ -485,7 +486,7 @@ export default function AssistantPage({ api = assistantApi, embedded = false, en
     try { localStorage.setItem(REASONING_EXPANDED_KEY, String(value)); }
     catch { /* Keep the preference usable in memory when browser storage is unavailable. */ }
   }
-  const cancelClear = useRef(null);
+  const clearId = useId();
   const clearOpener = useRef(null);
   const credentials = useRef(null);
   useEffect(() => {
@@ -517,8 +518,7 @@ export default function AssistantPage({ api = assistantApi, embedded = false, en
     return () => { live = false; controller.abort(); };
   }, [api, generation, enabled]);
   useEffect(() => {
-    if (confirmClear) cancelClear.current?.focus();
-    else clearOpener.current?.focus({ preventScroll: true });
+    if (!confirmClear) clearOpener.current?.focus({ preventScroll: true });
   }, [confirmClear]);
   async function newConversation() {
     if (clearing) return;
@@ -539,15 +539,19 @@ export default function AssistantPage({ api = assistantApi, embedded = false, en
   }
   const Container = embedded ? 'div' : 'main';
   const onNew = opener => { clearOpener.current = opener; setConfirmClear(true); };
-  const confirmation = confirmClear && <section className="assistant-clear" aria-label="清空当前对话">
-      <p>清空后无法恢复这段对话。</p>
+  function cancelClear() {
+    if (clearing) return;
+    setConfirmClear(false); setClearError('');
+  }
+  const confirmation = confirmClear && <ModalDialog open onClose={cancelClear} className="assistant-clear"
+      role="alertdialog" aria-labelledby={`${clearId}-title`} aria-describedby={`${clearId}-description`}>
+      <h2 id={`${clearId}-title`}>清空当前对话？</h2>
+      <p id={`${clearId}-description`}>消息和草稿将被删除，无法恢复。</p>
       {clearError && <><p role="alert">{clearError.message}</p>
         {clearError.contactAdmin && <ContactAdminButton disabled={clearing} />}</>}
-      <div><button ref={cancelClear} type="button" disabled={clearing} onClick={() => {
-        setConfirmClear(false); setClearError('');
-      }}>取消</button>
+      <div><button type="button" disabled={clearing} onClick={cancelClear}>取消</button>
         <button type="button" disabled={clearing} onClick={() => void newConversation()}>{clearing ? '正在清空' : '确认清空'}</button></div>
-    </section>;
+    </ModalDialog>;
   if (!state.session && !state.disabled) return <AssistantLoading embedded={embedded} onCollapse={onCollapse} error={state.error}
     notice={confirmation} blocked={confirmClear || clearing} onClear={event => onNew(event.currentTarget)}
     onRetry={() => { setState({ loading: true }); setGeneration(value => value + 1); }} />;
