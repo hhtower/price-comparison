@@ -74,7 +74,7 @@ describe('authentication over real PostgreSQL and Redis', () => {
     assert.equal(afterUpgrade.rows[0]?.exists, true, 'migration 005 must upgrade a 004 database');
 
     testingModule = await Test.createTestingModule({ imports: [AppModule] }).compile();
-    app = await createApp();
+    app = await createApp({ rewriteUrl: request => request.url === '/?ready' ? '/ready' : request.url! });
     await app.init();
   });
 
@@ -92,6 +92,11 @@ describe('authentication over real PostgreSQL and Redis', () => {
     await redisContainer?.stop();
     await postgresContainer?.stop();
     delete process.env.PG_SCHEMA;
+  });
+
+  test('an optional URL rewrite runs before public page routing', async () => {
+    const response = await app.inject('/?ready');
+    assert.deepEqual(response.json(), { ok: true });
   });
 
   test('missing Redis configuration fails closed instead of creating an in-process session map', () => {

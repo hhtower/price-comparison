@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { ValidationPipe, VersioningType } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
+import type { FastifyServerOptions } from 'fastify';
 import type { Pool } from 'pg';
 import { AppModule } from './app.module.js';
 import { PG_POOL } from './database/database.providers.js';
@@ -23,8 +24,9 @@ import {
 const DEFAULT_PORT = 3000;
 const DEFAULT_BODY_LIMIT = 1_048_576;
 
-export async function createApp({ renderHome, catalogPage }: Pick<PublicPagesOptions, 'renderHome' | 'catalogPage'> = {}): Promise<NestFastifyApplication> {
-  const adapter = new FastifyAdapter({ logger: true, bodyLimit: DEFAULT_BODY_LIMIT });
+export async function createApp({ renderHome, catalogPage, rewriteUrl }:
+  Pick<PublicPagesOptions, 'renderHome' | 'catalogPage'> & Pick<FastifyServerOptions, 'rewriteUrl'> = {}): Promise<NestFastifyApplication> {
+  const adapter = new FastifyAdapter({ logger: true, bodyLimit: DEFAULT_BODY_LIMIT, rewriteUrl });
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
     adapter,
