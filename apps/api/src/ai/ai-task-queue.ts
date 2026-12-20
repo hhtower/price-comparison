@@ -73,7 +73,7 @@ async function readTaskQueue(db: Kysely<DatabaseSchema>, input: TaskQueueFilter,
   const processed = sql<bigint>`greatest(j.processed, (select count(*) from ai_standardization_results r where r.job_id = j.id))`;
   const productScope = input.scopeShopId === undefined ? sql<boolean>`true` : sql<boolean>`p.shop_id = ${input.scopeShopId}`;
   const scopedPending = currentPending(input.scopeShopId);
-  const current = currentUnclassifiedQuery(db, sql<bigint>`j.id`).where(productScope)
+  const current = currentUnclassifiedQuery(db, { jobId: sql<bigint>`j.id` }).where(productScope)
     .where(sql<boolean>`r.job_id = j.id`);
   const failures = source ? sql`(select "sourceJobId" as job_id, "reasonCode" as reason_code from (${source}) p where ${productScope})`
     : sql`(${currentUnclassifiedQuery(db).where(productScope).select(['r.job_id', 'r.reason_code'])})`;

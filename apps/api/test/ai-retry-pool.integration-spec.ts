@@ -216,6 +216,7 @@ describe('global AI retry pool', () => {
   test('selected retries recheck eligibility and overlapping submissions never enqueue a product twice', async () => {
     const ids = await products(3);
     const original = await failed(ids);
+    await assert.rejects(repository.retryPool({ model: 'mock', requestId: randomUUID(), productIds: [] }), { code: 'AI_RETRY_NOT_FOUND' });
     const history = await db.selectFrom('ai_standardization_results').selectAll().where('job_id', '=', original.id).execute();
     await db.updateTable('products').set({ standardization_revision: 1n }).where('id', '=', ids[1]!).execute();
     const requestId = randomUUID();

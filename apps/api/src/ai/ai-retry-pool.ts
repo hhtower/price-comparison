@@ -14,12 +14,15 @@ export const currentManualDecision = sql<boolean>`exists (
 )`;
 
 /** The latest result for current product evidence and revision, with no current assignment. */
-export function currentUnclassifiedQuery(db: Kysely<DatabaseSchema>, jobId?: RawBuilder<bigint>) {
+export function currentUnclassifiedQuery(db: Kysely<DatabaseSchema>, scope?: { jobId: RawBuilder<bigint> } | { productIds: readonly bigint[] }) {
   // Restrict a per-task report before evaluating the latest result across all tasks.
-  const products = (jobId ? sql<ProductTable>`(
+  const products = (scope && 'productIds' in scope ? sql<ProductTable>`(
+    select product.* from products product where product.id = any(${scope.productIds.map(String)}::bigint[])
+      and not ${hasPublishedAssignment('product')} offset 0
+  )` : scope ? sql<ProductTable>`(
     select product.* from ai_job_input_members scope_member
     join products product on product.id = scope_member.product_id
-    where scope_member.job_id = ${jobId} and not ${hasPublishedAssignment('product')} offset 0
+    where scope_member.job_id = ${scope.jobId} and not ${hasPublishedAssignment('product')} offset 0
   )` : sql<ProductTable>`(
     select product.* from products product where product.id in (
       select product_id from ai_standardization_results where status='unclassified'
@@ -31,7 +34,7 @@ export function currentUnclassifiedQuery(db: Kysely<DatabaseSchema>, jobId?: Raw
   return report.selectFrom(products)
     .innerJoinLateral(sql<Selectable<AiStandardizationResultTable>>`(
       select result.* from ${standardizationResultSource(sql.ref('p.id'),
-        jobId ? lostStandardizationResults(sql.ref('p.id'))
+        scope ? lostStandardizationResults(sql.ref('p.id'))
           : sql<Selectable<AiStandardizationResultTable>>`select * from report_lost_results where product_id=p.id`)} result
       join ai_job_input_members member on member.job_id = result.job_id and member.product_id = result.product_id
       join ai_jobs result_job on result_job.id = result.job_id
@@ -55,8 +58,8 @@ export function currentUnclassifiedQuery(db: Kysely<DatabaseSchema>, jobId?: Raw
 }
 
 /** Current unmatched results and technical failures share the existing explicit retry controls. */
-export function retryPoolQuery(db: Kysely<DatabaseSchema>) {
-  return currentUnclassifiedQuery(db)
+export function retryPoolQuery(db: Kysely<DatabaseSchema>, productIds?: readonly bigint[]) {
+  return currentUnclassifiedQuery(db, productIds ? { productIds } : undefined)
     .where('r.reason_code', 'in', RETRYABLE_RESULT_REASONS)
     .where(sql<boolean>`not ${hasActiveStandardizationWork}`);
 }

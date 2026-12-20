@@ -1649,8 +1649,7 @@ export class AiRepository {
       await sql`select pg_advisory_xact_lock(71402, 1)`.execute(tx);
       const existing = await tx.selectFrom('ai_jobs').selectAll().where('retry_request_id', '=', input.requestId).executeTakeFirst();
       if (existing) return existing;
-      const query = retryPoolQuery(tx).$if(input.productIds !== undefined, q => input.productIds!.length
-        ? q.where('p.id', 'in', input.productIds!) : q.where(sql<boolean>`false`));
+      const query = retryPoolQuery(tx, input.productIds);
       const locked = await query.select('p.id').orderBy('p.id').forUpdate('p').execute();
       if (!locked.length) throw new DomainNotFoundError('AI_RETRY_NOT_FOUND', '没有可重试商品，请刷新待重试池');
       // A competing publication or manual edit may have completed while locks were acquired.
