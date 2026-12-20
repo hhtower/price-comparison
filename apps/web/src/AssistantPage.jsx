@@ -76,7 +76,7 @@ function turnResult(turn, recentTurns) {
       : code?.includes('timeout') || code?.includes('deadline') ? '等待回复超时，请进群联系管理员处理。'
       : code === 'input_too_large' ? '对话内容太长，请清空对话后重新提问。'
         : ASSISTANT_SERVICE_ERROR;
-  return { content: [{ type: 'text', text }], metadata: { custom: { contactAdmin, retryText, turnId: turn.id } } };
+  return { content: [{ type: 'text', text }], metadata: { custom: { failed: turn.status === 'failed', contactAdmin, retryText, turnId: turn.id } } };
 }
 function historyMessages(session) {
   return session.turns.flatMap((turn, index) => [
@@ -186,20 +186,19 @@ function QuoteCards({ cards }) {
 
 function Message() {
   const role = useAuiState(state => state.message.role);
-  const reply = useAuiState(state => state.message.metadata.custom?.reply);
-  const contactAdmin = useAuiState(state => state.message.metadata.custom?.contactAdmin);
-  const retryText = useAuiState(state => state.message.metadata.custom?.retryText);
+  const { reply, contactAdmin, retryText, turnId, failed, connectionError } = useAuiState(state => state.message.metadata.custom) ?? {};
   const last = useAuiState(state => state.message.isLast);
   const running = useAuiState(state => state.message.status?.type === 'running');
-  const turnId = useAuiState(state => state.message.metadata.custom?.turnId);
-  const { sendOption, retry, blocked, reasoning, activeTurnId } = useContext(ConversationContext);
+  const { sendOption, retry, blocked, reasoning, activeTurnId, clearButton } = useContext(ConversationContext);
+  if (connectionError) return null;
   return <MessagePrimitive.Root className={'assistant-message assistant-message-' + role + (reply?.messages ? ' assistant-message-group' : '')}>
     {role === 'assistant' && <Reasoning text={reasoning[running ? activeTurnId : turnId]} running={running} />}
     {running ? <RunStatus /> : reply?.messages ? reply.messages.map((text, index) =>
       <p className="assistant-reply-part" key={index}>{text}</p>) : <MessagePrimitive.Parts />}
-    {contactAdmin && <div className="assistant-options"><ContactAdminButton /></div>}
-    {retryText && last && <div className="assistant-options">
-      <button type="button" disabled={blocked} onClick={() => retry(retryText)}>重试</button>
+    {failed && (last || contactAdmin) && <div className="assistant-options">
+      {contactAdmin && <ContactAdminButton />}
+      {retryText && last && <button type="button" disabled={blocked} onClick={() => retry(retryText)}>重试</button>}
+      {last && clearButton}
     </div>}
     {reply?.needsInvalidated && <p role="status">本条历史推荐的筛选条件已失效，请重新说明需求。</p>}
     {reply && <QuoteCards cards={reply.cards} />}
@@ -327,7 +326,7 @@ function Conversation({ api, credentials, initialSession, onNew, locked, focusIn
           return { content: [{ type: 'text', text: '正在读取最新消息，请稍候。' }] };
         }
         if (mounted.current) { trackUsage('assistant_connection'); setError(failure); setUncertain(true); }
-        return { content: [{ type: 'text', text: failure.contactAdmin ? failure.message : '暂时无法查看回复，请点击“重新连接”。' }] };
+        return { content: [], metadata: { custom: { connectionError: true } } };
       } finally { if (mounted.current) setBusy(false); }
     },
   }), [api, credentials]);
@@ -395,6 +394,8 @@ function Conversation({ api, credentials, initialSession, onNew, locked, focusIn
     if (focusInput) input.current?.focus({ preventScroll: true });
   }, [focusInput]);
   const blocked = busy || uncertain || locked;
+  const clearDisabled = busy || stopping || locked || (!started && !uncertain);
+  const clearButton = <button type="button" disabled={clearDisabled} onClick={event => onNew(event.currentTarget)}>清空对话</button>;
   const labels = needsLabels(needs);
   const purpose = needs.purpose || topic;
   const title = purpose || '咨询';
@@ -427,11 +428,11 @@ function Conversation({ api, credentials, initialSession, onNew, locked, focusIn
     runtime.thread.composer.send();
   }
   return <AssistantRuntimeProvider runtime={runtime}>
-    <ConversationContext.Provider value={{ blocked, sendOption, retry, busy, phase, stopping, reasoning, expandReasoning, activeTurnId: active.current?.id }}>
+    <ConversationContext.Provider value={{ blocked, sendOption, retry, busy, phase, stopping, reasoning, expandReasoning, activeTurnId: active.current?.id, clearButton: !error && clearButton }}>
       <AssistantHeader title={title} labels={labels} recognizeFilters={recognizeFilters}
         expandReasoning={expandReasoning} onExpandReasoning={onExpandReasoning}
         onRecognizeFilters={value => { onRecognizeFilters(value); setDraftError(''); }} blocked={blocked}
-        clearDisabled={busy || stopping || locked || (!started && !uncertain)} onClear={onNew} onCollapse={onCollapse} />
+        clearDisabled={clearDisabled} onClear={onNew} onCollapse={onCollapse} />
       {notice}
       {session.current.needsInvalidated && <p role="status" className="assistant-draft-error">旧筛选条件已失效，请重新说明需求；聊天记录已保留。</p>}
       <ThreadPrimitive.Root className={'assistant-thread' + (!started ? ' assistant-thread-empty' : '')}>
@@ -442,7 +443,8 @@ function Conversation({ api, credentials, initialSession, onNew, locked, focusIn
         </ThreadPrimitive.Viewport>
         {error && <div role="alert" className="assistant-error"><p>{error.message}</p>
           {error.contactAdmin && <ContactAdminButton disabled={locked} />}
-          <button type="button" disabled={busy} onClick={() => void reconnect()}>重新连接</button></div>}
+          <button type="button" disabled={busy || locked} onClick={() => void reconnect()}>重新连接</button>
+          {clearButton}</div>}
         {draftError && <p role="alert" className="assistant-draft-error">{draftError}</p>}
         <ComposerPrimitive.Root className="assistant-composer" onSubmit={sendDraft}>
           <AssistantPlatformChip platform={platform} disabled={blocked} onRemove={() => { onRecognizeFilters(false); setDraftError(''); }} />

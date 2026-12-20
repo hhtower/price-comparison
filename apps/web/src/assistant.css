@@ -36,7 +36,7 @@
 .assistant-viewport::-webkit-scrollbar,.assistant-thread-empty::-webkit-scrollbar,.assistant-composer textarea::-webkit-scrollbar,.assistant-embedded .assistant-fallback::-webkit-scrollbar{display:none}
 .assistant-welcome{display:flex;flex:1 1 auto;flex-direction:column;justify-content:safe center;align-items:center;overflow-y:auto;padding:20px 0;box-sizing:border-box;text-align:center}
 .assistant-welcome h2{font-size:25px;font-weight:650;margin:0 0 20px;letter-spacing:-.04em}
-.assistant-starters{display:grid;width:min(100%,660px);grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:8px}
+.assistant-starters{display:grid;width:min(100%,420px);grid-template-columns:minmax(0,1fr);gap:8px}
 .assistant-starters button{display:flex;align-items:center;justify-content:space-between;gap:8px;background:#f5f8f7;font-size:14px;text-align:left;overflow-wrap:anywhere}
 .assistant-starters button::after{content:'';width:6px;height:6px;flex:none;border:solid currentColor;border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}
 .assistant-starters button:not(:disabled):hover{background:#edf5f3;border-color:#83bcb5}

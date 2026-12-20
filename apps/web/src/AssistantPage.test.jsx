@@ -815,6 +815,7 @@ test.each([
   render(<AssistantPage api={api} />);
   expect(await screen.findByText(expected)).toBeInTheDocument();
   expect(screen.getByRole('textbox')).not.toBeDisabled();
+  expect(Boolean(screen.queryByRole('button', { name: '清空对话' }))).toBe(status === 'failed');
   expect(Boolean(screen.queryByRole('button', { name: '进群联系管理员' })))
     .toBe(status === 'failed' && !['INPUT_TOO_LARGE', 'MODEL_INVALID_RESPONSE'].includes(errorCode));
 });
@@ -831,6 +832,11 @@ test('a failed live query gives administrator contact guidance without exposing 
   expect(api.sendTurn).toHaveBeenCalledTimes(1);
   const input = screen.getByRole('textbox');
   fireEvent.change(input, { target: { value: '保留草稿' } });
+  const clear = screen.getByRole('button', { name: '清空对话' });
+  fireEvent.click(clear);
+  fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  expect(clear).toHaveFocus();
+  expect(api.deleteSession).not.toHaveBeenCalled();
   const contact = screen.getByRole('button', { name: '进群联系管理员' });
   contact.focus();
   fireEvent.click(contact);
@@ -841,6 +847,27 @@ test('a failed live query gives administrator contact guidance without exposing 
   expect(contact).toHaveFocus();
   expect(input).toHaveValue('保留草稿');
   expect(api.sendTurn).toHaveBeenCalledTimes(1);
+});
+
+test('a dropped connection shows a single error with a confirmed clear action instead of a second reply', async () => {
+  const message = '导购服务出现异常，请进群联系管理员处理。';
+  const api = mockApi();
+  api.sendTurn.mockRejectedValueOnce(Object.assign(new Error(message), { status: 503, contactAdmin: true }));
+  render(<AssistantPage api={api} embedded />);
+  fireEvent.click(await screen.findByRole('button', { name: 'ChatGPT Plus 现在多少钱？' }));
+  const alert = await screen.findByRole('alert');
+  expect(screen.getAllByText(message)).toHaveLength(1);
+  expect(document.querySelector('.assistant-message-assistant')).toBeNull();
+  const clear = within(alert).getByRole('button', { name: '清空对话' });
+  fireEvent.click(clear);
+  expect(within(alert).getByRole('button', { name: '重新连接' })).toBeDisabled();
+  expect(clear).toBeDisabled();
+  expect(api.deleteSession).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '确认清空' }));
+  expect(await screen.findByRole('group', { name: '推荐问题' })).toBeVisible();
+  expect(api.deleteSession).toHaveBeenCalledTimes(1);
+  expect(api.sendTurn).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole('alert')).toBeNull();
 });
 
 test.each(['initialization', 'subscription', 'clearing'])('server failure during %s provides group contact without losing conversation', async stage => {
@@ -899,7 +926,6 @@ test('starter questions send the visible text immediately and update the convers
   const choices = within(screen.getByRole('group', { name: '推荐问题' })).getAllByRole('button');
   expect(choices.map(choice => choice.textContent)).toEqual([
     'ChatGPT Plus 现在多少钱？', '每月预算 50 元，能买什么 AI 会员？', '写代码用 Claude 还是 Cursor？',
-    '成品号和充值有什么区别？', '为什么同一个会员价格差这么多？', '购买 AI 会员需要注意什么？',
   ]);
   fireEvent.click(choices[2]);
   await waitFor(() => expect(api.sendTurn).toHaveBeenCalledTimes(1));
@@ -1070,8 +1096,7 @@ test('unknown pending UUID without server input never invents a replay after rel
   expect(screen.getByRole('textbox')).toBeDisabled();
   expect(api.sendTurn).not.toHaveBeenCalled();
   expect(api.createSession).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: '设置' }));
-  expect(screen.getByRole('button', { name: '清空对话' })).not.toBeDisabled();
+  expect(within(screen.getByRole('alert')).getByRole('button', { name: '清空对话' })).toBeEnabled();
 });
 
 test('version conflict restores authoritative history and allows a new message at its revision', async () => {

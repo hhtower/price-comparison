@@ -5,9 +5,6 @@ const defaultStarters = [
   'ChatGPT Plus 现在多少钱？',
   '每月预算 50 元，能买什么 AI 会员？',
   '写代码用 Claude 还是 Cursor？',
-  '成品号和充值有什么区别？',
-  '为什么同一个会员价格差这么多？',
-  '购买 AI 会员需要注意什么？',
 ];
 
 export function assistantStarters(subject, platform) {
