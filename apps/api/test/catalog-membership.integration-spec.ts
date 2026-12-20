@@ -24,6 +24,7 @@ import { up as requireMembershipSource } from '../src/database/migrations/054_me
 import { up as removeDecisionMetadata } from '../src/database/migrations/055_membership_decision_metadata_20261124.js';
 import { up as mergeGoogleMail } from '../src/database/migrations/081_google_mail_20261215.js';
 import { up as initializeProducts, down as restoreProductTriggers } from '../src/database/migrations/093_product_insert_20261221.js';
+import { up as filterUpdates, down as restoreUpdates } from '../src/database/migrations/094_membership_updates_20261221.js';
 import { MEMBERSHIP_KINDS, membershipGroupKinds, MEMBERSHIP_BRANCH_POLICIES, membershipGroupingVersion, type MembershipGroup, type MembershipKind } from '@price-comparison/catalog/membership-policy';
 import { VersioningType } from '@nestjs/common';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
@@ -143,6 +144,21 @@ describe('membership catalog features share standard identities', { skip: !proce
       }]);
       throw new Error('rollback insert probe');
     }), /rollback insert probe/);
+  });
+
+  test('empty feature revisions skip classification but clearing evidence withdraws the projected kind', async () => {
+    await assert.rejects(db.transaction().execute(async tx => {
+      await restoreUpdates(tx);
+      await filterUpdates(tx);
+      await tx.updateTable('products').set({ membership_features: null }).where('id', '=', BigInt(products.account!)).execute();
+      assert.equal(await tx.selectFrom('catalog_membership_kinds').select('kind')
+        .where('product_id', '=', BigInt(products.account!)).executeTakeFirst(), undefined);
+      await sql`create or replace function catalog_membership_kinds_changed() returns trigger
+        language plpgsql as $$ begin raise exception 'unexpected membership scan'; end $$`.execute(tx);
+      await sql`update products set standardization_revision=standardization_revision+1
+        where id=${products.account}::bigint`.execute(tx);
+      throw new Error('rollback revision probe');
+    }), /rollback revision probe/);
   });
 
   test('inserting a classified product and its tags together preserves both projections', async () => {

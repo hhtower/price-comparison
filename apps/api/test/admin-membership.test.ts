@@ -143,17 +143,16 @@ test('admin create and patch DTOs reject standard feature fields', async () => {
   }
 });
 
-test('cosmetic edits advance only current product features with the revision', async t => {
-  for (const stale of [false, true]) {
-    const features = { ...buildMembershipFeatures([], product, [], 'account'), ...(stale ? { fingerprint: 'old' } : {}) };
-    const f = fixture({ products: [{ ...product, membership_features: features }], members: [{ product_id: 1n, standard_product_id: 10n }] });
-    t.after(() => f.db.destroy());
-    await new AdminRepository(f.db).updateStandardProduct(10n, { name: 'Reviewed display name' });
-    const writes = f.writes.filter(query => query.sql.startsWith('update "products"'));
-    assert.equal(writes.length, 1);
-    const snapshots = writes.flatMap(query => query.parameters.filter(value => typeof value === 'string' && value.startsWith('{"contentVersion"')));
-    assert.deepEqual(snapshots.map(value => JSON.parse(value as string)), stale ? [] : [{ ...features, revision: '4' }]);
-  }
+test('cosmetic edits advance only current product features in one revision update', async t => {
+  const features = buildMembershipFeatures([], product, [], 'account');
+  const products = [product, { ...product, id: 2n, membership_features: features },
+    { ...product, id: 3n, membership_features: { ...features, fingerprint: 'old' } }];
+  const f = fixture({ products, members: products.map(row => ({ product_id: row.id, standard_product_id: 10n })) });
+  t.after(() => f.db.destroy());
+  await new AdminRepository(f.db).updateStandardProduct(10n, { name: 'Reviewed display name' });
+  const writes = f.writes.filter(query => query.sql.startsWith('update "products"'));
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0]!.parameters, [[2n], [1n, 2n, 3n]]);
 });
 
 test('admin product responses expose only current membershipFeatures and standards expose none', async () => {

@@ -162,10 +162,16 @@ test('an unrelated edit cannot revive a stale membership snapshot', async () => 
   assert.equal(readCurrentMembershipFeatures(after.product.membership_features, await withMembershipSource(db, after.product)), null);
 });
 
-test('cosmetic standard edits retain current features', async () => {
-  const current = await fixture();
+test('cosmetic standard edits retain current features without promoting stale or missing evidence', async () => {
+  const current = await fixture(), stale = await fixture({ stale: true }), missing = await fixture({ unclassified: true });
   await new AdminRepository(db).updateStandardProduct(current.standardId, { name: 'Reviewed display name' });
   const after = await state(current.id);
+  assert.equal(after.product.standardization_revision, current.standardization_revision + 1n);
+  for (const item of [stale, missing]) {
+    const { product } = await state(item.id);
+    assert.equal(product.standardization_revision, item.standardization_revision + 1n);
+    assert.deepEqual(product.membership_features, item.membership_features);
+  }
   assert.deepEqual(after.product.membership_features, {
     ...current.membership_features, revision: String(after.product.standardization_revision),
   });
