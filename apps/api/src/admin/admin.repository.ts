@@ -358,12 +358,14 @@ export class AdminRepository {
   private async listProductPage(database: Kysely<DatabaseSchema>, filter: ProductListFilter): Promise<CursorPage<AdminProductRow>> {
     const page = normalizePageRequest(filter);
     const details = this.productDetails(database, filter);
-    let query = details.where(productListPredicate(filter, 'products'));
-    if (page.afterId !== undefined) query = query.where('products.id', '>', page.afterId);
+    let predicate = productListPredicate(filter, 'products');
+    if (page.afterId !== undefined) predicate = sql<boolean>`${predicate} and ${sql.ref('products.id')} > ${page.afterId}`;
     if (page.page !== undefined) {
-      // Reuse eligibility once, keeping wide JSON and detail subqueries outside the full result scope.
+      const reuseScope = filter.keyword || filter.standardProductId !== undefined
+        || filter.standardized !== undefined || filter.pending !== undefined;
       const scoped = database
-        .with(cte => cte('product_scope').materialized(), () => query.clearSelect().clearOrderBy().select('products.id'))
+        .with(cte => reuseScope ? cte('product_scope').materialized() : cte('product_scope').notMaterialized(),
+          db => db.selectFrom('products').select('products.id').where(predicate))
         .with('product_page', db => db.selectFrom('product_scope').select('id').orderBy('id', 'asc')
           .limit(page.limit).offset((page.page! - 1) * page.limit));
       const rows = await scoped
@@ -377,7 +379,7 @@ export class AdminRepository {
       };
     }
 
-    return buildCursorPage(await query.limit(page.limit + 1).execute(), page.limit);
+    return buildCursorPage(await details.where(predicate).limit(page.limit + 1).execute(), page.limit);
   }
 
   async listStandardProductPlatforms(includeMerged = false): Promise<string[]> {

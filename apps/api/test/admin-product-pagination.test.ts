@@ -34,6 +34,7 @@ test('product numbered pages reuse a narrow materialized filter scope for exact 
     const { sql, parameters } = f.queries[0]!;
     assert.match(sql, /with "product_scope" as materialized \(select "products"\."id" from "products"/u);
     const scope = sql.slice(0, sql.indexOf('), "product_page"'));
+    assert.doesNotMatch(scope, /join "shops"/u);
     assert.ok(!scope.includes('source_data'));
     assert.ok(!scope.includes('jsonb_agg'));
     assert.match(scope, /"products"\."deleted_at" is not null/u);
@@ -57,6 +58,7 @@ for (const total of [0, 53]) {
       const page = await new AdminRepository(f.database).listProducts({ page: 100, limit: 20 });
       assert.deepEqual(page, { items: [], total, page: 100, pageSize: 20 });
       assert.equal(f.queries.length, 1);
+      assert.match(f.queries[0]!.sql, /"product_scope" as not materialized/u);
     } finally { await f.database.destroy(); }
   });
 }
