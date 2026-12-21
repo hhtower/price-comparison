@@ -25,6 +25,17 @@ let product: bigint;
 let shop: bigint;
 let lastQuery: CompiledQuery | undefined;
 
+type Plan = { [key: string]: any; Plans?: Plan[] };
+const nodes = (node: Plan): Plan[] => [node, ...(node.Plans ?? []).flatMap(nodes)];
+
+async function explainHistory() {
+  const query = lastQuery!;
+  const result = await db.executeQuery<{ 'QUERY PLAN': Array<{ Plan: Plan; 'Execution Time': number }> }>({
+    ...query, sql: `explain (analyze, buffers, format json) ${query.sql}`,
+  });
+  return result.rows[0]!['QUERY PLAN'][0]!;
+}
+
 before(async () => {
   const connectionString = process.env.TEST_DATABASE_URL;
   assert.ok(connectionString, 'TEST_DATABASE_URL is required');
@@ -101,6 +112,8 @@ test('quantity history accepts matching tags without a specification but rejects
   const selected = await controller.getPriceHistory(String(standard), { quantity: '1', tag: JSON.stringify(monthly) });
   assert.deepEqual(selected.points.map(point => point.price), ['10.30']);
   assert.deepEqual((await controller.getPriceHistory(String(standard), { quantity: '1' })).points, []);
+  const scans = nodes((await explainHistory()).Plan).filter(node => node['Relation Name'] === 'offer_price_history');
+  assert.ok(scans.every(node => node['Actual Loops'] === 0));
   await db.updateTable('product_tags').set({ value: jsonb(365) }).where('product_id', '=', product).execute();
   const changed = await controller.getPriceHistory(String(standard), { quantity: '1', tag: JSON.stringify({ ...monthly, value: 365 }) });
   assert.deepEqual(changed.points, []);
@@ -449,11 +462,14 @@ test('merged mail sources select one daily winner across sources after checking 
     canonical_family: 'google', canonical_product: 'gmail_code_service', canonical_tier: 'standard', merged_into_id: standard })
     .returning('id').executeTakeFirstOrThrow();
   const other = await addProduct('收码');
+  await db.updateTable('products').set({ spec: '通用' }).execute();
   await quote();
   await quote(other, '8.00');
   await db.updateTable('offer_price_history').set({ standard_product_id: legacy.id }).where('product_id', '=', other).execute();
   const daily = async () => (await history.get(String(standard), undefined, 'CNY', { googleMail: true })).points.map(row => row.productId);
   assert.deepEqual(await daily(), [String(other)]);
+  const checkout = await history.get(String(standard), undefined, 'CNY', { googleMail: true, search: '收码', quantity: 1 });
+  assert.deepEqual(checkout.points.map(point => point.productId), [String(other)]);
   await db.updateTable('standard_product_members').set({ publication_state: 'provisional' }).where('product_id', '=', other).execute();
   assert.deepEqual(await daily(), [String(product)]);
 });
@@ -494,6 +510,27 @@ test('daily index migration preserves history and can roll back and reapply', as
   await migration.up(db as Kysely<unknown>);
   assert.deepEqual(await points(), previous);
   assert.deepEqual(await db.selectFrom('offer_price_history').selectAll().execute(), records);
+});
+
+test('checkout history seeks comparable daily totals and preserves results across index rollback', async () => {
+  const migration = await import('../src/database/migrations/097_checkout_history_20261221.js');
+  await db.updateTable('products').set({ spec: '独享' }).execute();
+  await quote(product, '2.002', '2026-10-13T12:00:00Z', 'CNY', 5, '10.01');
+  await sql`insert into offer_price_history (product_id, standard_product_id, content_version, name, spec,
+    price, total_amount, currency, quantity, payment_method, settlement_kind, purchase_tags, verified_at)
+    select product_id, standard_product_id, content_version, name, spec, 1, 5, currency, quantity, payment_method,
+      settlement_kind, '[{"name":"duration","value":365}]'::jsonb, verified_at - step * interval '1 second'
+    from offer_price_history cross join generate_series(1, 4000) step`.execute(db);
+  await sql`analyze offer_price_history`.execute(db);
+  const read = () => history.get(String(standard), undefined, 'CNY', { quantity: 5 });
+  const daily = await read();
+  assert.deepEqual(daily.points.map(point => point.price), ['2.002']);
+  const scans = nodes((await explainHistory()).Plan);
+  assert.ok(scans.some(node => node['Index Name'] === 'offer_price_history_checkout_daily' && node['Actual Loops'] > 0));
+  await migration.down(db);
+  assert.deepEqual(await read(), daily);
+  await migration.up(db);
+  assert.deepEqual(await read(), daily);
 });
 
 for (const [productCount, observations] of [[200, 2000], [8000, 50]] as const) {
@@ -545,8 +582,6 @@ test(`daily history uses bounded index candidates with ${productCount} products 
   for (const table of ['products', 'standard_product_members', 'standard_products', 'offer_price_history']) {
     await sql`analyze ${sql.table(table)}`.execute(db);
   }
-  type Plan = { [key: string]: any; Plans?: Plan[] };
-  const nodes = (node: Plan): Plan[] => [node, ...(node.Plans ?? []).flatMap(nodes)];
   const cases: { name: string; productId?: string; scope?: PriceHistoryScope; price?: string }[] = [
     { name: 'all', price: String(excluded + 1) },
     { name: 'group', scope: { membershipKinds: ['account'] }, price: String(excluded + 1) },
@@ -559,11 +594,7 @@ test(`daily history uses bounded index candidates with ${productCount} products 
     const daily = (await history.get(String(standard), scenario.productId, 'CNY', scenario.scope)).points;
     assert.equal(daily.length, scenario.price ? 30 : 0);
     assert.ok(daily.every(point => point.price === scenario.price));
-    const query = lastQuery!;
-    const result = await db.executeQuery<{ 'QUERY PLAN': Array<{ Plan: Plan; 'Execution Time': number }> }>({
-      ...query, sql: `explain (analyze, buffers, format json) ${query.sql}`,
-    });
-    const explain = result.rows[0]!['QUERY PLAN'][0]!;
+    const explain = await explainHistory();
     const scans = nodes(explain.Plan).filter(node => node['Relation Name'] === 'offer_price_history');
     const rejected = scans.reduce((sum, node) => sum + node['Actual Loops'] *
       ((node['Rows Removed by Filter'] ?? 0) + (node['Rows Removed by Index Recheck'] ?? 0)), 0);
