@@ -8,7 +8,7 @@ import { Kysely, PostgresDialect, sql } from 'kysely';
 import { Pool } from 'pg';
 import { migrateToLatest } from '../scripts/migrate.js';
 import { jsonb, type DatabaseSchema } from '../src/database/types.js';
-import { cancelDeletedProductOutbox, softDeleteProductNames } from '../src/products/product-name-deletion.js';
+import { cancelDeletedProductOutbox, lockProductNameWrites, propagateDeletedProductNames, softDeleteProductNames } from '../src/products/product-name-deletion.js';
 import { ProductsRepository } from '../src/products/products.repository.js';
 import { ProductsService } from '../src/products/products.service.js';
 import { reconcileDeletedProductNames } from '../src/products/product-name-deletion-repair.js';
@@ -86,6 +86,17 @@ test('batch deletion links each nonempty normalized name without linking blank p
   await products.softDeleteBatch([first.id, second.id, blank.id]);
   for (const row of [first, second, blank, peer, other]) assert.equal(await products.findById(row.id), undefined);
   assert.ok(await products.findById(untouched.id));
+});
+
+test('an import without a deleted name does not start a product update', async () => {
+  const active = await seed('Fresh import');
+  await db.transaction().execute(async tx => {
+    await lockProductNameWrites(tx, [active.name]);
+    assert.deepEqual(await propagateDeletedProductNames(tx, [active.name]), []);
+    const writes = await sql`select 1 from pg_locks where pid=pg_backend_pid()
+      and relation='products'::regclass and mode='RowExclusiveLock'`.execute(tx);
+    assert.deepEqual(writes.rows, []);
+  });
 });
 
 test('a historical deleted name suppresses new imports, crawls and renamed listings', async () => {

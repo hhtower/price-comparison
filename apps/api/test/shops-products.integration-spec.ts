@@ -164,6 +164,31 @@ describe('shop, product, and offer repositories', () => {
     ]);
   });
 
+  test('new product facts do not open quote tables until publication, and later inserts refresh published quotes', async () => {
+    const db = testingModule.get<Kysely<DatabaseSchema>>(DATABASE);
+    const shop = await testingModule.get(ShopsRepository).upsert({ platform: '16688', url: 'https://cold-import.invalid', name: 'Cold import', enabled: true });
+    await db.transaction().execute(async tx => {
+      const product = await tx.insertInto('products').values({ shop_id: shop.id, external_id: 'fresh',
+        name: '支持ＣＯＤＥＸ', spec: '', normalized_key: 'fresh', url: 'https://cold-import.invalid/fresh' }).returning('id').executeTakeFirstOrThrow();
+      const locks = await sql`select relation::regclass::text from pg_locks where pid=pg_backend_pid()
+        and relation in ('catalog_read_offers'::regclass, 'offers'::regclass)`.execute(tx);
+      assert.deepEqual(locks.rows, []);
+      const facts = await sql`select tags from catalog_product_facts where product_id=${product.id}`.execute(tx);
+      assert.deepEqual(facts.rows, [{ tags: [{ name: 'supported_client', value: 'codex' }] }]);
+      const standard = await tx.insertInto('standard_products').values({ name: 'Cold import', verification_state: 'verified' }).returning('id').executeTakeFirstOrThrow();
+      await tx.insertInto('standard_product_members').values({ standard_product_id: standard.id, product_id: product.id, publication_state: 'published' }).execute();
+      await sql`insert into offers (product_id,idempotency_key,price) values (${product.id},'first',10)`.execute(tx);
+      const projected = async () => (await sql`select tags from catalog_read_offers where product_id=${product.id}`.execute(tx)).rows;
+      assert.deepEqual(await projected(), facts.rows);
+      await sql`delete from catalog_product_facts where product_id=${product.id}`.execute(tx);
+      assert.deepEqual(await projected(), [{ tags: [] }]);
+      await sql`select refresh_catalog_product_facts(array[${product.id}::bigint])`.execute(tx);
+      assert.deepEqual(await projected(), facts.rows);
+      await tx.deleteFrom('standard_product_members').where('product_id', '=', product.id).execute();
+      assert.deepEqual(await projected(), []);
+    });
+  });
+
   test('batch imports version evidence and enqueue only new or changed products', async () => {
     const database = testingModule.get<Kysely<DatabaseSchema>>(DATABASE);
     const products = testingModule.get(ProductsRepository);

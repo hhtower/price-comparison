@@ -25,9 +25,11 @@ export async function cancelDeletedProductOutbox(db: Kysely<DatabaseSchema>, ids
 export const normalizedProductName = (column: string) => sql<string>`lower(btrim(regexp_replace(normalize(${sql.ref(column)}, NFKC), '[[:space:]]+', ' ', 'g')))`;
 
 /** Linked rows are consequences, not deletion rules; crawler tombstones only retire one listing. */
+const blockingDeletion = sql<boolean>`deleted.deleted_at is not null
+    and (deleted.deletion_source is null or deleted.deletion_source in ('manual', 'legacy'))`;
+
 export const hasBlockingProductNameDeletion = (productAlias: string, scoped = false) => sql<boolean>`exists (
-  select 1 from products deleted where deleted.deleted_at is not null
-    and (deleted.deletion_source is null or deleted.deletion_source in ('manual', 'legacy'))
+  select 1 from products deleted where ${blockingDeletion}
     and deleted.id <> ${sql.ref(`${productAlias}.id`)}
     and ${normalizedProductName('deleted.name')} <> ''
     and ${normalizedProductName('deleted.name')} = ${normalizedProductName(`${productAlias}.name`)}
@@ -55,12 +57,18 @@ export async function lockProductRowNames(db: Kysely<DatabaseSchema>, ids: reado
 /** Caller owns the transaction and name locks (maintenance may lock the whole table). */
 export async function propagateDeletedProductNames(db: Kysely<DatabaseSchema>, names?: readonly string[]): Promise<bigint[]> {
   if (names?.length === 0) return [];
+  const targets = names && sql`(select ${normalizedProductName('raw_name')} from unnest(${[...names]}::text[]) names(raw_name))`;
+  if (targets) {
+    const blocked = await sql`select 1 from ${targets} as target(name) where exists (
+      select 1 from products deleted where ${blockingDeletion}
+        and ${normalizedProductName('deleted.name')} = target.name offset 0) limit 1`.execute(db);
+    if (!blocked.rows.length) return [];
+  }
   const rows = await db.updateTable('products as p')
     .set({ deleted_at: sql`now()`, deletion_source: 'linked', updated_at: sql`now()` })
     .where('p.deleted_at', 'is', null).where(normalizedProductName('p.name'), '!=', '')
     .where(hasBlockingProductNameDeletion('p', names !== undefined))
-    .$if(names !== undefined, q => q.where(sql<boolean>`${normalizedProductName('p.name')} in
-      (select ${normalizedProductName('raw_name')} from unnest(${[...(names ?? [])]}::text[]) names(raw_name))`))
+    .$if(targets !== undefined, q => q.where(sql<boolean>`${normalizedProductName('p.name')} in ${targets}`))
     .returning('p.id').execute();
   await cancelDeletedProductOutbox(db, rows.map(row => row.id));
   return rows.map(row => row.id);
