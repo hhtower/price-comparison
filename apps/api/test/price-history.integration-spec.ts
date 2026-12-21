@@ -32,7 +32,7 @@ before(async () => {
   await admin.query(`create schema ${schema}`);
   db = new Kysely<DatabaseSchema>({ dialect: new PostgresDialect({ pool: createPostgresPool({
     ...process.env, DATABASE_URL: connectionString, PG_SCHEMA: schema,
-  }) }), log: event => { if (event.level === 'query') lastQuery = event.query; } });
+  }) }), log: event => { if (event.level === 'query' && event.query.sql.includes('with eligible_products')) lastQuery = event.query; } });
   const { error } = await new Migrator({ db, provider: migrationProvider, migrationTableSchema: schema }).migrateToLatest();
   if (error) throw error;
   history = new PriceHistoryRepository(db, { now: () => now, ttlMs: 8100000 });
@@ -150,6 +150,7 @@ test('daily minima use only purchase conditions recorded at checkout', async () 
   await quote();
   await db.updateTable('product_tags').set({ value: jsonb(365) }).where('product_id', '=', product).execute();
   assert.deepEqual(await prices(30), ['10.30']);
+  assert.match(lastQuery!.sql, /\(h\.product_id in \(select id from eligible_products\)\) is true/u);
   assert.deepEqual(await prices(365), []);
 });
 

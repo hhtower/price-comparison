@@ -106,7 +106,7 @@ export class PriceHistoryRepository {
               select id, excluded_content_version from eligible_products where excluded_content_version is not null)
             ${productId ? sql`` : sql`and (h.verified_at at time zone 'Asia/Shanghai')::date = ${startDate}::date + d.n`}
             and h.verified_at <= ${now}::timestamptz
-            ${scope.quantity || words.length ? sql`` : scope.googleMail
+            ${scope.quantity || words.length ? sql`` : scope.googleMail || scope.tags?.length
               ? sql`and (h.product_id in (select id from eligible_products)) is true`
               : sql`and (h.product_id + 0) = any(array(select id from eligible_products))`}
           order by ${order} limit 1
