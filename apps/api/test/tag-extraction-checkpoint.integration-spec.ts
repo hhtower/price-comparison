@@ -6,6 +6,7 @@ import { Migrator } from 'kysely/migration';
 import { Pool } from 'pg';
 import { migrationProvider } from '../scripts/migrate.js';
 import { AiRepository } from '../src/ai/ai.repository.js';
+import { AdminRepository } from '../src/admin/admin.repository.js';
 import { createAiWorker, createOpenAiModelCall } from '../src/ai/ai.worker.js';
 import { recordTagRepairAttempt, validateReviewedTagExtractionDecision } from '../src/ai/tag-extraction-result.js';
 import type { WarrantyLabels } from '../src/ai/tag-warranty-request.js';
@@ -809,7 +810,7 @@ for (const hasWarrantySource of [true, false]) {
   });
 }
 
-test('publication skips a warranty member downgraded to free without a product revision while publishing its paid dedup peer', async () => {
+for (const change of ['free tier', 'display name']) test(`publication skips a warranty member after a ${change} change without affecting its paid dedup peer`, async () => {
   const f = await warrantyReviewFixture(2);
   const first = f.products[0]!, second = f.products[1]!;
   const firstIdentity = await db.selectFrom('standard_product_members').select('standard_product_id')
@@ -826,7 +827,8 @@ test('publication skips a warranty member downgraded to free without a product r
   const reviewed = { ...validateReviewedTagExtractionDecision(f.inputId, [f.decision.tags[0]!], [], f.payload, [true], true), warrantyLabels };
   await f.repo.checkpointTagExtractionBatchDecision(f.job.id, f.batch.id, [reviewed], metadata, claim, 'review');
   const publishClaim = await claimPublish(f.batch.id);
-  await db.updateTable('standard_products').set({ canonical_tier: 'free' }).where('id', '=', firstIdentity.standard_product_id).execute();
+  if (change === 'display name') await new AdminRepository(db).updateStandardProduct(firstIdentity.standard_product_id, { name: 'Updated display name' });
+  else await db.updateTable('standard_products').set({ canonical_tier: 'free' }).where('id', '=', firstIdentity.standard_product_id).execute();
   assert.deepEqual(await db.selectFrom('products').select(['id', 'standardization_revision'])
     .where('id', 'in', [first.id, second.id]).orderBy('id').execute(),
   f.products.map(product => ({ id: product.id, standardization_revision: product.standardization_revision })));

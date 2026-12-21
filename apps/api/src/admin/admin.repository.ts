@@ -5,6 +5,7 @@ import { validateProductTags } from '../products/product-tags.js';
 import { jsonb } from '../database/types.js';
 import { canonicalProductDisplayName, CATALOG_DISPLAY_SEARCH_LABELS } from '@price-comparison/catalog/catalog-display';
 import { advanceAdminDisplayRevision } from './membership-tag-edit.js';
+import { displayRevision } from '../products/display-revision.js';
 import { googleMailFeature, googleMailStandard } from '../catalog/google-mail.js';
 import type { GoogleMailKind } from '@price-comparison/catalog/membership-policy';
 import { recordManualDecisions } from '../standardization/decision-history.js';
@@ -67,6 +68,7 @@ export interface ProductReviewVersion {
   readonly contentVersion: bigint;
   readonly contentFingerprint: string;
   readonly standardizationRevision: bigint;
+  readonly displayRevision: bigint;
 }
 
 export interface StandardProductListFilter extends PageRequest {
@@ -124,6 +126,7 @@ export interface AdminProductRow {
   readonly content_version: bigint;
   readonly content_fingerprint: string;
   readonly standardization_revision: bigint;
+  readonly display_revision: bigint;
   readonly membership_features: JsonValue | null;
   readonly is_ai_membership?: boolean;
   readonly google_mail_kind?: GoogleMailKind | null;
@@ -345,6 +348,7 @@ export class AdminRepository {
           : sql<'classified' | 'cannot_process' | null>`(select ${productStandardizationOutcome('products')})`).as('standardization_outcome'),
         'feature_shop.name as shop_name', 'feature_shop.url as shop_url',
         'feature_shop.protocol as shop_protocol', 'feature_shop.platform as shop_platform',
+        displayRevision('products').as('display_revision'),
         sql<string | null>`(select sp.name from standard_product_members m join standard_products sp on sp.id = m.standard_product_id where m.product_id = products.id limit 1)`.as('standard_product_name'),
         publishedAiMembership.as('is_ai_membership'),
         publishedGoogleMailKind.as('google_mail_kind'),
@@ -652,6 +656,7 @@ export class AdminRepository {
         'products.content_version', 'products.content_fingerprint', 'products.standardization_revision', 'products.membership_features',
         publishedAiMembership.as('is_ai_membership'),
         publishedGoogleMailKind.as('google_mail_kind'),
+        displayRevision('products').as('display_revision'),
         sql<string | null>`(select sp.name from standard_product_members m join standard_products sp on sp.id = m.standard_product_id where m.product_id = products.id limit 1)`.as('standard_product_name'),
         sql<JsonValue>`coalesce((select jsonb_agg(jsonb_build_object('name', t.name, 'value', t.value) order by t.name, t.value) from product_tags t where t.product_id = products.id), '[]'::jsonb)`.as('tags'),
         sql<string | null>`(select o.price from offers o where o.product_id = products.id order by o.captured_at desc, o.id desc limit 1)`.as('latest_price'),
@@ -694,10 +699,10 @@ export class AdminRepository {
         || (changes.aliases !== undefined && JSON.stringify(changes.aliases) !== JSON.stringify(existing.aliases));
       if (!hasIdentityChange) {
         if (!Object.values(baseChanges).some(value => value !== undefined)) return existing;
-        const members = await tx.selectFrom('standard_product_members').select('product_id').where('standard_product_id', '=', id).orderBy('product_id').forUpdate().execute();
-        const updated = await tx.updateTable('standard_products').set(baseChanges).where('id', '=', id).where('merged_into_id', 'is', null).returning(['id', 'name', 'platform', 'sort_order', 'standard_key', 'canonical_family', 'canonical_product', 'canonical_tier', 'aliases', 'hidden', 'merged_into_id']).executeTakeFirst();
+        const updated = await tx.updateTable('standard_products').set(baseChanges)
+          .$if(displayChanged, query => query.set({ display_revision: sql`display_revision + 1` }))
+          .where('id', '=', id).where('merged_into_id', 'is', null).returning(['id', 'name', 'platform', 'sort_order', 'standard_key', 'canonical_family', 'canonical_product', 'canonical_tier', 'aliases', 'hidden', 'merged_into_id']).executeTakeFirst();
         if (updated) {
-          if (displayChanged) await advanceAdminDisplayRevision(tx, members.map(member => member.product_id));
           await bumpCatalogVersion(tx);
           await recordCandidateCatalogChanges(tx, aliasOwnersBefore, IDENTITY_POLICY_VERSION);
         }
@@ -931,12 +936,14 @@ export class AdminRepository {
         const id = String(expected.id);
         if (!product || product.deleted_at) { conflicts.push({ id, reason: '原始商品不存在或已删除' }); continue; }
         if (product.standardization_locked) { conflicts.push({ id, reason: '商品有持续人工锁，请先核对锁定决定' }); continue; }
-        if (product.content_version !== expected.contentVersion || product.content_fingerprint !== expected.contentFingerprint
+        const member = await tx.selectFrom('standard_product_members as m')
+          .innerJoin('standard_products as sp', 'sp.id', 'm.standard_product_id')
+          .select(['m.standard_product_id', 'sp.display_revision']).where('m.product_id', '=', product.id).forShare('sp').executeTakeFirst();
+        if ((member?.display_revision ?? 0n) !== expected.displayRevision
+          || product.content_version !== expected.contentVersion || product.content_fingerprint !== expected.contentFingerprint
           || product.standardization_revision !== expected.standardizationRevision) {
           conflicts.push({ id, reason: '商品资料或审核结果已变化，请刷新后重新核验' }); continue;
         }
-        const member = await tx.selectFrom('standard_product_members').select('standard_product_id')
-          .where('product_id', '=', product.id).executeTakeFirst();
         await recordManualDecisions(tx, [product.id], { action, standardProductId: null, reason: reason.trim() });
         await tx.deleteFrom('standard_product_members').where('product_id', '=', product.id).execute();
         if (member) affected.add(member.standard_product_id);

@@ -67,6 +67,7 @@ interface ProductResponse {
   readonly contentVersion: string;
   readonly contentFingerprint: string;
   readonly standardizationRevision: string;
+  readonly displayRevision: string;
   readonly deletedAt: Date | null;
   readonly standardProductName: string | null;
   readonly standardizationOutcome: 'classified' | 'cannot_process' | null;
@@ -152,6 +153,7 @@ class ProductReviewVersionDto {
   @Matches(/^\d+$/u) @MaxLength(19) contentVersion!: string;
   @IsString() @IsNotEmpty() @MaxLength(128) contentFingerprint!: string;
   @Matches(/^\d+$/u) @MaxLength(19) standardizationRevision!: string;
+  @Matches(/^\d+$/u) @MaxLength(19) displayRevision!: string;
 }
 class ProductReviewDto {
   @IsIn(['quarantine', 'exclude']) action!: 'quarantine' | 'exclude';
@@ -218,6 +220,7 @@ export class AdminController {
     return this.service.reviewProducts(body.products.map(product => ({
       id: parseId(product.id, 'productId'), contentVersion: version(product.contentVersion),
       contentFingerprint: product.contentFingerprint, standardizationRevision: version(product.standardizationRevision),
+      displayRevision: version(product.displayRevision),
     })), body.action, body.reason);
   }
 
@@ -426,6 +429,7 @@ function toProductResponse(row: AdminProductRow): ProductResponse {
     contentVersion: String(row.content_version),
     contentFingerprint: row.content_fingerprint,
     standardizationRevision: String(row.standardization_revision),
+    displayRevision: String(row.display_revision),
     deletedAt: row.deleted_at,
     standardProductName: row.standard_product_name,
     standardizationOutcome: row.standardization_outcome ?? null,

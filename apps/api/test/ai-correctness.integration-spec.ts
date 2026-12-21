@@ -299,6 +299,20 @@ test('legacy verified standards with no approved definition stay outside frozen 
   await task.repository.cancelJob(task.job.id);
 });
 
+test('changing a standard alias invalidates pending publication without rewriting source evidence', async () => {
+  const source = await product('ChatGPT Plus frozen alias');
+  const seed = await prepare([source]);
+  await save(seed, decision([source])); await publish(seed);
+  const membership = await db.selectFrom('standard_product_members').select('standard_product_id').where('product_id', '=', source.id).executeTakeFirstOrThrow();
+  const pending = await prepare([source]);
+  await save(pending, decision([source], membership.standard_product_id));
+  await new AdminRepository(db).updateStandardProduct(membership.standard_product_id, { aliases: ['Frozen alias'] });
+  await publish(pending);
+  const result = await db.selectFrom('ai_standardization_results').select('reason_code').where('job_id', '=', pending.job.id).executeTakeFirstOrThrow();
+  assert.equal(result.reason_code, 'source_changed');
+  assert.deepEqual(await db.selectFrom('standard_product_members').select('standard_product_id').where('product_id', '=', source.id).executeTakeFirst(), membership);
+});
+
 test('frozen names and applicability definitions must still match at publication', async () => {
   for (const field of ['name', 'definition', 'admission'] as const) {
     const name = `Frozen boundary ${field}`;

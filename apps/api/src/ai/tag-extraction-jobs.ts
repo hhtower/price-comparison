@@ -71,7 +71,7 @@ async function selection(db: Db, input: TagJobScope, lock = false, kind: Attribu
     .leftJoin('standard_products as standard','standard.id','assignment.standard_product_id')
     .select(['p.id','p.external_id','p.name','p.source_name','p.source_description','p.spec','p.source_category','p.source_data','p.membership_features','p.text_review','p.content_version','p.content_fingerprint','p.standardization_revision','p.standardization_locked','p.deleted_at','s.enabled','s.deleted_at as shop_deleted_at'])
     .select(['assignment.standard_product_id', 's.url as shop_url', 's.protocol as shop_protocol', 's.platform as shop_platform'])
-    .select(['standard.canonical_family', 'standard.canonical_product', 'standard.canonical_tier'])
+    .select(['standard.canonical_family', 'standard.canonical_product', 'standard.canonical_tier', 'standard.display_revision'])
     .select(currentManualDecision.as('manual'))
     .select(reused.as('source_reused'))
     .select(sql<boolean>`coalesce(${allowedAssignment}
@@ -174,7 +174,7 @@ async function preview(db: Db,input: TagJobScope & {model:string},lock=false,kin
   if (input.allPending) throw new DomainValidationError('AI_TAG_PREVIEW_SCOPE_INVALID','预览仅支持最多 500 个商品或单个店铺；全部未完成任务请直接创建');
   const {scope,sized}=await selection(db,input,lock,kind);
   const {representatives,batches,planned}=plan(sized,kind);
-  const digest=createHash('sha256').update(JSON.stringify({...(kind==='membership_features'?{kind}:{}),scope,model:input.model,pipeline:pipelineVersionSnapshot(input.model),limits:readAiBatchLimits(),members:sized.map(i=>({id:String(i.product.id),version:String(i.product.content_version),revision:String(i.product.standardization_revision),fingerprint:i.fingerprint,storedFingerprint:i.product.content_fingerprint,inputKey:i.inputKey,standardProductId:String(i.product.standard_product_id),shopSource:i.payload.shopSource,protected:i.protected}))})).digest('hex');
+  const digest=createHash('sha256').update(JSON.stringify({...(kind==='membership_features'?{kind}:{}),scope,model:input.model,pipeline:pipelineVersionSnapshot(input.model),limits:readAiBatchLimits(),members:sized.map(i=>({id:String(i.product.id),version:String(i.product.content_version),revision:String(i.product.standardization_revision),displayRevision:String(i.product.display_revision),fingerprint:i.fingerprint,storedFingerprint:i.product.content_fingerprint,inputKey:i.inputKey,standardProductId:String(i.product.standard_product_id),shopSource:i.payload.shopSource,protected:i.protected}))})).digest('hex');
   return {scope,sized,representatives,batches,planned,digest};
 }
 async function previewAttributeJob(db: Db,input: TagJobScope & {model:string},kind:AttributeJobKind) {
@@ -314,7 +314,7 @@ async function persistAttributeJob(tx:Transaction<DatabaseSchema>,input:TagJobIn
   })).execute();
   for(let offset=0;offset<active.length;offset+=MAX_SCOPE) await tx.insertInto('ai_job_input_members').values(active.slice(offset,offset+MAX_SCOPE).map(item=>{
     const inputId=representatives.get(item.inputKey)!.product.id, oversized=!planned.has(String(inputId));
-    const member={content_version:item.product.content_version,fingerprint:item.fingerprint,standardization_revision:item.product.standardization_revision};
+    const member={content_version:item.product.content_version,fingerprint:item.fingerprint,standardization_revision:item.product.standardization_revision,display_revision:item.product.display_revision??0n};
     return {job_id:job.id,input_id:inputId,product_id:item.product.id,...member,payload:jsonb(item.payload),status:oversized?'unclassified':'queued',retry_source_job_id:input.retryOfJobId??null,reason_code:oversized?'input_too_large':null,output:oversized?jsonb({...buildTagExtractionOutcome({productId:inputId,tags:[],rejectedTags:[]},[],{outcome:'failed',reasonCode:'input_too_large'}),versions:tagExtractionVersions(member,job.pipeline_versions)} as unknown as JsonValue):null};
   })).execute();
   const memberCounts=new Map<bigint,number>();

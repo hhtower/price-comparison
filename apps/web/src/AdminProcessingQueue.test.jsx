@@ -7,7 +7,7 @@ import { formatTime } from './api.js';
 
 const product = {
   id: '21', name: '待核验商品', contentVersion: '3', contentFingerprint: 'source-21',
-  standardizationRevision: '7', contentChangedAt: '2026-11-01T10:00:00Z', updatedAt: '2026-11-28T10:00:00Z',
+  standardizationRevision: '7', displayRevision: '2', contentChangedAt: '2026-11-01T10:00:00Z', updatedAt: '2026-11-28T10:00:00Z',
   processingSummary: { reasonCode: 'assignment_unavailable', reason: '原标准已不可用', processingDisposition: 'review_required' },
 };
 const stats = { total: 23, oldestContentChangedAt: product.contentChangedAt, reasons: [
@@ -24,7 +24,7 @@ function install({ list = url => page([product], { page: Number(url.searchParams
       writes.push(body);
       if (typeof body.reason !== 'string' || !body.reason.trim() || body.reason.length > 500
         || body.products.some(item => typeof item.id !== 'string' || !/^[1-9]\d*$/.test(item.id)
-          || ['contentVersion', 'standardizationRevision'].some(field => typeof item[field] !== 'string'
+          || ['contentVersion', 'standardizationRevision', 'displayRevision'].some(field => typeof item[field] !== 'string'
             || !/^\d{1,19}$/.test(item[field]) || BigInt(item[field]) > 9223372036854775807n))) {
         return Response.json({ message: '审核参数不符合 API 字符串及长度契约' }, { status: 400 });
       }
@@ -188,14 +188,14 @@ describe('待处理治理', () => {
     await user.click(within(dialog).getByRole('button', { name: '确认处理' }));
     expect(writes).toEqual([{
       action, reason: '处理原因：资料互相矛盾\n下次核验条件：商家补充规格后',
-      products: [{ id: '21', contentVersion: '3', contentFingerprint: 'source-21', standardizationRevision: '7' }],
+      products: [{ id: '21', contentVersion: '3', contentFingerprint: 'source-21', standardizationRevision: '7', displayRevision: '2' }],
     }]);
     await waitFor(() => expect(reads.length).toBeGreaterThan(readCount));
     expect(screen.queryByRole('dialog', { name: label })).not.toBeInTheDocument();
     expect(screen.getByText(/成功 1/)).toBeInTheDocument();
   });
 
-  test.each(['contentVersion', 'contentFingerprint', 'standardizationRevision'])('缺少 %s 禁止治理操作，不补造版本', async field => {
+  test.each(['contentVersion', 'contentFingerprint', 'standardizationRevision', 'displayRevision'])('缺少 %s 禁止治理操作，不补造版本', async field => {
     const user = userEvent.setup();
     install({ list: () => page([{ ...product, [field]: undefined }]) });
     await openQueue(user);
@@ -214,7 +214,7 @@ describe('待处理治理', () => {
     const dialog = await openReview(user);
     await user.click(within(dialog).getByRole('button', { name: '确认处理' }));
     expect(writes[0].products[0]).toEqual({
-      id: '21', contentVersion: '9007199254740993', contentFingerprint: 'source-21', standardizationRevision: '17',
+      id: '21', contentVersion: '9007199254740993', contentFingerprint: 'source-21', standardizationRevision: '17', displayRevision: '2',
     });
   });
 
@@ -227,7 +227,7 @@ describe('待处理治理', () => {
     const dialog = await openReview(user);
     await user.click(within(dialog).getByRole('button', { name: '确认处理' }));
     expect(writes[0].products[0]).toEqual({
-      id: '21', contentVersion: '3', contentFingerprint: 'source-21', standardizationRevision: '7',
+      id: '21', contentVersion: '3', contentFingerprint: 'source-21', standardizationRevision: '7', displayRevision: '2',
     });
     expect(await screen.findByText(/成功 1/)).toBeInTheDocument();
   });

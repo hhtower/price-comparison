@@ -100,6 +100,7 @@ export interface ProductTable {
 export interface ProductPlatformTable { name: string; enabled: Generated<boolean> }
 
 export interface StandardProductTable {
+  display_revision: Generated<bigint>;
   catalog_definition: string | null;
   aliases: Generated<string[]>;
   service_evidence: GeneratedJsonbColumn;
@@ -305,6 +306,7 @@ export interface AiJobInputTable {
   reason_code: string | null;
 }
 export interface AiJobInputMemberTable {
+  display_revision: Generated<bigint>;
   job_id: bigint;
   retry_source_job_id: Generated<bigint | null>;
   input_id: bigint;

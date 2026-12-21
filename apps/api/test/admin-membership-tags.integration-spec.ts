@@ -164,12 +164,23 @@ test('an unrelated edit cannot revive a stale membership snapshot', async () => 
 
 test('cosmetic standard edits retain current features without promoting stale or missing evidence', async () => {
   const current = await fixture(), stale = await fixture({ stale: true }), missing = await fixture({ unclassified: true });
-  await new AdminRepository(db).updateStandardProduct(current.standardId, { name: 'Reviewed display name' });
+  const repo = new AdminRepository(db);
+  const read = async () => (await repo.listProducts({ shopId: current.shop_id })).items.find(item => item.id === current.id)!;
+  const before = await read();
+  await repo.updateStandardProduct(current.standardId, { name: 'Reviewed display name' });
+  await repo.updateStandardProduct(current.standardId, { name: 'Reviewed display name', sortOrder: '20' });
+  assert.equal((await read()).display_revision, before.display_revision + 1n);
+  await repo.updateStandardProduct(current.standardId, { aliases: ['Reviewed alias'] });
+  assert.equal((await read()).display_revision, before.display_revision + 2n);
+  const result = await repo.reviewProducts([{ id: current.id, contentVersion: current.content_version,
+    contentFingerprint: current.content_fingerprint, standardizationRevision: current.standardization_revision,
+    displayRevision: before.display_revision }], 'exclude', 'stale review');
+  assert.equal(result.conflicts.length, 1);
   const after = await state(current.id);
-  assert.equal(after.product.standardization_revision, current.standardization_revision + 1n);
+  assert.equal(after.product.standardization_revision, current.standardization_revision);
   for (const item of [stale, missing]) {
     const { product } = await state(item.id);
-    assert.equal(product.standardization_revision, item.standardization_revision + 1n);
+    assert.equal(product.standardization_revision, item.standardization_revision);
     assert.deepEqual(product.membership_features, item.membership_features);
   }
   assert.deepEqual(after.product.membership_features, {

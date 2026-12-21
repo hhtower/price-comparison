@@ -124,7 +124,7 @@ describe('admin lists over real PostgreSQL', () => {
     assert.equal(products.items[0].name, 'Alpha Red');
     assert.equal(products.items[0].shopId, ids.shopAlpha!.toString());
     assert.equal(typeof products.items[0].sourceData, 'object');
-    assert.deepEqual(Object.keys(products.items[0]).sort(), ['contentChangedAt', 'contentFingerprint', 'contentVersion', 'deletedAt', 'evidenceConflict', 'externalId', 'id', 'imageUrl', 'isAiMembership', 'latestCurrency', 'latestPrice', 'membershipFeatures', 'name', 'normalizedKey', 'shopId', 'shopName', 'sourceCategory', 'sourceData', 'spec', 'standardProductName', 'standardizationOutcome', 'standardizationRevision', 'tags', 'updatedAt', 'url']);
+    assert.deepEqual(Object.keys(products.items[0]).sort(), ['contentChangedAt', 'contentFingerprint', 'contentVersion', 'deletedAt', 'displayRevision', 'evidenceConflict', 'externalId', 'id', 'imageUrl', 'isAiMembership', 'latestCurrency', 'latestPrice', 'membershipFeatures', 'name', 'normalizedKey', 'shopId', 'shopName', 'sourceCategory', 'sourceData', 'spec', 'standardProductName', 'standardizationOutcome', 'standardizationRevision', 'tags', 'updatedAt', 'url']);
     assert.equal(products.items[0].shopName, 'Alpha Shop');
     assert.equal(products.items[0].standardProductName, 'Alpha Standard');
     assert.deepEqual(products.items[0].tags, [{ name: 'access_channel', value: 'api' }, { name: 'region', value: 'us' }]);

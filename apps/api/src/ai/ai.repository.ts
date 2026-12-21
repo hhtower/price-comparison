@@ -1,4 +1,5 @@
 import { isAttributeJobType } from '../database/types.js';
+import { displayRevision } from '../products/display-revision.js';
 import { normalizePageRequest, buildCursorPage } from '../common/pagination.js';
 import { previewTagJob, createManualTagJob, prepareAllPendingTagJob, previewMembershipFeatureJob,
   createManualMembershipFeatureJob, previewProductTextReviewJob, createManualProductTextReviewJob,
@@ -202,6 +203,7 @@ export class AiRepository {
     const create = async (tx: Transaction<DatabaseSchema>): Promise<CreatedJob> => {
       // Acquire foreign key locks before fingerprint grouping changes member insertion order.
       const selectedProducts = await tx.selectFrom('products').innerJoin('shops', 'shops.id', 'products.shop_id').select([
+        displayRevision('products').as('display_revision'),
         'products.id', 'products.name', 'products.source_name', 'products.source_description', 'products.spec', 'products.source_category', 'products.source_data', 'products.standardization_revision', 'products.content_version', 'products.content_fingerprint', 'products.standardization_locked', 'products.membership_features',
         'shops.url as shop_url', 'shops.protocol as shop_protocol', 'shops.platform as shop_platform',
       ]).where('products.deleted_at', 'is', null)
@@ -281,6 +283,7 @@ export class AiRepository {
           const payload = buildExtractionPayload({ id: member.id.toString(), name: member.name, sourceName: member.source_name, description: member.source_description || undefined, spec: member.spec, category: member.source_category, sourceData: member.source_data as JsonValue });
           return {
             job_id: job.id, input_id: p.id, product_id: member.id, standardization_revision: member.standardization_revision,
+            display_revision: member.display_revision,
             content_version: member.content_version, fingerprint: productFingerprint(member), payload: jsonb(payload),
             status: relayIds.has(member.id) ? 'unclassified' as const : 'queued' as const,
             reason_code: relayIds.has(member.id) ? API_RELAY_EXCLUSION_CODE : null,
@@ -643,7 +646,7 @@ export class AiRepository {
         const sources = productIds.length ? await tx.selectFrom('products as p').innerJoin('shops as s', 's.id', 'p.shop_id').selectAll('p').where('p.id', 'in', productIds).where('p.deleted_at', 'is', null).where('s.deleted_at', 'is', null).where('s.enabled', '=', true).orderBy('p.id').forUpdate('p').execute() : [];
         const assignments = productIds.length ? await tx.selectFrom('standard_product_members as m')
           .innerJoin('standard_products as s', 's.id', 'm.standard_product_id')
-          .select(['m.product_id', 'm.assignment_source', 's.canonical_family', 's.canonical_product', 's.canonical_tier'])
+          .select(['m.product_id', 'm.assignment_source', 's.display_revision', 's.canonical_family', 's.canonical_product', 's.canonical_tier'])
           .where('m.product_id', 'in', productIds).where('m.publication_state', '=', 'published')
           .$if(job.job_type === 'membership_features' || job.job_type === 'tag_extraction',
             q => q.where('s.verification_state', '=', 'verified').where('s.merged_into_id', 'is', null)).execute() : [];
@@ -663,7 +666,7 @@ export class AiRepository {
               family: assignment.canonical_family ?? '', product: assignment.canonical_product ?? '', tier: assignment.canonical_tier ?? '',
             }) ? 'revision_changed'
             : product.standardization_locked ? 'product_locked' : product.content_version !== member.content_version || productFingerprint(product) !== member.fingerprint ? 'source_changed'
-            : product.standardization_revision !== member.standardization_revision ? 'revision_changed'
+            : product.standardization_revision !== member.standardization_revision || assignment.display_revision !== member.display_revision ? 'revision_changed'
             : isManualDecisionForCurrentEvidence(manual.get(member.product_id), { content_version: product.content_version, content_fingerprint: productFingerprint(product) }) ? 'manual_decision' : null;
           if (!reasonCode) continue;
           const before = job.job_type === 'tag_extraction'
@@ -686,6 +689,7 @@ export class AiRepository {
           .whereRef('p.content_version', '=', 'm.content_version')
           .whereRef('p.content_fingerprint', '=', 'm.fingerprint')
           .whereRef('p.standardization_revision', '=', 'm.standardization_revision')
+          .where('m.display_revision', '=', displayRevision('p'))
           .where('p.standardization_locked', '=', false).where(sql<boolean>`not ${currentManualDecision}`)
           .where('m.status', 'not in', ['classified', 'unclassified', 'cancelled']))
         .execute() : [];
@@ -1143,10 +1147,11 @@ export class AiRepository {
       const manual = await readLatestManualDecisions(tx, productIds);
       const memberships = productIds.length ? await tx.selectFrom('standard_product_members as m')
         .innerJoin('standard_products as sp', 'sp.id', 'm.standard_product_id')
-        .select(['m.product_id', 'm.assignment_source', 'm.standard_product_id', 'sp.canonical_family', 'sp.canonical_product', 'sp.canonical_tier'])
+        .select(['m.product_id', 'm.assignment_source', 'm.standard_product_id', 'sp.display_revision', 'sp.canonical_family', 'sp.canonical_product', 'sp.canonical_tier'])
         .where('m.product_id', 'in', productIds).where('m.publication_state', '=', 'published')
         .where('sp.verification_state', '=', 'verified').where('sp.merged_into_id', 'is', null)
-        .$if(featureTask, query => query.orderBy('sp.id').orderBy('m.product_id').forShare(['m', 'sp']).skipLocked()).execute() : [];
+        .orderBy('sp.id').orderBy('m.product_id').forShare(['m', 'sp'])
+        .$if(featureTask, query => query.skipLocked()).execute() : [];
       const reused = new Set(await readSourceChangeReusedProducts(tx, memberships.filter(row => row.assignment_source === 'human').map(row => row.product_id)));
       const byInput = new Map(items.map(item => [item.productId, item]));
       // Revalidate the complete response against every frozen member before any writes.
@@ -1211,7 +1216,7 @@ export class AiRepository {
           : product.content_version !== member.content_version || productFingerprint(product) !== member.fingerprint ? 'source_changed'
           : text && (!sourceMatches || projectShopText(product.source_data)?.hash !== text.hash) ? 'text_review_source_changed'
           : !sourceMatches ? 'source_changed'
-          : product.standardization_revision !== member.standardization_revision ? 'revision_changed'
+          : product.standardization_revision !== member.standardization_revision || membership.display_revision !== member.display_revision ? 'revision_changed'
           : isManualDecisionForCurrentEvidence(manual.get(member.product_id), { content_version: product.content_version, content_fingerprint: productFingerprint(product) }) ? 'manual_decision' : null;
         const classificationRejected = featureTask
           && (decision.reviewed !== true || decision.classificationReviewed !== true || !decision.membershipKind || decision.membershipKind === 'unclassified');
@@ -1394,10 +1399,11 @@ export class AiRepository {
         from (select unnest(array[${sql.join(names)}]::text[]) as name order by name) names`.execute(tx);
       const currentProducts = await productQuery.forUpdate('p').execute();
       const current = new Map(currentProducts.map(product => [product.id.toString(), product]));
-      const previousMemberships = productIds.length ? await tx.selectFrom('standard_product_members')
-        .select(['product_id', 'standard_product_id', 'assignment_source'])
-        .where('product_id', 'in', productIds)
-        .execute() : [];
+      const previousMemberships = productIds.length ? await tx.selectFrom('standard_product_members as m')
+        .innerJoin('standard_products as sp', 'sp.id', 'm.standard_product_id')
+        .select(['m.product_id', 'm.standard_product_id', 'sp.display_revision'])
+        .where('m.product_id', 'in', productIds).orderBy('sp.id').forShare('sp').execute() : [];
+      const displayRevisions = new Map(previousMemberships.map(row => [row.product_id, row.display_revision]));
       const manualDecisions = await readLatestManualDecisions(tx, productIds);
       const affectedStandardProductIds = new Set(previousMemberships.map(member => member.standard_product_id));
       let visibleChange = false;
@@ -1415,6 +1421,7 @@ export class AiRepository {
         let standardProductId: bigint | null = null;
         let publicationFailure: string | undefined;
         const sourceChanged = !product || product.content_version !== member.content_version
+          || (displayRevisions.get(member.product_id) ?? 0n) !== member.display_revision
           || product.standardization_revision !== member.standardization_revision || productFingerprint(product) !== member.fingerprint;
         const choice = decision.identity;
         const proposedIdentity = choice?.kind === 'existing' ? reference.candidates.find(candidate => candidate.id === choice.standardProductId) : undefined;
@@ -1497,7 +1504,7 @@ export class AiRepository {
       .where('canonical_family', '=', frozenIdentity.family).where('canonical_product', '=', frozenIdentity.product).where('canonical_tier', '=', frozenIdentity.tier)
       .where('catalog_definition', '=', frozenIdentity.definition)
       .where('name', '=', frozenIdentity.displayName!)
-      .forUpdate().executeTakeFirst();
+      .forShare().executeTakeFirst();
     return row?.verification_state === 'verified' ? row.id : null;
   }
 
@@ -1679,6 +1686,7 @@ export class AiRepository {
         .innerJoin('ai_job_input_members as m', join => join.onRef('m.job_id', '=', 'r.job_id').onRef('m.product_id', '=', 'r.product_id'))
         .select(['r.product_id', 'r.batch_id', 'r.content_version as snapshot_version', 'r.fingerprint', 'p.content_version', 'p.content_fingerprint', 'p.standardization_revision', 'm.standardization_revision as snapshot_revision', 'p.name', 'p.spec', 'p.source_category', 'p.source_data'])
         .where('r.job_id', '=', jobId).where('r.status', '=', 'unclassified').where('r.reason_code', '=', 'source_changed')
+        .where('m.display_revision', '=', displayRevision('p'))
         .where('p.deleted_at', 'is', null).where('s.deleted_at', 'is', null).where('s.enabled', '=', true)
         .orderBy('p.id').forUpdate('p').execute();
       const eligible = results.filter(row => row.batch_id !== null && row.content_version === row.snapshot_version

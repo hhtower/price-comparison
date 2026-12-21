@@ -49,7 +49,7 @@ async function result(f: Fixture, index: number, reason: string) {
 }
 function version(p: Fixture['products'][number]) {
   return { id: String(p.id), contentVersion: String(p.content_version),
-    contentFingerprint: p.content_fingerprint, standardizationRevision: String(p.standardization_revision) };
+    contentFingerprint: p.content_fingerprint, standardizationRevision: String(p.standardization_revision), displayRevision: '0' };
 }
 
 test('pending evidence remains visible after an unrelated membership prompt update', async () => {
@@ -367,17 +367,21 @@ test('processing filters and review requests reject invalid or unversioned input
   }
   const metadata = Reflect.getMetadata(ROUTE_ARGS_METADATA, AdminController, 'reviewProducts') as Record<string, { pipes: ValidationPipe[] }>;
   const pipe = Object.values(metadata)[0]!.pipes[0]!;
-  const product = { id: '1', contentVersion: '1', contentFingerprint: 'fingerprint', standardizationRevision: '0' };
+  const product = { id: '1', contentVersion: '1', contentFingerprint: 'fingerprint', standardizationRevision: '0', displayRevision: '0' };
   const valid = { action: 'quarantine', reason: '核对正式套餐后再归类', products: [product] };
   assert.equal((await pipe.transform(valid, { type: 'body' })).reason, valid.reason);
   for (const invalid of [
     { ...valid, reason: '  ' }, { ...valid, action: 'assign' }, { ...valid, products: [] },
     { ...valid, products: [{ id: '1' }] }, { ...valid, products: [{ ...product, contentVersion: '-1' }] },
     { ...valid, products: [{ ...product, standardizationRevision: 1 }] },
+    { ...valid, products: [{ ...product, displayRevision: '-1' }] },
+    { ...valid, products: [{ ...product, displayRevision: undefined }] },
     { ...valid, products: [{ ...product, unlock: true }] },
   ]) await assert.rejects(pipe.transform(invalid, { type: 'body' }));
   const controller = new AdminController(new AdminRepository(db));
   await assert.rejects(controller.reviewProducts({ ...valid, action: 'quarantine', products: [product, product] }));
+  await assert.rejects(controller.reviewProducts({ ...valid, action: 'quarantine',
+    products: [{ ...product, displayRevision: '9223372036854775808' }] }));
   await assert.rejects(controller.reviewProducts({ ...valid, action: 'quarantine',
     products: [{ ...product, contentVersion: '9223372036854775808' }] }));
 });

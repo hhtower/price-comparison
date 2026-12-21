@@ -36,7 +36,7 @@ const PROCESSING_REASONS = {
 const isReviewVersion = value => typeof value === 'string' ? /^(0|[1-9]\d*)$/.test(value) : Number.isSafeInteger(value) && value >= 0;
 const hasReviewVersion = product => isReviewVersion(product?.contentVersion)
   && typeof product.contentFingerprint === 'string' && Boolean(product.contentFingerprint.trim())
-  && isReviewVersion(product.standardizationRevision);
+  && isReviewVersion(product.standardizationRevision) && isReviewVersion(product.displayRevision);
 const emptyPage = { items: [], total: 0, page: 1, pageSize: PAGE_SIZE };
 const normalizePage = (data) => { const items = data.items || []; return { items, total: data.total ?? (items.length + (data.nextCursor ? PAGE_SIZE : 0)), page: data.page || 1, pageSize: data.pageSize || PAGE_SIZE }; };
 const CONFLICT_FIELDS = { warranty: '质保时长', sms_verification: '接码状态', credentials: '是否带账密', renewal: '续费规则' };
@@ -595,7 +595,7 @@ function ProductManagement({ setMessage }) {
       return;
     }
     const current = products.items.find(item => String(item.id) === String(product.id));
-    if (!hasReviewVersion(current) || ['contentVersion', 'contentFingerprint', 'standardizationRevision'].some(field => current[field] !== product[field])) {
+    if (!hasReviewVersion(current) || ['contentVersion', 'contentFingerprint', 'standardizationRevision', 'displayRevision'].some(field => current[field] !== product[field])) {
       setProductReview(current => ({ ...current, stale: true, error: '记录版本已变化，请关闭弹窗并刷新队列后重新核验。' }));
       return;
     }
@@ -607,7 +607,7 @@ function ProductManagement({ setMessage }) {
         method: 'POST',
         body: JSON.stringify({
           action, reason: reviewReason,
-          products: [{ id: String(product.id), contentVersion: String(product.contentVersion), contentFingerprint: product.contentFingerprint, standardizationRevision: String(product.standardizationRevision) }],
+          products: [{ id: String(product.id), contentVersion: String(product.contentVersion), contentFingerprint: product.contentFingerprint, standardizationRevision: String(product.standardizationRevision), displayRevision: String(product.displayRevision) }],
         }),
       });
       if (result.conflicts?.length) {

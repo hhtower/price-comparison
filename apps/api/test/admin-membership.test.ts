@@ -4,6 +4,7 @@ import { ValidationPipe } from '@nestjs/common';
 import { ROUTE_ARGS_METADATA } from '@nestjs/common/constants.js';
 import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, type CompiledQuery } from 'kysely';
 import { AdminRepository } from '../src/admin/admin.repository.js';
+import { advanceAdminDisplayRevision } from '../src/admin/membership-tag-edit.js';
 import { AdminController } from '../src/admin/admin.controller.js';
 import { ProductsRepository } from '../src/products/products.repository.js';
 import type { DatabaseSchema } from '../src/database/types.js';
@@ -143,13 +144,21 @@ test('admin create and patch DTOs reject standard feature fields', async () => {
   }
 });
 
-test('cosmetic edits advance only current product features in one revision update', async t => {
+test('cosmetic standard edits only write the standard display revision, not product evidence', async t => {
+  const f = fixture({ members: [{ product_id: product.id, standard_product_id: 10n }] });
+  t.after(() => f.db.destroy());
+  await new AdminRepository(f.db).updateStandardProduct(10n, { name: 'Reviewed display name' });
+  assert.ok(f.writes.some(query => query.sql.startsWith('update "standard_products"') && query.sql.includes('display_revision + 1')));
+  assert.ok(!f.writes.some(query => query.sql.startsWith('update "products"')));
+});
+
+test('product tag edits advance only current product features in one revision update', async t => {
   const features = buildMembershipFeatures([], product, [], 'account');
   const products = [product, { ...product, id: 2n, membership_features: features },
     { ...product, id: 3n, membership_features: { ...features, fingerprint: 'old' } }];
   const f = fixture({ products, members: products.map(row => ({ product_id: row.id, standard_product_id: 10n })) });
   t.after(() => f.db.destroy());
-  await new AdminRepository(f.db).updateStandardProduct(10n, { name: 'Reviewed display name' });
+  await f.db.transaction().execute(tx => advanceAdminDisplayRevision(tx, products.map(row => row.id)));
   const writes = f.writes.filter(query => query.sql.startsWith('update "products"'));
   assert.equal(writes.length, 1);
   assert.deepEqual(writes[0]!.parameters, [[2n], [1n, 2n, 3n]]);
