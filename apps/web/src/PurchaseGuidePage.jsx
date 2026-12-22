@@ -4,14 +4,15 @@ import PurchaseGuide from './PurchaseGuide.jsx';
 import { purchaseGuideReturnHref } from './purchase-guide-navigation.js';
 import { PURCHASE_GUIDE_CONTENT as guide } from '@price-comparison/catalog/purchase-guide-content';
 
-export default function PurchaseGuidePage() {
+export default function PurchaseGuidePage({ children }) {
   usePageAnalytics('guide');
   const returnHref = purchaseGuideReturnHref();
   useEffect(() => {
     const revealAnchor = () => {
       const target = document.getElementById(window.location.hash.slice(1));
-      const details = target?.closest('details');
-      if (details) details.open = true;
+      for (let details = target?.closest('details'); details; details = details.parentElement?.closest('details')) {
+        details.open = true;
+      }
       target?.scrollIntoView?.();
     };
     revealAnchor();
@@ -23,7 +24,7 @@ export default function PurchaseGuidePage() {
       <h1>{guide.title}</h1>
       <a className="product-back-link" href={returnHref}>{returnHref.startsWith('/products/') ? '返回商品详情' : '返回商品列表'}</a>
     </header>
-    <PurchaseGuide full />
+    {children ?? <PurchaseGuide full />}
     <a className="guide-return" href={returnHref}>{returnHref.startsWith('/products/') ? '返回商品详情，继续比价' : '返回商品列表，开始选购'}<span aria-hidden="true"> →</span></a>
   </main>;
 }

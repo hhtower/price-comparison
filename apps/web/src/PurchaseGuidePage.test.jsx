@@ -6,6 +6,14 @@ import PurchaseGuide from './PurchaseGuide.jsx';
 import { PURCHASE_GUIDE_CONTENT, PURCHASE_GUIDE_FIELDS, PURCHASE_GUIDE_GROUPS } from '@price-comparison/catalog/purchase-guide-content';
 
 afterEach(() => { cleanup(); window.history.replaceState({}, '', '/'); });
+test('custom guide content preserves nested term links and the product return path', () => {
+  window.history.replaceState({}, '', '/guide?returnTo=%2Fproducts%2F42#duration');
+  render(<App guideContent={<><h2>快速选购</h2><details><summary>完整定义</summary><PurchaseGuide full /></details></>} />);
+  expect(screen.getByText('快速选购')).toBeVisible();
+  expect(document.getElementById('duration')).toBeVisible();
+  expect(screen.getByRole('link', { name: '返回商品详情' })).toHaveAttribute('href', '/products/42');
+});
+
 test('guide is directly readable with stable field anchors and ordinary navigation links', () => {
   window.history.replaceState({}, '', '/guide/?from=offer#duration');
   const { container } = render(<App />);

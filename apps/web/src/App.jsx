@@ -39,7 +39,7 @@ function currentRoute() {
   return 'public';
 }
 
-export default function App({ catalogPage, mcp }) {
+export default function App({ catalogPage, mcp, guideContent }) {
   const [route, setRoute] = useState(currentRoute);
   const catalog = route === 'public' && window.location.pathname.replace(/\/$/, '') === catalogPage?.path ? catalogPage : undefined;
   const [assistantEnabled, setAssistantEnabled] = useState(false);
@@ -64,7 +64,9 @@ export default function App({ catalogPage, mcp }) {
   const membershipKind = productRoute?.[2];
   const invalidProductRoute = route.startsWith('/products/') && (!productRoute || membershipKind !== undefined && !MEMBERSHIP_GROUPS.includes(membershipKind));
   return <>
-    {route === 'guide' ? <PurchaseGuidePage /> : route === 'tools' ? <QualityToolsPage referenceRef={setReferenceTarget} />
+    {route === 'guide' ? <Suspense fallback={<main role="status">正在加载选购指南…</main>}>
+      <PurchaseGuidePage>{guideContent}</PurchaseGuidePage>
+    </Suspense> : route === 'tools' ? <QualityToolsPage referenceRef={setReferenceTarget} />
       : <PublicPage catalogPage={catalog} productId={route.startsWith('/products/') ? productRoute?.[1] || route.slice('/products/'.length) : undefined} membershipKind={membershipKind} invalidProductRoute={invalidProductRoute} onPlatformChange={setCatalogPlatform} onProductChange={setCatalogProduct} assistantEnabled={assistantEnabled} referenceRef={setReferenceTarget} />}
     {route !== 'guide' && !catalog && <OfficialReference target={referenceTarget} />}
     <AssistantWidget catalogPlatform={route === 'public' ? catalogPlatform : null} starterSubject={catalogProduct} onEnabledChange={setAssistantEnabled} />
