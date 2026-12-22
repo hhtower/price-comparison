@@ -75,6 +75,8 @@ test('assistant actions accept only fixed categories on supported public pages',
 
 test('statistics ranges are bounded and Shanghai calendar boundaries include today', () => {
   assert.deepEqual(parseAnalyticsQuery({}), { days: 7, page: 1, limit: 20 });
+  for (const traffic of ['normal', 'crawler', 'suspect', 'all']) assert.equal(parseAnalyticsQuery({ traffic }).traffic, traffic);
+  for (const traffic of ['other', 'constructor', ['normal'], null]) assert.throws(() => parseAnalyticsQuery({ traffic }));
   assert.deepEqual(parseAnalyticsQuery({ days: '30', page: '2', limit: '10' }), { days: 30, page: 2, limit: 10 });
   for (const query of [{ days: '365' }, { days: '7x' }, { page: '0' }, { page: '1.5' }, { limit: '101' }, { visitorId: 'x' }]) assert.throws(() => parseAnalyticsQuery(query));
   assert.deepEqual(analyticsPeriod(7, new Date('2026-09-26T17:00:00.000Z')), { start: '2026-09-20T16:00:00.000Z', end: '2026-09-27T16:00:00.000Z', days: 7, timezone: 'Asia/Shanghai' });

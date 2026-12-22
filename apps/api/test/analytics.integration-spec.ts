@@ -43,6 +43,30 @@ test('visitor analytics migration, atomic writes, deduplication and reports over
     const query = { days: 7, page: 1, limit: 20 };
     const payload: AnalyticsCollection = { visitId: randomUUID(), visitorId: randomUUID(), sessionId: randomUUID(), page: 'catalog', device: 'desktop', browser: 'chrome', source: 'direct', activeMs: 0, actions: [] };
 
+    await t.test('traffic filters include actions, page totals and original records without reclassifying heartbeats', async t => {
+      t.after(async () => { await pool.query('truncate analytics_visits cascade'); });
+      for (const traffic of ['normal', 'crawler', 'suspect'] as const) {
+        const event = { ...payload, visitId: randomUUID(), actions: [{ id: randomUUID(), name: 'search' as const, search: { term: traffic, empty: false } }] };
+        await repository.collect(event, undefined, traffic);
+        await repository.collect(event);
+      }
+      const report = await repository.summary(query);
+      assert.equal(report.overview.pageViews, 1);
+      assert.equal(report.searchTerms[0].term, 'normal');
+      for (const traffic of ['crawler', 'suspect', 'all'] as const) {
+        const filter = { ...query, traffic, limit: 1 };
+        const summary = await repository.summary(filter);
+        const visits = await repository.visits(filter);
+        assert.equal(visits.total, traffic === 'all' ? 3 : 1);
+        assert.equal(summary.overview.pageViews, visits.total);
+        assert.equal(summary.overview.visitors, 1);
+        assert.equal(summary.searchTerms.length, visits.total);
+        assert.equal(visits.items.length, 1);
+        if (traffic !== 'all') assert.equal(visits.items[0]!.traffic, traffic);
+      }
+      assert.match(String((await migrator.migrateTo('099_offer_insert_20261222')).error), /Cannot discard traffic/);
+    });
+
     await t.test('search rankings count distinct visitors, deduplicate events and respect excluded IPs and legacy searches', async t => {
       t.after(async () => { await pool.query('truncate analytics_visits cascade'); });
       const input: AnalyticsCollection = { ...payload, actions: [
@@ -73,7 +97,7 @@ test('visitor analytics migration, atomic writes, deduplication and reports over
       const id = randomUUID();
       await repository.collect({ ...payload, actions: [{ id, name: 'product_detail', standardProductId, feature: 'account' }] });
       await repository.collect({ ...payload, actions: [{ id, name: 'product_detail', standardProductId, feature: 'rental' }] });
-      assert.match(String((await migrator.migrateDown()).error), /Cannot discard feature analytics history/);
+      assert.match(String((await migrator.migrateTo('089_merchant_minimum_20261217')).error), /Cannot discard feature analytics history/);
       assert.equal((await pool.query('select feature from analytics_actions where id=$1', [id])).rows[0].feature, 'account');
       await assert.rejects(pool.query("update analytics_actions set name='product_view' where id=$1", [id]), /check constraint/);
       await pool.query('delete from standard_products where id=$1', [standardProductId]);

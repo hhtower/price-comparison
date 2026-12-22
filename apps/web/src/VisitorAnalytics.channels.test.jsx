@@ -85,8 +85,8 @@ it('reloads the channel report and visit details for the selected date range', a
   await user.selectOptions(screen.getByLabelText('统计范围'), '30');
   expect(await screen.findByRole('cell', { name: 'month' })).toBeInTheDocument();
   expect(screen.queryByRole('cell', { name: 'week' })).not.toBeInTheDocument();
-  expect(fetch).toHaveBeenCalledWith('/api/admin/analytics/summary?days=30', expect.anything());
-  expect(fetch).toHaveBeenCalledWith('/api/admin/analytics/visits?days=30&page=1&limit=20', expect.anything());
+  expect(fetch).toHaveBeenCalledWith('/api/admin/analytics/summary?days=30&traffic=normal', expect.anything());
+  expect(fetch).toHaveBeenCalledWith('/api/admin/analytics/visits?days=30&page=1&limit=20&traffic=normal', expect.anything());
 });
 
 it('creates a channel using only its name and copies the server-generated short link', async () => {

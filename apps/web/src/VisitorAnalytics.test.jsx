@@ -66,8 +66,12 @@ it('shows real metrics, accessible charts and paginated visits while date change
   expect(screen.getByText('visitor-')).toBeInTheDocument();
   await user.click(within(screen.getByLabelText('访问明细分页')).getByRole('button', { name: '下一页' }));
   await waitFor(() => expect(calls.some(url => url.includes('page=2'))).toBe(true));
+  expect(screen.getByLabelText('流量类型')).toHaveValue('normal');
+  await user.selectOptions(screen.getByLabelText('流量类型'), 'crawler');
+  await waitFor(() => expect(calls.some(url => url.includes('/visits?days=7&page=1&limit=20&traffic=crawler'))).toBe(true));
+  expect(calls.some(url => url.includes('/summary?days=7&traffic=crawler'))).toBe(true);
   await user.selectOptions(screen.getByLabelText('统计范围'), '30');
-  await waitFor(() => expect(calls.some(url => url.includes('days=30') && url.includes('page=1'))).toBe(true));
+  await waitFor(() => expect(calls.some(url => url.includes('days=30') && url.includes('page=1') && url.includes('traffic=crawler'))).toBe(true));
 });
 it('shows empty data honestly and permits retry after a failed request', async () => {
   const empty = { ...summary, overview: { pageViews: 0, visitors: 0, sessions: 0, avgActiveMs: 0, actions: 0 }, trend: [], pages: [], devices: [], browsers: [], sources: [], actions: [] };

@@ -54,5 +54,7 @@ export interface AnalyticsCollection {
   activeMs: number; actions: { id: string; name: keyof typeof ANALYTICS_ACTIONS; reference?: AnalyticsReference; standardProductId?: string;
     feature?: CatalogFeatureKind; search?: { term: string; empty: boolean } }[];
 }
-export interface AnalyticsQuery { days: number; page: number; limit: number; }
+export const ANALYTICS_TRAFFIC = { normal: '常规访问', crawler: '已识别爬虫', suspect: '疑似自动化' } as const;
+export type AnalyticsTraffic = keyof typeof ANALYTICS_TRAFFIC;
+export interface AnalyticsQuery { days: number; page: number; limit: number; traffic?: AnalyticsTraffic | 'all'; }
 export interface AnalyticsPeriod { start: string; end: string; days: number; timezone: 'Asia/Shanghai'; }

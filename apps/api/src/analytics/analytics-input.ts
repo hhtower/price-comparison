@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { normalizeIp } from './analytics-network.js';
-import { ANALYTICS_PAGES, ANALYTICS_DEVICES, ANALYTICS_BROWSERS, ANALYTICS_SOURCES, PAGE_ACTIONS, analyticsSearchTerm, validAnalyticsChannel, validReferenceContext, validStandardProductId, type AnalyticsCollection, type AnalyticsPage, type AnalyticsQuery, type AnalyticsPeriod } from './analytics-contract.js';
+import { ANALYTICS_PAGES, ANALYTICS_DEVICES, ANALYTICS_BROWSERS, ANALYTICS_SOURCES, ANALYTICS_TRAFFIC, PAGE_ACTIONS, analyticsSearchTerm, validAnalyticsChannel, validReferenceContext, validStandardProductId, type AnalyticsCollection, type AnalyticsPage, type AnalyticsQuery, type AnalyticsPeriod, type AnalyticsTraffic } from './analytics-contract.js';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 function invalid(): never { throw new BadRequestException('访问统计参数无效'); }
 function object(value: unknown): Record<string, unknown> {
@@ -54,9 +54,17 @@ export function parseCollection(value: unknown): AnalyticsCollection {
   }
   return input as unknown as AnalyticsCollection;
 }
+export function analyticsTraffic(agent = ''): AnalyticsTraffic {
+  if (/(?:bot|spider|crawler)\b/i.test(agent)) return 'crawler';
+  return /HeadlessChrome|PhantomJS/i.test(agent) ? 'suspect' : 'normal';
+}
 export function parseAnalyticsQuery(value: unknown): AnalyticsQuery {
-  const input = object(value); keys(input, ['days', 'page', 'limit']);
-  const result = { days: 7, page: 1, limit: 20 };
+  const input = object(value); keys(input, ['days', 'page', 'limit', 'traffic']);
+  const result: AnalyticsQuery = { days: 7, page: 1, limit: 20 };
+  if (input.traffic !== undefined) {
+    if (typeof input.traffic !== 'string' || (input.traffic !== 'all' && !Object.hasOwn(ANALYTICS_TRAFFIC, input.traffic))) invalid();
+    result.traffic = input.traffic as AnalyticsTraffic | 'all';
+  }
   for (const key of ['days', 'page', 'limit'] as const) {
     if (input[key] === undefined) continue;
     if (typeof input[key] !== 'string' || !/^[1-9][0-9]*$/.test(input[key] as string)) invalid();

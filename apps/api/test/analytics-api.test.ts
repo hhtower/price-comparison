@@ -16,7 +16,7 @@ test('collection rejects invalid payloads while analytics reads require an admin
   const stored: any[] = [];
   const module = await Test.createTestingModule({ controllers: [AnalyticsController, AdminAnalyticsController], providers: [
     { provide: AnalyticsNetworkService, useValue: new AnalyticsNetworkService({ environment: { ANALYTICS_GEO_URL: '' } }) },
-    { provide: AnalyticsRepository, useValue: { visitNetwork: async () => undefined, collect: async (input: unknown, network: unknown) => { stored.push({ input, network }); }, summary: async () => ({ overview: { pageViews: 1 } }), visits: async () => ({ items: [], total: 0 }) } },
+    { provide: AnalyticsRepository, useValue: { visitNetwork: async () => undefined, collect: async (input: unknown, network: unknown, traffic: unknown) => { stored.push({ input, network, traffic }); }, summary: async () => ({ overview: { pageViews: 1 } }), visits: async () => ({ items: [], total: 0 }) } },
     { provide: AuthService, useValue: { validate: async (token: string) => token === 'admin-token' ? { id: 1 } : null } },
   ] }).compile();
   const app = module.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
@@ -37,7 +37,7 @@ test('collection rejects invalid payloads while analytics reads require an admin
     assert.equal(accepted.statusCode, 200); assert.equal(accepted.headers['cache-control'], 'no-store');
     assert.equal((await http.inject({ method: 'GET', url: '/v1/admin/analytics/' + endpoint + '?days=9999', headers: { cookie: 'admin_session=admin-token' } })).statusCode, 400);
   }
-  for (const supplied of [{ ip: '1.1.1.1' }, { country: 'Forged Country' }, { geoStatus: 'resolved' }]) {
+  for (const supplied of [{ traffic: 'normal' }, { ip: '1.1.1.1' }, { country: 'Forged Country' }, { geoStatus: 'resolved' }]) {
     const rejected = await http.inject({ method: 'POST', url: '/v1/analytics/collect', payload: { ...payload, ...supplied } });
     assert.equal(rejected.statusCode, 400); assert.equal(stored.length, 1);
   }
@@ -47,6 +47,10 @@ test('collection rejects invalid payloads while analytics reads require an admin
   assert.equal(stored[1].network.ip, '8.8.8.8'); assert.equal(stored[1].network.geoStatus, 'disabled');
   assert.equal((await http.inject({ method: 'POST', url: '/v1/analytics/collect', payload, headers: { 'x-forwarded-for': 'forged' } })).statusCode, 204);
   assert.equal(stored[2].network.ip, '127.0.0.1');
+  for (const [agent, traffic] of [['ExampleBot/1.0', 'crawler'], ['Mozilla/5.0 HeadlessChrome/130', 'suspect'], ['Mozilla/5.0 Chrome/130', 'normal']] as const) {
+    assert.equal((await http.inject({ method: 'POST', url: '/v1/analytics/collect', payload, headers: { 'user-agent': agent } })).statusCode, 204);
+    assert.equal(stored.at(-1).traffic, traffic);
+  }
   for (const page of ['catalog', 'tools_ai', 'tools_ip']) {
     const actions = [
       { id: payload.visitId, name: 'reference_open' },
@@ -85,7 +89,7 @@ test('heartbeats skip resolved snapshots and retry only the originally observed 
   const controller = new AnalyticsController({ visitNetwork: async () => snapshot, collect: async () => {} } as any,
     { lookup: async (ip: string) => { lookedUp.push(ip); return original; } } as any);
   const input = { visitId: '11111111-1111-4111-8111-111111111111', visitorId: '22222222-2222-4222-8222-222222222222', sessionId: '33333333-3333-4333-8333-333333333333', page: 'catalog', device: 'desktop', browser: 'chrome', source: 'direct', activeMs: 0, actions: [] };
-  const request = { ip: '1.1.1.1' } as any;
+  const request = { ip: '1.1.1.1', headers: {} } as any;
   await controller.collect(input, request);
   assert.deepEqual(lookedUp, [], 'completed snapshots do not need another lookup');
   snapshot = { ...original, geoStatus: 'unavailable' };

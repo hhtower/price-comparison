@@ -2,7 +2,7 @@ import { BadRequestException, Body, Controller, Delete, Get, Header, HttpCode, I
 import type { FastifyRequest } from 'fastify';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { AnalyticsRepository } from './analytics.repository.js';
-import { parseCollection, parseAnalyticsQuery, parseExcludedIp, parseChannelCode, parseChannelCreate, parseChannelUpdate } from './analytics-input.js';
+import { analyticsTraffic, parseCollection, parseAnalyticsQuery, parseExcludedIp, parseChannelCode, parseChannelCreate, parseChannelUpdate } from './analytics-input.js';
 import { AnalyticsNetworkService, analyticsClientIp } from './analytics-network.js';
 
 @Controller({ path: 'analytics', version: '1' })
@@ -14,7 +14,7 @@ export class AnalyticsController {
     const snapshot = await this.repository.visitNetwork(input);
     const needsLocation = !snapshot || (snapshot.ip && ['unknown', 'unavailable'].includes(snapshot.geoStatus));
     const network = needsLocation ? await this.network.lookup(snapshot ? snapshot.ip : analyticsClientIp(request), 'collect') : snapshot;
-    await this.repository.collect(input, network);
+    await this.repository.collect(input, network, analyticsTraffic(request.headers['user-agent']));
   }
 }
 @Controller({ path: 'admin/analytics', version: '1' })

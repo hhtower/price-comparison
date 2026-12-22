@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { requestJson } from './api.js';
 import { Pagination } from './components/AdminControls.jsx';
 import AnalyticsChannels from './AnalyticsChannels.jsx';
-import { ANALYTICS_PAGES, ANALYTICS_ACTIONS, ANALYTICS_DEVICES, ANALYTICS_BROWSERS, ANALYTICS_SOURCES } from '../../api/src/analytics/analytics-contract.ts';
+import { ANALYTICS_PAGES, ANALYTICS_ACTIONS, ANALYTICS_DEVICES, ANALYTICS_BROWSERS, ANALYTICS_SOURCES, ANALYTICS_TRAFFIC } from '../../api/src/analytics/analytics-contract.ts';
 import { REFERENCE_APPS } from '../../api/src/official-reference/official-reference.catalog.ts';
 import './visitor-analytics.css';
 
@@ -164,10 +164,10 @@ function ExcludedIps({ resource, onChange }) {
 }
 
 export default function VisitorAnalytics() {
-  const [{ days, page }, setFilter] = useState({ days: 7, page: 1 });
+  const [{ days, page, traffic }, setFilter] = useState({ days: 7, page: 1, traffic: 'normal' });
   const [revision, setRevision] = useState(0);
-  const summary = useAnalyticsResource('/api/admin/analytics/summary?days=' + days, revision);
-  const visits = useAnalyticsResource('/api/admin/analytics/visits?days=' + days + '&page=' + page + '&limit=20', revision);
+  const summary = useAnalyticsResource(`/api/admin/analytics/summary?days=${days}&traffic=${traffic}`, revision);
+  const visits = useAnalyticsResource(`/api/admin/analytics/visits?days=${days}&page=${page}&limit=20&traffic=${traffic}`, revision);
   const exclusions = useAnalyticsResource('/api/admin/analytics/excluded-ips', revision);
   const channels = useAnalyticsResource('/api/admin/analytics/channels', revision);
   const referenceLabels = useAnalyticsResource(summary.data?.reference?.plans?.length ? '/api/official-reference/catalog' : null, revision);
@@ -180,7 +180,15 @@ export default function VisitorAnalytics() {
     ['功能使用次数', number(data.overview.actions), '搜索、跳转和检测等操作'],
   ] : [];
   return <section className="admin-section active-section visitor-analytics">
-    <header className="analytics-header"><div><p className="eyebrow">CONSUMER ANALYTICS</p><h1>访问统计</h1><p>了解访客从哪里进入、浏览哪些页面、使用哪些功能。</p></div><div className="analytics-controls"><label>统计范围<select aria-label="统计范围" value={days} onChange={event => setFilter({ days: Number(event.target.value), page: 1 })}><option value="1">今天</option><option value="7">最近 7 天</option><option value="30">最近 30 天</option><option value="90">最近 90 天</option></select></label><button type="button" className="outline-button" onClick={() => setRevision(value => value + 1)} disabled={summary.loading || visits.loading}>刷新</button></div></header>
+    <header className="analytics-header"><div><p className="eyebrow">CONSUMER ANALYTICS</p><h1>访问统计</h1><p>常规访问不含已识别爬虫和疑似自动化，不等于真人数。全部流量仍按排除 IP 过滤。</p></div>
+      <div className="analytics-controls">
+        <label>流量类型<select aria-label="流量类型" value={traffic} onChange={event => setFilter({ days, traffic: event.target.value, page: 1 })}>
+          {Object.entries(ANALYTICS_TRAFFIC).map(([key, label]) => <option key={key} value={key}>{label}</option>)}<option value="all">全部流量</option>
+        </select></label>
+        <label>统计范围<select aria-label="统计范围" value={days} onChange={event => setFilter({ days: Number(event.target.value), traffic, page: 1 })}><option value="1">今天</option><option value="7">最近 7 天</option><option value="30">最近 30 天</option><option value="90">最近 90 天</option></select></label>
+        <button type="button" className="outline-button" onClick={() => setRevision(value => value + 1)} disabled={summary.loading || visits.loading}>刷新</button>
+      </div>
+    </header>
     {error ? <div className="analytics-error" role="alert"><span>{error}</span><button type="button" onClick={() => setRevision(value => value + 1)}>重试</button></div> : null}
     <div className="analytics-content admin-scroll-area" aria-busy={summary.loading || visits.loading}>
       <ExcludedIps resource={exclusions} onChange={() => { setFilter(value => ({ ...value, page: 1 })); setRevision(value => value + 1); }} />
@@ -200,7 +208,7 @@ export default function VisitorAnalytics() {
         <section aria-label="IP 归属地统计" className="analytics-geography"><h2>IP 归属地统计</h2><p className="analytics-geography-note">按页面访问次数统计；各维度展示前 9 项，其余合并为“其他”。已有 IP 的失败记录可由近期成功缓存补充；仍无法解析、内网或未记录 IP 的归属地计入“未知”。</p><div className="analytics-distributions"><Distribution title="国家 / 地区分布" rows={data.countries} /><Distribution title="省份分布" rows={data.regions} /><Distribution title="城市分布" rows={data.cities} /><Distribution title="运营商分布" rows={data.isps} /></div></section>
       </> : null}
       <section className="analytics-panel analytics-records"><h2>访问明细</h2>
-        {visits.loading ? <p role="status">正在加载访问记录…</p> : visits.data ? visits.data.items.length ? <><div className="analytics-table-scroll"><table><thead><tr><th>访问时间（北京时间）</th><th>匿名访客 / 会话</th><th>访客 IP</th><th>IP 归属地</th><th>运营商</th><th>页面</th><th>设备 / 浏览器</th><th>来源</th><th>渠道</th><th>可见停留</th><th>操作次数</th></tr></thead><tbody>{visits.data.items.map(item => <tr key={item.id}><td>{time(item.startedAt)}</td><td><span title={item.visitorId}>{item.visitorId.slice(0, 8)}</span><small title={item.sessionId}>{item.sessionId.slice(0, 8)}</small></td><td className="analytics-ip">{item.ip || "未记录 IP"}</td><td className="analytics-location">{location(item)}{item.geoFromCache && <small title="按同 IP 最近一次成功解析补充，不代表访问当时的归属地">IP 缓存补充</small>}</td><td className="analytics-isp">{item.isp || "未知运营商"}</td><td>{ANALYTICS_PAGES[item.page]}</td><td>{ANALYTICS_DEVICES[item.device]}<small>{ANALYTICS_BROWSERS[item.browser]}</small></td><td>{ANALYTICS_SOURCES[item.source]}</td><td>{item.channel ?? '未标记渠道'}</td><td>{duration(item.activeMs)}</td><td>{number(item.actions)}</td></tr>)}</tbody></table></div><Pagination label="访问明细" total={visits.data.total} page={visits.data.page} pageSize={visits.data.pageSize} onChange={next => setFilter({ days, page: next })} /></> : <p className="analytics-muted">所选时段暂无访问记录</p> : null}
+        {visits.loading ? <p role="status">正在加载访问记录…</p> : visits.data ? visits.data.items.length ? <><div className="analytics-table-scroll"><table><thead><tr><th>访问时间（北京时间）</th><th>匿名访客 / 会话</th><th>流量类型</th><th>访客 IP</th><th>IP 归属地</th><th>运营商</th><th>页面</th><th>设备 / 浏览器</th><th>来源</th><th>渠道</th><th>可见停留</th><th>操作次数</th></tr></thead><tbody>{visits.data.items.map(item => <tr key={item.id}><td>{time(item.startedAt)}</td><td><span title={item.visitorId}>{item.visitorId.slice(0, 8)}</span><small title={item.sessionId}>{item.sessionId.slice(0, 8)}</small></td><td>{ANALYTICS_TRAFFIC[item.traffic]}</td><td className="analytics-ip">{item.ip || "未记录 IP"}</td><td className="analytics-location">{location(item)}{item.geoFromCache && <small title="按同 IP 最近一次成功解析补充，不代表访问当时的归属地">IP 缓存补充</small>}</td><td className="analytics-isp">{item.isp || "未知运营商"}</td><td>{ANALYTICS_PAGES[item.page]}</td><td>{ANALYTICS_DEVICES[item.device]}<small>{ANALYTICS_BROWSERS[item.browser]}</small></td><td>{ANALYTICS_SOURCES[item.source]}</td><td>{item.channel ?? '未标记渠道'}</td><td>{duration(item.activeMs)}</td><td>{number(item.actions)}</td></tr>)}</tbody></table></div><Pagination label="访问明细" total={visits.data.total} page={visits.data.page} pageSize={visits.data.pageSize} onChange={next => setFilter({ days, traffic, page: next })} /></> : <p className="analytics-muted">所选时段暂无访问记录</p> : null}
       </section>
       <p className="analytics-footnote">按北京时间统计，时段包含今天；UV 和会话在整个时段内去重。匿名标识不等于实名人数，清理浏览器数据或更换设备会产生新访客。停留时间每 30 秒及离开页面时更新，断网或拦截上报可能造成少计。服务端记录访问时的 IP 及归属地，仅管理员可见。IP 归属地反映网络出口，使用代理时可能显示代理地区，不代表精确位置。历史记录无法补回 IP。不采集搜索内容、检测凭据或完整 URL。</p>
     </div>
