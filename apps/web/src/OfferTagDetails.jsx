@@ -1,5 +1,6 @@
 import React from 'react';
 import ModalDialog from './components/ModalDialog.jsx';
+import { GuideTopicsContext, PurchaseGuideLink } from './PurchaseGuide.jsx';
 import { PURCHASE_GUIDE_FIELDS, PURCHASE_GUIDE_GROUPS } from '@price-comparison/catalog/purchase-guide-content';
 import { normalizePurchaseTag } from '@price-comparison/catalog/purchase-attributes';
 import { sanitizeOfferName } from '@price-comparison/catalog/catalog-display';
@@ -29,6 +30,11 @@ export function offerConditions(offer, formatValue = displayPurchaseTagValue) {
 
 const OFFER_SUMMARY_PRIORITY = { subscription_warranty: -4, usage_warranty: -3, subscription_override: -2, settlement_quantity: -1 };
 
+function ConditionGuide({ group, children }) {
+  const field = React.useContext(GuideTopicsContext)?.groups?.[group];
+  return field ? <PurchaseGuideLink field={field}>{children}</PurchaseGuideLink> : children;
+}
+
 export function OfferFacts({ tags, merchantMinimum, settlementQuantity, priceStatus, membershipKind, formatValue = displayPurchaseTagValue, limit = 2, onOpenDetails, heading }) {
   const facts = offerConditions({ tags, merchantMinimum, settlementQuantity, priceStatus, membershipKind }, formatValue);
   const titleParts = heading?.split(/[\s·|｜,，、【】()（）]+/u);
@@ -41,7 +47,9 @@ export function OfferFacts({ tags, merchantMinimum, settlementQuantity, priceSta
     return fact.text !== heading && !titleParts.includes(fact.text);
   });
   return values.length ? <div className="offer-facts" role="group" tabIndex={0} aria-label="商品标签">
-    {values.slice(0, limit).map(value => <span key={value.key} className={value.warranty ? 'offer-warranty' : undefined} data-field={value.name} data-group={value.group} title={value.text}>{value.text}</span>)}
+    {values.slice(0, limit).map(value => <span key={value.key} className={value.warranty ? 'offer-warranty' : undefined} data-field={value.name} data-group={value.group} title={value.text}>
+      <ConditionGuide group={value.group}>{value.text}</ConditionGuide>
+    </span>)}
     {values.length > limit ? <button type="button" className="offer-facts-more" aria-label={`查看全部商品条件，另有 ${values.length - limit} 项`} onClick={onOpenDetails}>+{values.length - limit}</button> : null}
   </div> : <div className="offer-facts" aria-hidden="true" />;
 }
@@ -54,7 +62,8 @@ export default function OfferTagDetails({ offer, item, onClose, onReport, format
     <div className="offer-tag-details-body" tabIndex={0} role="region" aria-label="商品条件">
       {children}
       {facts.some(fact => ['subscription_warranty', 'usage_warranty'].includes(fact.name)) ? <p>订阅保障与使用保障分别说明，首登仅指首次登录；标签不是无条件承诺，免责、退款及申请条件请核对商家说明。</p> : null}
-      {facts.length ? <div className="offer-tag-details-groups">{PURCHASE_GUIDE_GROUPS.filter(group => facts.some(fact => fact.displayGroup === group.id)).map(group => <section key={group.id}><h3>{group.label}</h3>
+      {facts.length ? <div className="offer-tag-details-groups">{PURCHASE_GUIDE_GROUPS.filter(group => facts.some(fact => fact.displayGroup === group.id)).map(group => <section key={group.id}>
+        <h3><ConditionGuide group={group.id}>{group.label}</ConditionGuide></h3>
         <ul>{facts.filter(fact => fact.displayGroup === group.id).map(fact => <li key={`${fact.name}:${fact.value}`} data-field={fact.name} aria-label={`${fact.label}：${fact.value}`}>{displayPurchaseTagText(fact, fact.value)}</li>)}</ul>
       </section>)}</div> : <p className="offer-tag-details-empty">暂无商品条件信息</p>}
     </div>

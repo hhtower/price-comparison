@@ -1,6 +1,7 @@
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useState } from 'react';
 import PublicPage from './PublicPage.jsx';
 import PurchaseGuidePage from './PurchaseGuidePage.jsx';
+import { GuideTopicsContext } from './PurchaseGuide.jsx';
 import QualityToolsPage from './QualityToolsPage.jsx';
 import OfficialReference from './OfficialReference.jsx';
 import AssistantWidget from './AssistantWidget.jsx';
@@ -39,7 +40,7 @@ function currentRoute() {
   return 'public';
 }
 
-export default function App({ catalogPage, mcp, guideContent }) {
+export default function App({ catalogPage, mcp, guideContent, guideTopics }) {
   const [route, setRoute] = useState(currentRoute);
   const catalog = route === 'public' && window.location.pathname.replace(/\/$/, '') === catalogPage?.path ? catalogPage : undefined;
   const [assistantEnabled, setAssistantEnabled] = useState(false);
@@ -65,9 +66,11 @@ export default function App({ catalogPage, mcp, guideContent }) {
   const invalidProductRoute = route.startsWith('/products/') && (!productRoute || membershipKind !== undefined && !MEMBERSHIP_GROUPS.includes(membershipKind));
   return <>
     {route === 'guide' ? <Suspense fallback={<main role="status">正在加载选购指南…</main>}>
-      <PurchaseGuidePage>{guideContent}</PurchaseGuidePage>
+      <PurchaseGuidePage catalogPath={catalogPage?.path}>{guideContent}</PurchaseGuidePage>
     </Suspense> : route === 'tools' ? <QualityToolsPage referenceRef={setReferenceTarget} />
-      : <PublicPage catalogPage={catalog} productId={route.startsWith('/products/') ? productRoute?.[1] || route.slice('/products/'.length) : undefined} membershipKind={membershipKind} invalidProductRoute={invalidProductRoute} onPlatformChange={setCatalogPlatform} onProductChange={setCatalogProduct} assistantEnabled={assistantEnabled} referenceRef={setReferenceTarget} />}
+      : <GuideTopicsContext.Provider value={guideTopics}>
+        <PublicPage catalogPage={catalog} productId={route.startsWith('/products/') ? productRoute?.[1] || route.slice('/products/'.length) : undefined} membershipKind={membershipKind} invalidProductRoute={invalidProductRoute} onPlatformChange={setCatalogPlatform} onProductChange={setCatalogProduct} assistantEnabled={assistantEnabled} referenceRef={setReferenceTarget} />
+      </GuideTopicsContext.Provider>}
     {route !== 'guide' && !catalog && <OfficialReference target={referenceTarget} />}
     <AssistantWidget catalogPlatform={route === 'public' ? catalogPlatform : null} starterSubject={catalogProduct} onEnabledChange={setAssistantEnabled} />
   </>;

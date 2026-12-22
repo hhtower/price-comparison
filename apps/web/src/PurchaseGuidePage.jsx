@@ -4,9 +4,9 @@ import PurchaseGuide from './PurchaseGuide.jsx';
 import { purchaseGuideReturnHref } from './purchase-guide-navigation.js';
 import { PURCHASE_GUIDE_CONTENT as guide } from '@price-comparison/catalog/purchase-guide-content';
 
-export default function PurchaseGuidePage({ children }) {
+export default function PurchaseGuidePage({ children, catalogPath }) {
   usePageAnalytics('guide');
-  const returnHref = purchaseGuideReturnHref();
+  const returnHref = purchaseGuideReturnHref(catalogPath);
   useEffect(() => {
     const revealAnchor = () => {
       const target = document.getElementById(window.location.hash.slice(1));

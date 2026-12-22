@@ -2,8 +2,10 @@ import React from 'react';
 import { purchaseGuideHref, refreshPurchaseGuideHref } from './purchase-guide-navigation.js';
 import { PURCHASE_GUIDE_CONTENT as guide, PURCHASE_GUIDE_FIELDS, PURCHASE_GUIDE_GROUPS } from '@price-comparison/catalog/purchase-guide-content';
 
-export function PurchaseGuideLink({ children }) {
-  return <a href={purchaseGuideHref()} onClick={refreshPurchaseGuideHref} onAuxClick={refreshPurchaseGuideHref} onContextMenu={refreshPurchaseGuideHref}>{children}</a>;
+export const GuideTopicsContext = React.createContext(null);
+
+export function PurchaseGuideLink({ children, field }) {
+  return <a href={purchaseGuideHref(field)} onClick={refreshPurchaseGuideHref} onAuxClick={refreshPurchaseGuideHref} onContextMenu={refreshPurchaseGuideHref}>{children}</a>;
 }
 
 export default function PurchaseGuide({ full = false }) {

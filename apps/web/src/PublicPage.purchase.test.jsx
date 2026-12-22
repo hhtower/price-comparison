@@ -485,6 +485,21 @@ test.each(['delivery_format', '2fa', 'rental', 'access', 'delivery', 'payment_re
   expect(screen.getByRole('dialog', { name: quote.name })).toHaveTextContent(quote.spec);
 });
 
+test('configured guide links target the product, quote and expanded conditions without losing filters', async () => {
+  window.history.replaceState({}, '', '/products/42');
+  mockApi({ tags: [{ name: 'duration', value: 30 }, { name: 'region', value: 'us' }] });
+  render(<App guideTopics={{ product: 'guide-scenarios', groups: { duration: 'duration', region: 'region' } }} />);
+  const facts = await screen.findByLabelText('商品标签');
+  expect(screen.getByRole('link', { name: '选购图解' }).hash).toBe('#guide-scenarios');
+  const link = within(facts).getByRole('link', { name: '1个月' });
+  const source = '/products/42?offerSort=priceDesc';
+  window.history.replaceState({}, '', source);
+  fireEvent.contextMenu(link);
+  expect(link).toHaveAttribute('href', `/guide?returnTo=${encodeURIComponent(source)}#duration`);
+  fireEvent.click(screen.getByRole('button', { name: /查看商品说明/ }));
+  expect(within(screen.getByRole('dialog', { name: quote.name })).getByRole('link', { name: '地区' }).hash).toBe('#region');
+});
+
 test('all eight dimensions remain available with separate warranty fields', async () => {
   mockApi({ tags: [{ name: 'sms_verification', value: 'verified' }, { name: 'region', value: 'us' }, { name: 'duration', value: 30 },
     { name: 'access_channel', value: 'web' }, { name: 'supported_client', value: 'codex' }, { name: 'subscription_override', value: '无' },

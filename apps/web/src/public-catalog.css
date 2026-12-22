@@ -379,6 +379,10 @@
   color: var(--accent-strong);
 }
 
+.offer-facts a, .offer-tag-details-groups h3 a { color: inherit; text-decoration: underline dotted; text-underline-offset: 2px; }
+.offer-facts a:hover, .offer-tag-details-groups h3 a:hover { text-decoration-style: solid; }
+.offer-facts a:focus-visible { outline: 2px solid currentColor; outline-offset: -1px; }
+
 .offer-facts-more {
   flex: 0 0 auto;
   min-width: 32px;
@@ -1394,6 +1398,7 @@
 .product-page-title > .price-history { display: contents; }
 .product-page-title .price-history-toggle { order: 3; width: auto; gap: 7px; padding: 6px 0; font-size: 13px; color: var(--catalog-muted); font-weight: 400; }
 .product-page-title .price-history-toggle:hover { color: var(--detail-emphasis); }
+.product-page-title > a { order: 3; padding: 6px 0; color: var(--catalog-accent); font-size: 13px; text-underline-offset: 3px; }
 .history-preview strong { color: var(--catalog-ink); }
 .history-observations tbody { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 8px; }
 .history-observations thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

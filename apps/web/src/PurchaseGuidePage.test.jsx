@@ -91,6 +91,14 @@ test('guide entry uses the latest filters when the URL changes after rendering',
   expect(new URL(link.href).searchParams.get('returnTo')).toBe(source);
 });
 
+test.each([
+  ['/browse?platform=openai#offers', true], ['/browse/?page=2', true], ['/browse/orders', false], ['https://example.com/browse', false],
+])('only the configured catalog route is a valid additional return path: %s', (source, allowed) => {
+  window.history.replaceState({}, '', `/guide?returnTo=${encodeURIComponent(source)}`);
+  render(<App catalogPage={{ path: '/browse' }} />);
+  expect(screen.getByRole('link', { name: '返回商品列表' })).toHaveAttribute('href', allowed ? source : '/');
+});
+
 test('guide returns to the filtered homepage', () => {
   const source = '/?q=Plus&platform=openai';
   window.history.replaceState({}, '', `/guide?returnTo=${encodeURIComponent(source)}`);

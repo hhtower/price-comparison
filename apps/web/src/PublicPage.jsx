@@ -1,6 +1,6 @@
 import OfferTagDetails, { OfferFacts, offerConditions } from './OfferTagDetails.jsx';
 import ModalDialog from './components/ModalDialog.jsx';
-import { PurchaseGuideLink } from './PurchaseGuide.jsx';
+import { GuideTopicsContext, PurchaseGuideLink } from './PurchaseGuide.jsx';
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Virtuoso } from 'react-virtuoso';
@@ -751,6 +751,8 @@ function OfferSort({ mobile, value, onOpen, onChange }) {
 function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCompare, onOpenComparison, desktop, standalone = false, referenceRef, onProductLoaded }) {
   const ProductMarket = React.useContext(ProductMarketContext);
   const fixedMembershipKind = detail.membershipKind;
+  const topics = React.useContext(GuideTopicsContext);
+  const guideTopic = topics?.features?.[fixedMembershipKind] ?? topics?.product;
   const title = membershipName(detail.item, fixedMembershipKind);
   const initial = { keyword: '', tags: [], shopId: '', shopName: '', priceMin: '', priceMax: '', quantity: '', currency: 'CNY',
     pageSize: PRODUCT_PAGE_SIZE, page: 1, offerSort: 'price', kind: detail.kind, scrollTop: 0 };
@@ -1043,6 +1045,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
         </strong></span>}
         {ProductMarket && marketScope && <ProductMarket standardProductId={String(detail.item.id)} {...marketScope} />}
         {history}
+        {guideTopic && <PurchaseGuideLink field={guideTopic}>选购图解</PurchaseGuideLink>}
       </div>
       {mobile && newcomerToggle}
       <span className="official-reference-slot" ref={referenceRef} />
