@@ -38,6 +38,22 @@ function schemaNode(document: Document, type: string): Record<string, any> {
   return data['@type'] === type ? data : data['@graph'].find((node: Record<string, any>) => node['@type'] === type);
 }
 
+test('guide chapters have crawlable links, content, canonical metadata and sitemap entries', async t => {
+  const path = '/guide/example';
+  const server = setup(t, { guidePages: [{ path, heading: '示例指南', title: '示例指南 - 比价', description: '选购示例', content: '<p>先比较期限</p>' }] });
+  const get = (url: string) => server.inject({ method: 'GET', url });
+  assert.match((await get('/guide')).body, /href="\/guide\/example">示例指南/);
+  const doc = new JSDOM((await get(path + '?returnTo=%2F')).body).window.document;
+  assert.equal(doc.title, '示例指南 - 比价');
+  assert.equal(doc.querySelector('h1')?.textContent, '示例指南');
+  assert.match(doc.body.textContent!, /先比较期限/);
+  assert.equal(doc.querySelector('link[rel="canonical"]')?.getAttribute('href'), 'https://price.yufu.pub' + path);
+  assert.equal(schemaNode(doc, 'WebPage').url, 'https://price.yufu.pub' + path);
+  assert.match((await get('/sitemap.xml')).body, /guide\/example<\/loc>/);
+  assert.equal((await get(path + '/?x=1')).headers.location, path + '?x=1');
+  assert.equal((await get('/guide/unknown')).statusCode, 404);
+});
+
 test('shared metadata keeps feature paths and labels in paginated schema without changing standard URLs', () => {
   const product = { id: '42', name: 'ChatGPT Plus', identity: plusIdentity };
   assert.equal(productPagePath('42'), '/products/42');

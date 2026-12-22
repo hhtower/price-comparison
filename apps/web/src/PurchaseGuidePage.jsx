@@ -4,7 +4,7 @@ import PurchaseGuide from './PurchaseGuide.jsx';
 import { purchaseGuideReturnHref } from './purchase-guide-navigation.js';
 import { PURCHASE_GUIDE_CONTENT as guide } from '@price-comparison/catalog/purchase-guide-content';
 
-export default function PurchaseGuidePage({ children, catalogPath }) {
+export default function PurchaseGuidePage({ children, catalogPath, heading = guide.title }) {
   usePageAnalytics('guide');
   const returnHref = purchaseGuideReturnHref(catalogPath);
   useEffect(() => {
@@ -21,7 +21,7 @@ export default function PurchaseGuidePage({ children, catalogPath }) {
   }, []);
   return <main className="seo-document purchase-guide-page">
     <header className="product-page-heading guide-page-heading">
-      <h1>{guide.title}</h1>
+      <h1>{heading}</h1>
       <a className="product-back-link" href={returnHref}>{returnHref.startsWith('/products/') ? '返回商品详情' : '返回商品列表'}</a>
     </header>
     {children ?? <PurchaseGuide full />}

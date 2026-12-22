@@ -11,12 +11,12 @@ function setMeta(attribute, name, content) {
 }
 
 export function updatePageMetadata(route, product, pageNumber = 1, membershipKind) {
-  const catalogPage = typeof route === 'object' ? route : undefined;
-  const kind = catalogPage ? 'public' : route;
+  const custom = typeof route === 'object' ? route : undefined;
+  const kind = custom ? (custom.path.startsWith('/guide/') ? 'guide' : 'public') : route;
   const page = kind === 'product-error' ? { path: productPagePath(product.id, pageNumber, membershipKind), title: product.name + ' - ' + SITE_NAME,
     description: product.name + '。请返回商品列表或稍后重试。' } : product ? productPageMetadata(product, pageNumber, membershipKind)
-      : kind === 'public' ? catalogPageMetadata(new URLSearchParams(window.location.search).get('cursor'), catalogPage)
-        : kind === 'mcp' ? { path: '/mcp', title: 'Skill / MCP 接入 - ' + SITE_NAME, description: '一次申请，共用密钥，通过 Skill 或 MCP 查询商品、商铺报价与价格历史。' } : PAGE_METADATA[kind];
+      : kind === 'public' ? catalogPageMetadata(new URLSearchParams(window.location.search).get('cursor'), custom)
+        : kind === 'mcp' ? { path: '/mcp', title: 'Skill / MCP 接入 - ' + SITE_NAME, description: '一次申请，共用密钥，通过 Skill 或 MCP 查询商品、商铺报价与价格历史。' } : custom ?? PAGE_METADATA[kind];
   let canonical = document.head.querySelector('link[rel="canonical"]');
   const origin = new URL(canonical?.href || DEFAULT_SITE_URL).origin;
   if (!canonical) {

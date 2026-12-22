@@ -16,6 +16,7 @@ export interface PublicPagesOptions {
   readonly siteUrl?: string;
   readonly renderHome?: () => string | Promise<string>;
   readonly catalogPage?: { path: string; title: string; description: string };
+  readonly guidePages?: readonly { path: string; heading: string; title: string; description: string; content: string }[];
   readonly getCatalog: (input?: CatalogQueryInput) => Promise<CatalogPage>;
   readonly getProducts: () => Promise<PublicCatalogProducts>;
   readonly getProduct: (id: string) => Promise<PublicCatalogProduct | null>;
@@ -52,9 +53,9 @@ function catalogContent(page: CatalogPage, metadata?: PublicPagesOptions['catalo
     + '<p>以上为商品报价摘要。启用 JavaScript 可搜索、筛选及加载更多商品和报价。</p>';
 }
 
-function guideContent(): string {
+function guideContent(directory: string): string {
   return '<header class="product-page-heading guide-page-heading"><h1>' + escapeHtml(guide.title) + '</h1><a class="product-back-link" href="/">返回商品列表</a></header>'
-    + '<div class="purchase-guide-content">'
+    + directory + '<div class="purchase-guide-content">'
     + '<h2 id="guide-scenarios">' + escapeHtml(guide.scenariosTitle) + '</h2><div class="guide-grid">'
     + guide.scenarios.map(scenario => '<article class="guide-card guide-scenario" id="' + escapeHtml(scenario.id) + '"><h3>' + escapeHtml(scenario.title)
       + '</h3><p class="guide-choice">' + escapeHtml(scenario.choice) + '</p><p>' + escapeHtml(scenario.text) + '</p></article>').join('') + '</div>'
@@ -112,6 +113,8 @@ function renderPage(template: string, kind: PageKind, origin: string, content: s
 export function registerPublicPages(adapter: FastifyAdapter, options: PublicPagesOptions): void {
   const server = adapter.getInstance();
   const catalogPaths = options.catalogPage ? [options.catalogPage.path] : [];
+  const guides = options.guidePages ?? [];
+  const guidePaths = ['/guide', ...guides.map(page => page.path)];
   const origin = siteOrigin(options.siteUrl);
   const resourceSitemap = options.getOfficialReference
     ? registerResourcePages(adapter, origin, options.getOfficialReference) : undefined;
@@ -144,7 +147,7 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
       }
       return reply.type('application/xml; charset=utf-8').header('Cache-Control', 'no-cache')
         .send('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-          + ['/', ...catalogPaths, '/tools', '/guide', ...products.items.map(product => '/products/' + product.id), ...resources]
+          + ['/', ...catalogPaths, '/tools', ...guidePaths, ...products.items.map(product => '/products/' + product.id), ...resources]
             .map(path => '<url><loc>' + escapeHtml(origin + path) + '</loc></url>').join('') + '</urlset>');
     } catch {
       request.log.warn('public product sitemap unavailable');
@@ -232,8 +235,16 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
         .send(renderPage(options.template, 'public', origin, '<h1>商品报价暂时不可用</h1><p>请稍后重试。</p>', true));
     }
   });
+  const directory = guides.length ? '<nav aria-label="选购主题">' + guides.map(page =>
+    `<a href="${escapeHtml(page.path)}">${escapeHtml(page.heading)}</a>`).join(' · ') + '</nav>' : '';
   server.get('/guide', async (_request, reply) => reply.type('text/html; charset=utf-8')
-    .send(renderPage(options.template, 'guide', origin, guideContent())));
+    .send(renderPage(options.template, 'guide', origin, guideContent(directory))));
+  for (const page of guides) {
+    if (!/^\/guide\/[a-z0-9-]+$/u.test(page.path)) throw new Error('Invalid guide path');
+    const body = `<a href="/guide">选购指南</a><h1>${escapeHtml(page.heading)}</h1><p>${escapeHtml(page.description)}</p>${page.content}`;
+    server.get(page.path, async (_request, reply) => reply.type('text/html; charset=utf-8')
+      .send(renderPage(options.template, 'guide', origin, body, false, { page })));
+  }
   server.get('/tools', async (_request, reply) => reply.type('text/html; charset=utf-8')
     .send(renderPage(options.template, 'tools', origin, toolsContent())));
   server.get('/admin', async (_request, reply) => reply.type('text/html; charset=utf-8').header('Cache-Control', 'no-store')
@@ -245,7 +256,7 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
     .send(renderPage(options.template, 'public', origin,
       '<h1>Skill / MCP 接入</h1><p>一次申请，共用密钥。通过 Skill 或 MCP 查询商品、商铺报价与价格历史，统一审核、限流和有效期。</p><p><a href="/assets/access/skill.md">Skill 接入说明</a> · <a href="/assets/access/mcp.md">MCP 接入说明</a></p><p>启用 JavaScript 后登录、提交申请或领取密钥。</p>',
       true, { page: { path: '/mcp', title: 'Skill / MCP 接入 - ' + SITE_NAME, description: '一次申请，共用密钥，通过 Skill 或 MCP 查询商品、商铺报价与价格历史。' } })));
-  for (const path of [...catalogPaths, '/tools', '/admin', '/guide', '/assistant', '/mcp']) server.get(path + '/', async (request, reply) => {
+  for (const path of [...catalogPaths, '/tools', '/admin', ...guidePaths, '/assistant', '/mcp']) server.get(path + '/', async (request, reply) => {
     const queryIndex = request.url.indexOf('?');
     return reply.code(308).redirect(path + (queryIndex < 0 ? '' : request.url.slice(queryIndex)));
   });

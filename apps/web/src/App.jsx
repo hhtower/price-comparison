@@ -29,9 +29,10 @@ class AdminRouteBoundary extends React.Component {
   }
 }
 
-function currentRoute() {
+function currentRoute(guidePages) {
   const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
   if (pathname === '/guide') return 'guide';
+  if (pathname.startsWith('/guide/')) return guidePages?.find(page => page.path === pathname) ?? 'public';
   if (pathname === '/admin') return 'admin';
   if (pathname === '/assistant') return 'assistant';
   if (pathname === '/mcp') return 'mcp';
@@ -40,24 +41,26 @@ function currentRoute() {
   return 'public';
 }
 
-export default function App({ catalogPage, mcp, guideContent, guideTopics }) {
-  const [route, setRoute] = useState(currentRoute);
+export default function App({ catalogPage, mcp, guideContent, guideTopics, guidePages }) {
+  const [current, setRoute] = useState(() => currentRoute(guidePages));
+  const guide = typeof current === 'object' ? current : undefined;
+  const route = guide ? 'guide' : current;
   const catalog = route === 'public' && window.location.pathname.replace(/\/$/, '') === catalogPage?.path ? catalogPage : undefined;
   const [assistantEnabled, setAssistantEnabled] = useState(false);
   const [referenceTarget, setReferenceTarget] = useState(null);
   const [catalogPlatform, setCatalogPlatform] = useState(() => new URLSearchParams(window.location.search).get('platform'));
   const [catalogProduct, setCatalogProduct] = useState(null);
   useEffect(() => {
-    const onPopState = () => setRoute(currentRoute());
+    const onPopState = () => setRoute(currentRoute(guidePages));
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [guidePages]);
   useLayoutEffect(() => {
     document.body.className = route === 'admin' ? 'admin-shell' : route === 'assistant' ? 'assistant-shell' : route === 'tools' ? 'tools-shell' : route === 'guide' ? 'guide-shell' : 'public-shell';
   }, [route]);
   useEffect(() => {
-    if (!route.startsWith('/products/')) updatePageMetadata(catalog ?? route);
-  }, [route, catalog]);
+    if (!route.startsWith('/products/')) updatePageMetadata(guide ?? catalog ?? route);
+  }, [route, catalog, guide]);
   if (route === 'admin') return <AdminRouteBoundary><Suspense fallback={<main className="route-state" role="status">正在加载管理端…</main>}><AdminPage /></Suspense></AdminRouteBoundary>;
   if (route === 'assistant') return <Suspense fallback={<AssistantLoading />}><AssistantPage /></Suspense>;
   if (route === 'mcp') return <McpPage {...mcp} />;
@@ -66,7 +69,7 @@ export default function App({ catalogPage, mcp, guideContent, guideTopics }) {
   const invalidProductRoute = route.startsWith('/products/') && (!productRoute || membershipKind !== undefined && !MEMBERSHIP_GROUPS.includes(membershipKind));
   return <>
     {route === 'guide' ? <Suspense fallback={<main role="status">正在加载选购指南…</main>}>
-      <PurchaseGuidePage catalogPath={catalogPage?.path}>{guideContent}</PurchaseGuidePage>
+      <PurchaseGuidePage key={guide?.path} heading={guide?.heading} catalogPath={catalogPage?.path}>{guideContent}</PurchaseGuidePage>
     </Suspense> : route === 'tools' ? <QualityToolsPage referenceRef={setReferenceTarget} />
       : <GuideTopicsContext.Provider value={guideTopics}>
         <PublicPage catalogPage={catalog} productId={route.startsWith('/products/') ? productRoute?.[1] || route.slice('/products/'.length) : undefined} membershipKind={membershipKind} invalidProductRoute={invalidProductRoute} onPlatformChange={setCatalogPlatform} onProductChange={setCatalogProduct} assistantEnabled={assistantEnabled} referenceRef={setReferenceTarget} />

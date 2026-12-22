@@ -14,6 +14,18 @@ const meta = name => document.querySelector('meta[name="' + name + '"]')?.conten
 const canonical = () => document.querySelector('link[rel="canonical"]')?.getAttribute('href');
 function navigate(path) { window.history.pushState({}, '', path); fireEvent(window, new PopStateEvent('popstate')); }
 
+test('configured guide chapters keep server metadata after rendering and history changes', () => {
+  const chapter = { path: '/guide/example', heading: '示例指南', title: '示例指南 - 比价', description: '选购示例' };
+  window.history.replaceState({}, '', chapter.path + '?cursor=test#topic');
+  const view = render(<App guidePages={[chapter]} guideContent={<p>示例正文</p>} />);
+  expect(view.container.querySelector('h1')).toHaveTextContent(chapter.heading);
+  expect(document.title).toBe(chapter.title);
+  expect(meta('description')).toBe(chapter.description);
+  expect(canonical()).toBe('https://price.yufu.pub/guide/example');
+  navigate('/guide');
+  expect(canonical()).toBe('https://price.yufu.pub/guide');
+});
+
 test('comparison metadata replaces legacy merchant markup even before quotes finish loading', () => {
   document.head.insertAdjacentHTML('beforeend', '<script id="page-structured-data" type="application/ld+json">'
     + JSON.stringify({ '@type': 'Product', url: 'https://price.yufu.pub/products/42',
