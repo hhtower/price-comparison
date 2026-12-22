@@ -48,19 +48,20 @@ it('shows channel names, raw counts and outbound visitor conversion with a zero 
     { channel: null, channelName: null, visitors: 0, sessions: 0, pageViews: 0, productViews: 0, outboundVisitors: 0 },
   ] } });
   render(<VisitorAnalytics />);
+  await userEvent.click(screen.getByRole('button', { name: '推广渠道' }));
   const panel = await screen.findByRole('region', { name: '渠道对比' });
   const rows = within(panel).getAllByRole('row');
   expect(within(rows[1]).getAllByRole('cell').map(cell => cell.textContent)).toEqual(['社区推广a', '4', '8', '12', '6', '1', '25.0%']);
   expect(within(rows[2]).getAllByRole('cell').map(cell => cell.textContent)).toEqual(['b', '3', '4', '5', '2', '1', '33.3%']);
   expect(within(rows[3]).getAllByRole('cell').map(cell => cell.textContent)).toEqual(['未标记渠道', '0', '0', '0', '0', '0', '0%']);
-  expect(panel).toHaveTextContent('不同渠道的 UV 可能重叠');
-  expect(panel).toHaveTextContent('不代表订单');
-  expect(panel).toHaveTextContent('访问或操作');
+  expect(within(panel).getByRole('columnheader', { name: '独立访客 UV' })).toHaveAttribute('title', expect.stringContaining('跨渠道可重复'));
+  expect(within(panel).getByRole('columnheader', { name: '出站转化率' })).toHaveAttribute('title', expect.stringContaining('不代表订单'));
 });
 
 it.each([undefined, []])('handles absent or empty channel summaries (%s)', async channels => {
   mockAnalytics({ data: { ...summary, ...(channels ? { channels } : {}) } });
   render(<VisitorAnalytics />);
+  await userEvent.click(screen.getByRole('button', { name: '推广渠道' }));
   const panel = await screen.findByRole('region', { name: '渠道对比' });
   expect(within(panel).getByText('所选时段暂无渠道数据')).toBeInTheDocument();
   expect(within(panel).queryByRole('table')).not.toBeInTheDocument();
@@ -69,6 +70,7 @@ it.each([undefined, []])('handles absent or empty channel summaries (%s)', async
 it('shows visit channel codes and treats null and legacy missing values as unmarked', async () => {
   mockAnalytics({ items: [{ ...visit, channel: 'a' }, { ...visit, id: 'two', channel: null }, { ...visit, id: 'legacy' }] });
   render(<VisitorAnalytics />);
+  await userEvent.click(screen.getByRole('button', { name: '访问明细' }));
   const header = await screen.findByRole('columnheader', { name: '渠道' });
   const table = within(header.closest('table'));
   expect(table.getByRole('cell', { name: 'a' })).toBeInTheDocument();
@@ -81,11 +83,13 @@ it('reloads the channel report and visit details for the selected date range', a
   ] }) });
   const user = userEvent.setup();
   render(<VisitorAnalytics />);
+  await userEvent.click(screen.getByRole('button', { name: '推广渠道' }));
   expect(await screen.findByRole('cell', { name: 'week' })).toBeInTheDocument();
   await user.selectOptions(screen.getByLabelText('统计范围'), '30');
   expect(await screen.findByRole('cell', { name: 'month' })).toBeInTheDocument();
   expect(screen.queryByRole('cell', { name: 'week' })).not.toBeInTheDocument();
   expect(fetch).toHaveBeenCalledWith('/api/admin/analytics/summary?days=30&traffic=normal', expect.anything());
+  await user.click(screen.getByRole('button', { name: '访问明细' }));
   expect(fetch).toHaveBeenCalledWith('/api/admin/analytics/visits?days=30&page=1&limit=20&traffic=normal', expect.anything());
 });
 
@@ -94,6 +98,7 @@ it('creates a channel using only its name and copies the server-generated short 
   const user = userEvent.setup();
   const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
   render(<VisitorAnalytics />);
+  await userEvent.click(screen.getByRole('button', { name: '推广渠道' }));
   const panel = await screen.findByRole('region', { name: '渠道管理' });
   expect(within(panel).queryByLabelText('渠道代码')).not.toBeInTheDocument();
   await user.type(within(panel).getByLabelText('渠道名称'), ' 社区推广 ');
@@ -111,10 +116,15 @@ it('renames and toggles a channel without editing its code or deleting its histo
   const fetch = mockAnalytics({ channels: [channel] });
   const user = userEvent.setup();
   render(<VisitorAnalytics />);
+  await userEvent.click(screen.getByRole('button', { name: '推广渠道' }));
   await user.click(await screen.findByRole('button', { name: '改名 a' }));
   const input = screen.getByLabelText('a 新名称');
   await user.clear(input);
   await user.type(input, ' 新社区 ');
+  await user.click(screen.getByRole('button', { name: '数据概览' }));
+  expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '推广渠道' }));
+  expect(await screen.findByLabelText('a 新名称')).toHaveValue(' 新社区 ');
   await user.click(screen.getByRole('button', { name: '保存 a 名称' }));
   expect(await screen.findByRole('cell', { name: '新社区' })).toBeInTheDocument();
   expect(fetch).toHaveBeenCalledWith(endpoint + '/a', expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ name: '新社区', enabled: true }) }));
@@ -134,6 +144,7 @@ it('keeps a visible readonly link when clipboard permission is denied', async ()
   const user = userEvent.setup();
   vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('denied'));
   render(<VisitorAnalytics />);
+  await userEvent.click(screen.getByRole('button', { name: '推广渠道' }));
   await user.click(await screen.findByRole('button', { name: '复制 a 链接' }));
   expect(await screen.findByRole('status')).toHaveTextContent('复制失败，请手动复制');
   expect(screen.getByRole('textbox', { name: 'a 渠道链接' })).toHaveValue(window.location.origin + '/?c=a');
@@ -142,10 +153,13 @@ it('keeps a visible readonly link when clipboard permission is denied', async ()
 it('isolates management load failures from reports and disables writes', async () => {
   mockAnalytics({ failRead: true });
   render(<VisitorAnalytics />);
+  await userEvent.click(screen.getByRole('button', { name: '推广渠道' }));
   const panel = await screen.findByRole('region', { name: '渠道管理' });
   expect(await within(panel).findByRole('alert')).toHaveTextContent('渠道读取失败');
   expect(within(panel).getByRole('button', { name: '创建渠道' })).toBeDisabled();
   expect(await screen.findByRole('region', { name: '渠道对比' })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: '数据概览' }));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(within(screen.getByLabelText('浏览量 PV')).getByText('12')).toBeInTheDocument();
 });
 
@@ -153,6 +167,7 @@ it('retains an unsaved name and the active link after a failed update', async ()
   mockAnalytics({ channels: [channel], failSave: true });
   const user = userEvent.setup();
   render(<VisitorAnalytics />);
+  await userEvent.click(screen.getByRole('button', { name: '推广渠道' }));
   await user.click(await screen.findByRole('button', { name: '改名 a' }));
   await user.clear(screen.getByLabelText('a 新名称'));
   await user.type(screen.getByLabelText('a 新名称'), '待重试名称');
@@ -166,6 +181,7 @@ it('rejects whitespace-only names before creating a channel', async () => {
   const fetch = mockAnalytics();
   const user = userEvent.setup();
   render(<VisitorAnalytics />);
+  await userEvent.click(screen.getByRole('button', { name: '推广渠道' }));
   const input = await screen.findByLabelText('渠道名称');
   await waitFor(() => expect(input).toBeEnabled());
   expect(input).toHaveAttribute('maxlength', '60');
@@ -178,6 +194,7 @@ it('rejects control characters in names without sending a mutation', async () =>
   const fetch = mockAnalytics();
   const user = userEvent.setup();
   render(<VisitorAnalytics />);
+  await userEvent.click(screen.getByRole('button', { name: '推广渠道' }));
   const input = await screen.findByLabelText('渠道名称');
   await waitFor(() => expect(input).toBeEnabled());
   fireEvent.change(screen.getByLabelText('渠道名称'), { target: { value: 'bad\u0001name' } });

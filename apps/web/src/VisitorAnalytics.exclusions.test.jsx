@@ -36,19 +36,23 @@ it('adds and removes exclusions, refreshes reports, and retains the saved list a
   const { fetch } = mockAnalytics();
   const user = userEvent.setup();
   const view = render(<VisitorAnalytics />);
+  await userEvent.click(screen.getByRole('button', { name: '排除 IP' }));
   const panel = await screen.findByRole('region', { name: '排除 IP' });
   expect(await within(panel).findByText('192.0.2.6')).toBeInTheDocument();
   await user.type(within(panel).getByLabelText('要排除的 IP'), '8.8.8.8');
   await user.click(within(panel).getByRole('button', { name: '添加排除' }));
   expect(await within(panel).findByRole('button', { name: '移除 8.8.8.8' })).toBeInTheDocument();
   expect(within(panel).getByLabelText('要排除的 IP')).toHaveValue('');
+  await user.click(screen.getByRole('button', { name: '数据概览' }));
   await waitFor(() => expect(within(screen.getByLabelText('浏览量 PV')).getByText('4')).toBeInTheDocument());
   expect(fetch).toHaveBeenCalledWith(endpoint, expect.objectContaining({ method: 'POST', body: JSON.stringify({ ip: '8.8.8.8' }) }));
   view.unmount();
   render(<VisitorAnalytics />);
+  await userEvent.click(screen.getByRole('button', { name: '排除 IP' }));
   expect(await screen.findByRole('button', { name: '移除 8.8.8.8' })).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: '移除 8.8.8.8' }));
   await waitFor(() => expect(screen.queryByRole('button', { name: '移除 8.8.8.8' })).not.toBeInTheDocument());
+  await user.click(screen.getByRole('button', { name: '数据概览' }));
   await waitFor(() => expect(within(screen.getByLabelText('浏览量 PV')).getByText('5')).toBeInTheDocument());
   expect(fetch).toHaveBeenCalledWith(endpoint + '/8.8.8.8', expect.objectContaining({ method: 'DELETE' }));
 });
@@ -56,6 +60,7 @@ it('adds and removes exclusions, refreshes reports, and retains the saved list a
 it('excludes the server-observed current IP without sending a browser-supplied address', async () => {
   const { fetch } = mockAnalytics({ currentIp: '2001:db8::1' });
   const user = userEvent.setup(); render(<VisitorAnalytics />);
+  await userEvent.click(screen.getByRole('button', { name: '排除 IP' }));
   const button = await screen.findByRole('button', { name: '排除当前 IP' });
   await waitFor(() => expect(button).toBeEnabled());
   expect(screen.getByText(/当前 IP：2001:db8::1/)).toBeInTheDocument();
@@ -72,6 +77,7 @@ it('excludes the server-observed current IP without sending a browser-supplied a
 it('preserves the input and saved list when an exclusion cannot be saved', async () => {
   mockAnalytics({ failSave: true });
   const user = userEvent.setup(); render(<VisitorAnalytics />);
+  await userEvent.click(screen.getByRole('button', { name: '排除 IP' }));
   expect(await screen.findByRole('button', { name: '移除 192.0.2.6' })).toBeInTheDocument();
   await user.type(screen.getByLabelText('要排除的 IP'), '8.8.8.8');
   await user.click(screen.getByRole('button', { name: '添加排除' }));
@@ -85,11 +91,13 @@ it('preserves the input and saved list when an exclusion cannot be saved', async
 it('disables current-IP exclusion when the address is unavailable and blocks editing a failed list', async () => {
   mockAnalytics({ currentIp: null });
   const view = render(<VisitorAnalytics />);
+  await userEvent.click(screen.getByRole('button', { name: '排除 IP' }));
   expect(await screen.findByText(/无法识别当前 IP/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '排除当前 IP' })).toBeDisabled();
   view.unmount();
   mockAnalytics({ failRead: true });
   render(<VisitorAnalytics />);
+  await userEvent.click(screen.getByRole('button', { name: '排除 IP' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('名单读取失败');
   expect(screen.getByRole('button', { name: '添加排除' })).toBeDisabled();
   expect(screen.getByRole('button', { name: '排除当前 IP' })).toBeDisabled();

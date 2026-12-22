@@ -19,12 +19,17 @@ it('shows server-observed IP, geographic and ISP distributions and honest missin
   ] };
   vi.stubGlobal('fetch', vi.fn(async url => json(String(url).includes('/channels') ? { items: [] } : String(url).includes('/excluded-ips') ? exclusions : String(url).includes('/summary') ? geoSummary : geoVisits)));
   render(<VisitorAnalytics />);
-  expect(await screen.findByText('8.8.8.8')).toBeInTheDocument();
-  expect(screen.getByText('2001:4860:4860::8888')).toBeInTheDocument();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole('button', { name: '访客分布' }));
+  expect(screen.getByRole('region', { name: '设备分布' })).toBeVisible();
+  expect(screen.getByRole('region', { name: '浏览器分布' })).toBeVisible();
   expect(within(screen.getByRole('region', { name: '国家 / 地区分布' })).getByText('中国')).toBeInTheDocument();
   expect(within(screen.getByRole('region', { name: '省份分布' })).getByText('中国 / 广东省')).toBeInTheDocument();
   expect(within(screen.getByRole('region', { name: '城市分布' })).getByText('中国 / 广东省 / 深圳市')).toBeInTheDocument();
   expect(within(screen.getByRole('region', { name: '运营商分布' })).getByText('中国电信')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '访问明细' }));
+  expect(await screen.findByText('8.8.8.8')).toBeInTheDocument();
+  expect(screen.getByText('2001:4860:4860::8888')).toBeInTheDocument();
   expect(screen.getByText('未记录 IP')).toBeInTheDocument();
   expect(screen.getByText('归属地暂不可用')).toBeInTheDocument();
   expect(screen.getByText('内网 / 保留地址')).toBeInTheDocument();
@@ -39,6 +44,7 @@ it('ranks features by usage or visitors and displays anonymous visitor activity 
   ] };
   vi.stubGlobal('fetch', vi.fn(async url => json(String(url).includes('/channels') ? { items: [] } : String(url).includes('/excluded-ips') ? exclusions : String(url).includes('/summary') ? data : visits)));
   const user = userEvent.setup(); render(<VisitorAnalytics />);
+  await user.click(screen.getByRole('button', { name: '行为分析' }));
   const features = await screen.findByRole('region', { name: '功能使用排行' });
   for (const name of ['热门搜索词', '零结果搜索词']) {
     const region = screen.getByRole('region', { name });
@@ -63,7 +69,13 @@ it('shows real metrics, accessible charts and paginated visits while date change
   expect(await screen.findByRole('img', { name: '访问趋势：浏览量与独立访客' })).toBeInTheDocument();
   expect(within(screen.getByLabelText('浏览量 PV')).getByText('12')).toBeInTheDocument();
   expect(within(screen.getByLabelText('独立访客 UV')).getByText('5')).toBeInTheDocument();
-  expect(screen.getByText('visitor-')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '数据概览', pressed: true })).toBeVisible();
+  expect(screen.getByRole('region', { name: '页面访问分布' })).toBeVisible();
+  expect(screen.getByRole('region', { name: '访问来源' })).toBeVisible();
+  expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+  expect(calls).toEqual(['/api/admin/analytics/summary?days=7&traffic=normal']);
+  await user.click(screen.getByRole('button', { name: '访问明细' }));
+  expect(await screen.findByText('visitor-')).toBeInTheDocument();
   await user.click(within(screen.getByLabelText('访问明细分页')).getByRole('button', { name: '下一页' }));
   await waitFor(() => expect(calls.some(url => url.includes('page=2'))).toBe(true));
   expect(screen.getByLabelText('流量类型')).toHaveValue('normal');
@@ -72,18 +84,20 @@ it('shows real metrics, accessible charts and paginated visits while date change
   expect(calls.some(url => url.includes('/summary?days=7&traffic=crawler'))).toBe(true);
   await user.selectOptions(screen.getByLabelText('统计范围'), '30');
   await waitFor(() => expect(calls.some(url => url.includes('days=30') && url.includes('page=1') && url.includes('traffic=crawler'))).toBe(true));
+  await user.click(screen.getByRole('button', { name: '数据概览' }));
+  expect(screen.getByLabelText('统计范围')).toHaveValue('30');
+  expect(screen.getByLabelText('流量类型')).toHaveValue('crawler');
 });
 it('shows empty data honestly and permits retry after a failed request', async () => {
   const empty = { ...summary, overview: { pageViews: 0, visitors: 0, sessions: 0, avgActiveMs: 0, actions: 0 }, trend: [], pages: [], devices: [], browsers: [], sources: [], actions: [] };
   let failed = true;
   vi.stubGlobal('fetch', vi.fn(async url => { if (failed) throw new Error('网络不可用'); return json(String(url).includes('/channels') ? { items: [] } : String(url).includes('/excluded-ips') ? exclusions : String(url).includes('/summary') ? empty : { ...visits, items: [], total: 0 }); }));
   const user = userEvent.setup(); render(<VisitorAnalytics />);
-  const alerts = await screen.findAllByRole('alert');
-  expect(alerts).toHaveLength(2);
-  for (const alert of alerts) expect(alert).toHaveTextContent('网络不可用');
+  expect(await screen.findByRole('alert')).toHaveTextContent('网络不可用');
   failed = false; await user.click(screen.getByRole('button', { name: '重试' }));
+  expect(await screen.findByLabelText('浏览量 PV')).toHaveTextContent('0');
+  await user.click(screen.getByRole('button', { name: '访问明细' }));
   expect(await screen.findByText('所选时段暂无访问记录')).toBeInTheDocument();
-  expect(within(screen.getByLabelText('浏览量 PV')).getByText('0')).toBeInTheDocument();
 });
 
 it('shows reference usage and distinguishes popular billing periods using the published catalog', async () => {
@@ -98,6 +112,7 @@ it('shows reference usage and distinguishes popular billing periods using the pu
   vi.stubGlobal('fetch', vi.fn(async url => json(String(url).includes('/channels') ? { items: [] } : String(url).includes('/excluded-ips') ? exclusions : String(url).includes('/summary') ? data
     : String(url).includes('/official-reference/catalog') ? { apps: [{ id: '6448311069', plans: [{ id: monthly, name: 'ChatGPT Plus', period: 'P1M' }, { id: yearly, name: 'ChatGPT Plus', period: 'P1Y' }] }] } : visits)));
   render(<VisitorAnalytics />);
+  await userEvent.click(screen.getByRole('button', { name: '行为分析' }));
   const reference = await screen.findByRole('region', { name: '官网正价参考使用情况' });
   expect(within(reference).getByLabelText('打开次数')).toHaveTextContent('8');
   expect(within(reference).getByLabelText('使用访客')).toHaveTextContent('3');
@@ -116,6 +131,7 @@ it('keeps reference counts readable when current catalog labels cannot be loaded
     return json(String(url).includes('/channels') ? { items: [] } : String(url).includes('/excluded-ips') ? exclusions : String(url).includes('/summary') ? data : visits);
   }));
   render(<VisitorAnalytics />);
+  await userEvent.click(screen.getByRole('button', { name: '行为分析' }));
   const reference = await screen.findByRole('region', { name: '官网正价参考使用情况' });
   expect(within(reference).getByLabelText('打开次数')).toHaveTextContent('1');
   expect(within(reference).getByText('SKU 6744120541')).toBeInTheDocument();

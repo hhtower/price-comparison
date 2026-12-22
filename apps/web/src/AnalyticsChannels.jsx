@@ -39,7 +39,6 @@ export default function AnalyticsChannels({ resource, onChange }) {
   }
   return <section className="analytics-panel analytics-channels" aria-label="渠道管理" aria-busy={pending || loading}>
     <h2>渠道管理</h2>
-    <p className="analytics-footnote">填写名称即可创建渠道，系统自动生成代码和推广链接。代码创建后保持不变；停用仅影响新访问，历史统计保留。</p>
     <form className="analytics-channel-form" onSubmit={event => { event.preventDefault(); void save(null, name); }}>
       <label>渠道名称<input value={name} onChange={event => setName(event.target.value)} maxLength={60} required disabled={busy} /></label>
       <button type="submit" className="outline-button" disabled={busy || !name.trim()}>创建渠道</button>
@@ -58,10 +57,10 @@ export default function AnalyticsChannels({ resource, onChange }) {
             <button type="button" className="outline-button" onClick={() => setEditing(null)} disabled={busy}>取消</button>
           </form> : channel.name}</td>
           <td><code>{channel.code}</code></td><td>{channel.enabled ? '已启用' : '已停用'}</td>
-          <td>{channel.enabled ? <div className="analytics-channel-link"><input aria-label={channel.code + ' 渠道链接'} value={link} readOnly onFocus={event => event.target.select()} /><button type="button" className="outline-button" aria-label={'复制 ' + channel.code + ' 链接'} onClick={() => void copy(link)} disabled={busy}>复制链接</button></div> : <span className="analytics-muted">已停用，不再归因新访问</span>}</td>
+          <td>{channel.enabled ? <div className="analytics-channel-link"><input aria-label={channel.code + ' 渠道链接'} value={link} readOnly onFocus={event => event.target.select()} /><button type="button" className="outline-button" aria-label={'复制 ' + channel.code + ' 链接'} onClick={() => void copy(link)} disabled={busy}>复制链接</button></div> : <span className="analytics-muted">—</span>}</td>
           <td><div className="analytics-channel-actions"><button type="button" className="outline-button" aria-label={'改名 ' + channel.code} disabled={busy || editing !== null} onClick={() => { setEditing(channel.code); setDraftName(channel.name); setError(''); }}>改名</button><button type="button" className="outline-button" aria-label={(channel.enabled ? '停用 ' : '启用 ') + channel.code} disabled={busy || editing !== null} onClick={() => void save(channel, channel.name, !channel.enabled)}>{channel.enabled ? '停用' : '启用'}</button></div></td>
         </tr>;
       })}</tbody>
-    </table></div> : !resource.error && <p className="analytics-muted">暂无渠道，请先创建渠道。</p>}
+    </table></div> : !resource.error && <p className="analytics-muted">暂无渠道</p>}
   </section>;
 }
