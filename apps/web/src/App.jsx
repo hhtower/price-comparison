@@ -41,7 +41,7 @@ function currentRoute(guidePages) {
   return 'public';
 }
 
-export default function App({ catalogPage, mcp, guideContent, guideTopics, guidePages }) {
+export default function App({ catalogPage, mcp, guideContent, guideTopics, guidePages, guideHeading }) {
   const [current, setRoute] = useState(() => currentRoute(guidePages));
   const guide = typeof current === 'object' ? current : undefined;
   const route = guide ? 'guide' : current;
@@ -69,7 +69,7 @@ export default function App({ catalogPage, mcp, guideContent, guideTopics, guide
   const invalidProductRoute = route.startsWith('/products/') && (!productRoute || membershipKind !== undefined && !MEMBERSHIP_GROUPS.includes(membershipKind));
   return <>
     {route === 'guide' ? <Suspense fallback={<main role="status">正在加载选购指南…</main>}>
-      <PurchaseGuidePage key={guide?.path} heading={guide?.heading} catalogPath={catalogPage?.path}>{guideContent}</PurchaseGuidePage>
+      <PurchaseGuidePage heading={guideHeading ?? guide?.heading} catalogPath={catalogPage?.path}>{guideContent}</PurchaseGuidePage>
     </Suspense> : route === 'tools' ? <QualityToolsPage referenceRef={setReferenceTarget} />
       : <GuideTopicsContext.Provider value={guideTopics}>
         <PublicPage catalogPage={catalog} productId={route.startsWith('/products/') ? productRoute?.[1] || route.slice('/products/'.length) : undefined} membershipKind={membershipKind} invalidProductRoute={invalidProductRoute} onPlatformChange={setCatalogPlatform} onProductChange={setCatalogProduct} assistantEnabled={assistantEnabled} referenceRef={setReferenceTarget} />

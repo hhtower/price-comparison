@@ -22,8 +22,15 @@ test('configured guide chapters keep server metadata after rendering and history
   expect(document.title).toBe(chapter.title);
   expect(meta('description')).toBe(chapter.description);
   expect(canonical()).toBe('https://price.yufu.pub/guide/example');
+  const content = view.container.querySelector('main');
   navigate('/guide');
   expect(canonical()).toBe('https://price.yufu.pub/guide');
+  expect(view.container.querySelector('main')).toBe(content);
+  expect(content.querySelector('h1')).toHaveTextContent('选购指南');
+  view.rerender(<App guideHeading="选购图解" guidePages={[chapter]} guideContent={<p>示例正文</p>} />);
+  navigate(chapter.path);
+  expect(content.querySelector('h1')).toHaveTextContent('选购图解');
+  expect(document.title).toBe(chapter.title);
 });
 
 test('comparison metadata replaces legacy merchant markup even before quotes finish loading', () => {
