@@ -6,6 +6,16 @@ import PurchaseGuide from './PurchaseGuide.jsx';
 import { PURCHASE_GUIDE_CONTENT, PURCHASE_GUIDE_FIELDS, PURCHASE_GUIDE_GROUPS } from '@price-comparison/catalog/purchase-guide-content';
 
 afterEach(() => { cleanup(); window.history.replaceState({}, '', '/'); });
+test.each([['/market?q=test', '/market?q=test'], ['https://example.org/', '/']])('custom guide layouts receive a checked return path for %s', (source, expected) => {
+  window.history.replaceState({}, '', `/guide?returnTo=${encodeURIComponent(source)}#term`);
+  render(<App catalogPage={{ path: '/market' }} guideContent={({ returnHref }) => <main>
+    <a href={returnHref}>返回</a><details><summary>说明</summary><p id="term">术语</p></details>
+  </main>} />);
+  expect(screen.getByRole('main')).toBeVisible();
+  expect(screen.getByRole('link')).toHaveAttribute('href', expected);
+  expect(screen.getByText('术语')).toBeVisible();
+});
+
 test('custom guide content preserves nested term links and the product return path', () => {
   window.history.replaceState({}, '', '/guide?returnTo=%2Fproducts%2F42#duration');
   render(<App guideContent={<><h2>快速选购</h2><details><summary>完整定义</summary><PurchaseGuide full /></details></>} />);

@@ -19,6 +19,7 @@ export default function PurchaseGuidePage({ children, catalogPath, heading = gui
     window.addEventListener('hashchange', revealAnchor);
     return () => window.removeEventListener('hashchange', revealAnchor);
   }, []);
+  if (typeof children === 'function') return children({ returnHref });
   return <main className="seo-document purchase-guide-page">
     <header className="product-page-heading guide-page-heading">
       <h1>{heading}</h1>
