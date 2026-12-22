@@ -6,6 +6,14 @@ import PurchaseGuide from './PurchaseGuide.jsx';
 import { PURCHASE_GUIDE_CONTENT, PURCHASE_GUIDE_FIELDS, PURCHASE_GUIDE_GROUPS } from '@price-comparison/catalog/purchase-guide-content';
 
 afterEach(() => { cleanup(); window.history.replaceState({}, '', '/'); });
+
+test('延迟加载的指南在内容就绪前保留自定义页面布局', () => {
+  window.history.replaceState({}, '', '/guide');
+  const Deferred = React.lazy(() => new Promise(() => {}));
+  render(<App guideFallback={<main role="status" aria-label="选购指南占位" />} guideContent={<Deferred />} />);
+  expect(screen.getByRole('status', { name: '选购指南占位' })).toBeVisible();
+});
+
 test.each([['/market?q=test', '/market?q=test'], ['https://example.org/', '/']])('custom guide layouts receive a checked return path for %s', (source, expected) => {
   window.history.replaceState({}, '', `/guide?returnTo=${encodeURIComponent(source)}#term`);
   render(<App catalogPage={{ path: '/market' }} guideContent={({ returnHref }) => <main>

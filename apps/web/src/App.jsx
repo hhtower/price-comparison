@@ -41,7 +41,7 @@ function currentRoute(guidePages) {
   return 'public';
 }
 
-export default function App({ catalogPage, mcp, guideContent, guideTopics, guidePages, guideHeading }) {
+export default function App({ catalogPage, mcp, guideContent, guideFallback, guideTopics, guidePages, guideHeading }) {
   const [current, setRoute] = useState(() => currentRoute(guidePages));
   const guide = typeof current === 'object' ? current : undefined;
   const route = guide ? 'guide' : current;
@@ -68,7 +68,7 @@ export default function App({ catalogPage, mcp, guideContent, guideTopics, guide
   const membershipKind = productRoute?.[2];
   const invalidProductRoute = route.startsWith('/products/') && (!productRoute || membershipKind !== undefined && !MEMBERSHIP_GROUPS.includes(membershipKind));
   return <>
-    {route === 'guide' ? <Suspense fallback={<main role="status">正在加载选购指南…</main>}>
+    {route === 'guide' ? <Suspense fallback={guideFallback ?? <main className="route-state" role="status">正在加载选购指南…</main>}>
       <PurchaseGuidePage heading={guideHeading ?? guide?.heading} catalogPath={catalogPage?.path}>{guideContent}</PurchaseGuidePage>
     </Suspense> : route === 'tools' ? <QualityToolsPage referenceRef={setReferenceTarget} />
       : <GuideTopicsContext.Provider value={guideTopics}>

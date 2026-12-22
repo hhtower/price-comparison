@@ -21,6 +21,13 @@ async function reachCatalogEnd() {
   await act(async () => virtualListEvents.endReached());
 }
 
+test('商品详情首屏等待时保留返回入口并使用行情骨架', () => {
+  vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
+  render(<PublicPage productId="42" />);
+  expect(screen.getByRole('link', { name: '返回' })).toBeVisible();
+  expect(screen.getByRole('status', { name: '正在加载商品' })).toHaveClass('catalog-skeleton');
+});
+
 test('append loading has a status, preserves products and ends without visible pagination', async () => {
   let resolveNext;
   vi.stubGlobal('fetch', vi.fn(async input => {
