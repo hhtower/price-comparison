@@ -7,6 +7,19 @@ import { PURCHASE_GUIDE_CONTENT, PURCHASE_GUIDE_FIELDS, PURCHASE_GUIDE_GROUPS } 
 
 afterEach(() => { cleanup(); window.history.replaceState({}, '', '/'); });
 
+vi.mock('./AssistantWidget.jsx', () => ({ default: ({ starterSubject }) => <aside>{starterSubject}</aside> }));
+
+test('自定义指南可更新助手推荐主题，离开指南后不带入其他页面', () => {
+  history.replaceState({}, '', '/guide');
+  render(<App guideContent={({ onAssistantSubjectChange }) =>
+    <button onClick={() => onAssistantSubjectChange('个人订阅')}>选择需求</button>} />);
+  fireEvent.click(screen.getByRole('button', { name: '选择需求' }));
+  expect(screen.getByRole('complementary')).toHaveTextContent('个人订阅');
+  history.replaceState({}, '', '/tools');
+  fireEvent(window, new PopStateEvent('popstate'));
+  expect(screen.getByRole('complementary')).toBeEmptyDOMElement();
+});
+
 test('延迟加载的指南在内容就绪前保留自定义页面布局', () => {
   window.history.replaceState({}, '', '/guide');
   const Deferred = React.lazy(() => new Promise(() => {}));

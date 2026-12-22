@@ -4,7 +4,7 @@ import PurchaseGuide from './PurchaseGuide.jsx';
 import { purchaseGuideReturnHref } from './purchase-guide-navigation.js';
 import { PURCHASE_GUIDE_CONTENT as guide } from '@price-comparison/catalog/purchase-guide-content';
 
-export default function PurchaseGuidePage({ children, catalogPath, heading = guide.title }) {
+export default function PurchaseGuidePage({ children, catalogPath, heading = guide.title, onAssistantSubjectChange }) {
   usePageAnalytics('guide');
   const returnHref = purchaseGuideReturnHref(catalogPath);
   useEffect(() => {
@@ -19,7 +19,7 @@ export default function PurchaseGuidePage({ children, catalogPath, heading = gui
     window.addEventListener('hashchange', revealAnchor);
     return () => window.removeEventListener('hashchange', revealAnchor);
   }, []);
-  if (typeof children === 'function') return children({ returnHref });
+  if (typeof children === 'function') return children({ returnHref, onAssistantSubjectChange });
   return <main className="seo-document purchase-guide-page">
     <header className="product-page-heading guide-page-heading">
       <h1>{heading}</h1>

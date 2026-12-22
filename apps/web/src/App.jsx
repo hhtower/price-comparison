@@ -50,6 +50,7 @@ export default function App({ catalogPage, mcp, guideContent, guideFallback, gui
   const [referenceTarget, setReferenceTarget] = useState(null);
   const [catalogPlatform, setCatalogPlatform] = useState(() => new URLSearchParams(window.location.search).get('platform'));
   const [catalogProduct, setCatalogProduct] = useState(null);
+  const [guideSubject, setGuideSubject] = useState(null);
   useEffect(() => {
     const onPopState = () => setRoute(currentRoute(guidePages));
     window.addEventListener('popstate', onPopState);
@@ -69,12 +70,12 @@ export default function App({ catalogPage, mcp, guideContent, guideFallback, gui
   const invalidProductRoute = route.startsWith('/products/') && (!productRoute || membershipKind !== undefined && !MEMBERSHIP_GROUPS.includes(membershipKind));
   return <>
     {route === 'guide' ? <Suspense fallback={guideFallback ?? <main className="route-state" role="status">正在加载选购指南…</main>}>
-      <PurchaseGuidePage heading={guideHeading ?? guide?.heading} catalogPath={catalogPage?.path}>{guideContent}</PurchaseGuidePage>
+      <PurchaseGuidePage heading={guideHeading ?? guide?.heading} catalogPath={catalogPage?.path} onAssistantSubjectChange={setGuideSubject}>{guideContent}</PurchaseGuidePage>
     </Suspense> : route === 'tools' ? <QualityToolsPage referenceRef={setReferenceTarget} />
       : <GuideTopicsContext.Provider value={guideTopics}>
         <PublicPage catalogPage={catalog} productId={route.startsWith('/products/') ? productRoute?.[1] || route.slice('/products/'.length) : undefined} membershipKind={membershipKind} invalidProductRoute={invalidProductRoute} onPlatformChange={setCatalogPlatform} onProductChange={setCatalogProduct} assistantEnabled={assistantEnabled} referenceRef={setReferenceTarget} />
       </GuideTopicsContext.Provider>}
     {route !== 'guide' && !catalog && <OfficialReference target={referenceTarget} />}
-    <AssistantWidget catalogPlatform={route === 'public' ? catalogPlatform : null} starterSubject={catalogProduct} onEnabledChange={setAssistantEnabled} />
+    <AssistantWidget catalogPlatform={route === 'public' ? catalogPlatform : null} starterSubject={route === 'guide' ? guideSubject : catalogProduct} onEnabledChange={setAssistantEnabled} />
   </>;
 }
