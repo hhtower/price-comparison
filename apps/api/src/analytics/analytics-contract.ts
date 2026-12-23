@@ -12,7 +12,12 @@ export const ANALYTICS_ACTIONS = { search: '商品搜索', filter: '筛选商品
 export const PAGE_ACTIONS = { catalog: ['search', 'filter', 'product_view', 'product_detail', 'outbound', 'shop_submit', 'report_submit', ...referenceActions, ...assistantActions], tools_ai: ['ai_test', ...referenceActions, ...assistantActions], tools_ip: ['ip_test', ...referenceActions, ...assistantActions], guide: assistantActions, assistant: assistantActions } as const;
 export const ANALYTICS_DEVICES = { desktop: '桌面', mobile: '手机', tablet: '平板' } as const;
 export const ANALYTICS_BROWSERS = { chrome: 'Chrome', edge: 'Edge', firefox: 'Firefox', safari: 'Safari', other: '其他' } as const;
-export const ANALYTICS_SOURCES = { direct: '直接访问', internal: '站内跳转', external: '外部来源' } as const;
+export const ANALYTICS_SOURCES = {
+  direct: '直接访问', internal: '站内跳转', external: '其他外部来源',
+  google: 'Google', bing: 'Bing', baidu: '百度', duckduck: 'DuckDuckGo', sogou: '搜狗',
+  chatgpt: 'ChatGPT', gemini: 'Gemini', claude: 'Claude', perplex: 'Perplexity', deepseek: 'DeepSeek',
+  doubao: '豆包', kimi: 'Kimi', yuanbao: '元宝', grok: 'Grok', copilot: 'Copilot',
+} as const;
 export function validAnalyticsChannel(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 32 && /^[a-z0-9]/.test(value) && !/[^a-z0-9_-]/.test(value);
 }

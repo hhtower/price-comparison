@@ -61,16 +61,16 @@ function organizationSchema(origin: string) {
 }
 
 function websiteSchema(origin: string) {
-  return { '@type': 'WebSite', '@id': origin + '/#website', url: origin + '/', name: SITE_NAME, inLanguage: 'zh-CN',
+  return { '@type': 'WebSite', '@id': origin + '/#website', url: origin + '/', name: SITE_NAME, alternateName: '拾价', inLanguage: 'zh-CN',
     description: PAGE_METADATA.public.description,
     publisher: { '@id': origin + '/#organization' } };
 }
 
-function breadcrumbSchema(origin: string, path: string, title: string) {
+function breadcrumbSchema(origin: string, path: string, title: string, lang = 'zh-CN') {
   if (path === '/' || path.startsWith('/?')) return null;
   const label = title.replace(' - ' + SITE_NAME, '');
   return { '@type': 'BreadcrumbList', '@id': origin + path + '#breadcrumb', itemListElement: [
-    { '@type': 'ListItem', position: 1, name: '首页', item: origin + '/' },
+    { '@type': 'ListItem', position: 1, name: lang === 'en' ? 'Home' : '首页', item: origin + '/' },
     { '@type': 'ListItem', position: 2, name: label, item: origin + path.split('?')[0] },
   ] };
 }
@@ -101,16 +101,16 @@ export function productPageSchema(product: Pick<PublicCatalogProduct, 'id' | 'na
 }
 
 export function pageSchema(kind: PageKind, origin: string,
-  page: { path: string; title: string; description: string; faq?: Faq } = PAGE_METADATA[kind]): Record<string, unknown> | null {
+  page: { path: string; title: string; description: string; faq?: Faq; lang?: 'zh-CN' | 'en' } = PAGE_METADATA[kind]): Record<string, unknown> | null {
   if (kind === 'admin' || kind === 'assistant') return null;
-  const breadcrumb = breadcrumbSchema(origin, page.path, page.title);
+  const breadcrumb = breadcrumbSchema(origin, page.path, page.title, page.lang);
   return {
     '@context': 'https://schema.org',
     '@graph': [
       organizationSchema(origin),
       websiteSchema(origin),
       { '@type': kind === 'public' ? 'CollectionPage' : 'WebPage', '@id': origin + page.path + '#webpage',
-        url: origin + page.path, name: page.title, description: page.description, inLanguage: 'zh-CN',
+        url: origin + page.path, name: page.title, description: page.description, inLanguage: page.lang ?? 'zh-CN',
         isPartOf: { '@id': origin + '/#website' }, ...(breadcrumb ? { breadcrumb: { '@id': breadcrumb['@id'] } } : {}) },
       ...(breadcrumb ? [breadcrumb] : []),
       ...(page.faq?.length ? [faqSchema(origin, page.path, page.faq)] : []),

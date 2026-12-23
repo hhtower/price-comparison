@@ -14,6 +14,21 @@ afterEach(() => {
   vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers();
 });
 
+it.each([
+  ['https://www.google.com.hk/search?q=secret', 'google'], ['https://cn.bing.com/', 'bing'],
+  ['https://m.baidu.com/', 'baidu'], ['https://chatgpt.com/c/secret', 'chatgpt'],
+  ['https://gemini.google.com/app/secret', 'gemini'], ['https://www.perplexity.ai/', 'perplex'],
+  ['https://chat.deepseek.com/', 'deepseek'], ['https://claude.ai/', 'claude'],
+  ['https://chatgpt.com.example.net/', 'external'], ['https://notbaidu.com/', 'external'],
+  ['https://mail.google.com/', 'external'], [location.origin + '/guide', 'internal'], ['', 'direct'],
+])('classifies %s without reporting the referrer', (referrer, source) => {
+  vi.spyOn(document, 'referrer', 'get').mockReturnValue(referrer);
+  history.replaceState({}, '', '/?c=abc');
+  stop = createVisitTracker().start('catalog');
+  expect(payloads()[0]).toMatchObject({ source, channel: 'abc' });
+  expect(fetch.mock.calls[0][1].body).not.toMatch(/https?:|secret/);
+});
+
 it('keeps a short channel through navigation and reload without collecting other URL fields', () => {
   history.replaceState({}, '', '/?c=a&token=private');
   const tracker = createVisitTracker(); stop = tracker.start('catalog');

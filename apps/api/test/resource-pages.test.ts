@@ -24,7 +24,8 @@ function catalog(): ReferenceCatalog {
     })),
   };
 }
-function setup(t: { after: (fn: () => Promise<void>) => void }, getOfficialReference?: () => Promise<ReferenceCatalog>, catalogPath?: string) {
+function setup(t: { after: (fn: () => Promise<void>) => void }, getOfficialReference?: () => Promise<ReferenceCatalog>, catalogPath?: string,
+  getReportPaths?: () => Promise<string[]>) {
   const adapter = new FastifyAdapter();
   registerPublicPages(adapter, {
     template, siteUrl: origin,
@@ -33,6 +34,7 @@ function setup(t: { after: (fn: () => Promise<void>) => void }, getOfficialRefer
     getProducts: async () => ({ items: [{ id: '42', name: 'ChatGPT Plus', platform: 'openai', kind: '账号与订阅' }] }),
     getProduct: async id => ({ id, name: 'ChatGPT Plus', platform: 'openai', kind: '账号与订阅' }),
     ...(getOfficialReference ? { getOfficialReference } : {}),
+    ...(getReportPaths ? { getReportPaths } : {}),
   });
   const server = adapter.getInstance();
   t.after(() => server.close());
@@ -41,6 +43,22 @@ function setup(t: { after: (fn: () => Promise<void>) => void }, getOfficialRefer
 const staticPaths = ['/resources', '/resources/methodology', '/resources/price-history', '/resources/checkout-price', '/resources/quote-comparison'];
 const pricePaths = ['/resources/prices/chatgpt', '/resources/prices/claude', '/resources/prices/gemini'];
 const paths = [...staticPaths, ...pricePaths];
+
+test('report discovery is optional, internal and isolated from existing page requests', async t => {
+  let reads = 0;
+  const server = setup(t, async () => catalog(), '/market', async () => {
+    if (reads++) throw Error('offline');
+    return ['/reports', '/reports', '/reports/history/42', '/en/reports', '//other', '/reports/../admin', '/admin'];
+  });
+  assert.match((await server.inject('/resources')).body, /href="\/reports"/);
+  assert.doesNotMatch((await server.inject('/')).body, /href="\/reports"/);
+  assert.equal(reads, 0);
+  const map = (await server.inject('/sitemap.xml')).body;
+  assert.equal(map.match(/\/reports</g)?.length, 2);
+  assert.match(map, /\/reports\/history\/42</);
+  assert.doesNotMatch(map, /admin|other/);
+  assert.match((await server.inject('/sitemap.xml')).body, /resources\/prices\/chatgpt/);
+});
 
 test('resource navigation uses the configured catalog and works without scripts', async t => {
   const server = setup(t, async () => catalog(), '/offers');

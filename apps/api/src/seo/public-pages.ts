@@ -20,6 +20,7 @@ export interface PublicPagesOptions {
   readonly getCatalog: (input?: CatalogQueryInput) => Promise<CatalogPage>;
   readonly getProducts: () => Promise<PublicCatalogProducts>;
   readonly getSitemapFeatures?: () => Promise<readonly { id: string; feature: MembershipGroup }[]>;
+  readonly getReportPaths?: () => Promise<readonly string[]>;
   readonly getProduct: (id: string) => Promise<PublicCatalogProduct | null>;
   readonly getOfficialReference?: () => Promise<ReferenceCatalog>;
 }
@@ -122,7 +123,7 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
   const guidePaths = ['/guide', ...guides.map(page => page.path)];
   const origin = siteOrigin(options.siteUrl);
   const resourceSitemap = options.getOfficialReference
-    ? registerResourcePages(adapter, origin, options.getOfficialReference, options.catalogPage?.path) : undefined;
+    ? registerResourcePages(adapter, origin, options.getOfficialReference, options.catalogPage?.path, Boolean(options.getReportPaths)) : undefined;
   const excluded = ['/api/', '/v1/', '/metrics', '/ready', '/health'];
   // React replaces the server HTML and needs these public read endpoints to render.
   // Exact/path-query rules avoid accidentally allowing similarly prefixed private routes.
@@ -153,6 +154,14 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
           }
         } catch { request.log.warn('product feature sitemap unavailable'); }
       }
+      const reports = new Set<string>();
+      if (options.getReportPaths) {
+        try {
+          for (const path of await options.getReportPaths()) {
+            if (/^\/(?:en\/)?reports(?:\/[a-z0-9-]+)*$/u.test(path)) reports.add(path);
+          }
+        } catch { request.log.warn('report sitemap unavailable'); }
+      }
       let resources: readonly string[] = [];
       if (resourceSitemap) {
         try { resources = await resourceSitemap(); }
@@ -163,7 +172,7 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
       }
       return reply.type('application/xml; charset=utf-8').header('Cache-Control', 'no-cache')
         .send('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-          + ['/', ...catalogPaths, '/tools', ...guidePaths, ...products.items.map(product => productPagePath(product.id)), ...features, ...resources]
+          + ['/', ...catalogPaths, '/tools', ...guidePaths, ...products.items.map(product => productPagePath(product.id)), ...features, ...resources, ...reports]
             .map(path => '<url><loc>' + escapeHtml(origin + path) + '</loc></url>').join('') + '</urlset>');
     } catch {
       request.log.warn('public product sitemap unavailable');

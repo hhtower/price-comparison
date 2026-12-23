@@ -53,37 +53,46 @@ const indexPage = { path: '/resources', title: 'AI 订阅价格与选购资料',
 const methodPage = { path: '/resources/methodology', title: 'AI 订阅报价怎么看：价格、期限与质保口径',
   description: '理解 AI 订阅的标价、结算价、预估价和起订量，区分期限、交付方式、订阅保障与使用保障，核对来源和采集时间。' };
 
-function renderDocument({ origin, catalogPath }: { origin: string; catalogPath: string | undefined }, page: typeof indexPage, content: string, noindex = false): string {
+export function renderDocument({ origin, catalogPath }: { origin: string; catalogPath: string | undefined },
+  page: typeof indexPage & { lang?: 'zh-CN' | 'en'; alternate?: string }, content: string, noindex = false): string {
   const title = page.title + ' - ' + SITE_NAME;
   const url = origin + page.path;
   const schema = noindex ? null : pageSchema('guide', origin, { ...page, title });
-  return '<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8">'
+  const english = page.lang === 'en';
+  const alternate = page.alternate && !noindex ? origin + page.alternate : null;
+  return `<!doctype html><html lang="${english ? 'en' : 'zh-CN'}"><head><meta charset="UTF-8">`
+    + (alternate ? `<link rel="alternate" hreflang="zh-CN" href="${html(english ? alternate : url)}">`
+      + `<link rel="alternate" hreflang="en" href="${html(english ? url : alternate)}">` : '')
     + '<meta name="viewport" content="width=device-width, initial-scale=1">'
     + '<title>' + html(title) + '</title><meta name="description" content="' + html(page.description) + '">'
     + '<meta name="robots" content="' + (noindex ? 'noindex, follow' : 'index, follow, max-image-preview:large') + '">'
     + '<link rel="canonical" href="' + html(url) + '"><link rel="icon" type="image/png" href="/assets/favicon.png">'
     + '<link rel="stylesheet" href="/assets/resources.css">'
-    + '<meta property="og:type" content="website"><meta property="og:locale" content="zh_CN">'
+    + `<meta property="og:type" content="website"><meta property="og:locale" content="${english ? 'en_US' : 'zh_CN'}">`
     + '<meta property="og:site_name" content="' + html(SITE_NAME) + '"><meta property="og:title" content="' + html(title) + '">'
     + '<meta property="og:description" content="' + html(page.description) + '"><meta property="og:url" content="' + html(url) + '">'
     + '<meta name="twitter:card" content="summary"><meta name="twitter:title" content="' + html(title) + '">'
     + '<meta name="twitter:description" content="' + html(page.description) + '">'
     + (schema ? '<script type="application/ld+json">' + JSON.stringify(schema).replace(/</gu, '\\u003c') + '</script>' : '')
-    + '</head><body class="resource-document"><a class="skip-link" href="#content">跳到正文</a>'
+    + `</head><body class="resource-document"><a class="skip-link" href="#content">${english ? 'Skip to content' : '跳到正文'}</a>`
     + '<header class="resource-header"><a class="resource-brand" href="/"><img src="/assets/favicon.png" width="43" height="43" alt="">'
-    + html(SITE_NAME) + '</a><nav aria-label="主导航"><a href="/">首页</a>'
+    + html(SITE_NAME) + (english ? '</a><nav aria-label="Main"><a href="/">Home</a>'
+      + (catalogPath ? `<a href="${html(catalogPath)}">Market (ZH)</a>` : '') + '</nav></header>'
+      + '<main id="content" class="resource-main">' : '</a><nav aria-label="主导航"><a href="/">首页</a>'
     + (catalogPath ? `<a href="${html(catalogPath)}">商品行情</a>` : '')
-    + '<a href="/guide">选购指南</a><a href="/resources" aria-current="true">比价资料</a></nav></header>'
+    + '<a href="/guide">选购指南</a><a href="/resources"' + (page.path.startsWith('/resources') ? ' aria-current="true"' : '') + '>比价资料</a></nav></header>'
     + '<main id="content" class="resource-main"><nav class="resource-nav" aria-label="资料导航"><a href="/resources"'
     + (page.path === '/resources' ? ' aria-current="page"' : '') + '>价格与选购资料</a><a href="/resources/methodology"'
-    + (page.path === '/resources/methodology' ? ' aria-current="page"' : '') + '>报价口径</a></nav>'
+    + (page.path === '/resources/methodology' ? ' aria-current="page"' : '') + '>报价口径</a></nav>')
+    + (alternate ? `<a href="${html(alternate)}" lang="${english ? 'zh-CN' : 'en'}">${english ? '简体中文' : 'English'}</a>` : '')
     + '<div class="resource-heading"><h1>' + html(page.title) + '</h1><p>' + html(page.description) + '</p></div>'
-    + content + '</main><footer class="resource-footer"><div><strong>继续比较商铺报价</strong>'
+    + content + (english ? '</main><footer class="resource-footer"><a class="home-link" href="/">Compare prices (ZH)</a></footer></body></html>'
+      : '</main><footer class="resource-footer"><div><strong>继续比较商铺报价</strong>'
     + '<p>按套餐、交付方式、期限和售后筛选；成交前请回到来源商铺确认。</p></div>'
-    + '<a class="home-link" href="/">进入比价首页</a></footer></body></html>';
+    + '<a class="home-link" href="/">进入比价首页</a></footer></body></html>');
 }
 
-function indexContent(): string {
+function indexContent(reports: boolean): string {
   return '<section class="resource-panel"><h2>官方订阅地区价</h2><p>先了解官方订阅的价格和购买条件，再按同一套餐比较第三方报价。'
     + '以下资料来自已发布的官方页面观测，按订阅方案和计费周期分别展示，不代表所有渠道或所有地区。</p><div class="resource-cards">'
     + platforms.map(platform => '<a class="resource-card" href="' + platform.path + '"><strong>' + html(platform.name)
@@ -97,7 +106,8 @@ function indexContent(): string {
     + '<section class="resource-panel"><h2>比价实例</h2><div class="resource-cards">'
     + guides.map(page => `<a class="resource-card" href="${page.path}"><strong>${html(page.title)}</strong><span>${html(page.description)}</span></a>`).join('')
     + '</div></section><section class="resource-panel"><h2>这些资料能帮助你做什么？</h2><p>'
-    + html(SITE_NAME) + '提供 AI 订阅与账号的价格信息。你可以先读这里的官方价与比较方法，再进入首页搜索商品、比较商铺和查看价格走势。'
+    + html(SITE_NAME) + '提供 AI 订阅与账号的价格信息。你可以先读这里的官方价与比较方法，再进入首页搜索商品、比较商铺和'
+    + (reports ? '<a href="/reports">查看价格走势</a>' : '查看价格走势') + '。'
     + '官方地区价不是第三方商铺的成交承诺，本站不销售商品、不代收货款，也不提供交易担保。</p></section>';
 }
 
@@ -191,7 +201,7 @@ function priceContent(catalog: ReferenceCatalog, plans: ReferenceCatalogPlan[]):
 }
 
 export function registerResourcePages(adapter: FastifyAdapter, origin: string,
-  getReference: () => Promise<ReferenceCatalog>, catalogPath?: string): () => Promise<string[]> {
+  getReference: () => Promise<ReferenceCatalog>, catalogPath?: string, reports = false): () => Promise<string[]> {
   const site = { origin, catalogPath };
   const server = adapter.getInstance();
   const cache = new Cache({ stores: [createMemoryStore(60_000, 1)], ttl: 60_000, maxBytes: 2 * 1024 * 1024 });
@@ -204,7 +214,7 @@ export function registerResourcePages(adapter: FastifyAdapter, origin: string,
       + '</dl><p><a href="/guide">查看选购说明</a> · <a href="/resources/checkout-price">核对结算价</a></p></section>' : '';
     return [page, sections + faq] as const;
   });
-  for (const [page, content] of [[indexPage, indexContent()], [methodPage, methodContent()], ...articles] as const) {
+  for (const [page, content] of [[indexPage, indexContent(reports)], [methodPage, methodContent()], ...articles] as const) {
     server.get(page.path, async (_request, reply) => reply.type('text/html; charset=utf-8')
       .header('Cache-Control', 'public, max-age=300').send(renderDocument(site, page, content)));
   }

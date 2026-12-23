@@ -11,7 +11,7 @@ import { AnalyticsRepository } from '../src/analytics/analytics.repository.js';
 import { AnalyticsNetworkService, analyticsCacheOptions, type AnalyticsNetwork } from '../src/analytics/analytics-network.js';
 import { analyticsPeriod } from '../src/analytics/analytics-input.js';
 import type { AnalyticsCollection } from '../src/analytics/analytics-contract.js';
-import { ASSISTANT_ACTIONS } from '../src/analytics/analytics-contract.js';
+import { ANALYTICS_SOURCES, ASSISTANT_ACTIONS } from '../src/analytics/analytics-contract.js';
 import { createCache } from '../src/cache/cache.js';
 
 const connectionString = process.env.TEST_DATABASE_URL;
@@ -42,6 +42,16 @@ test('visitor analytics migration, atomic writes, deduplication and reports over
     await repository.addExcludedIp('192.0.2.6');
     const query = { days: 7, page: 1, limit: 20 };
     const payload: AnalyticsCollection = { visitId: randomUUID(), visitorId: randomUUID(), sessionId: randomUUID(), page: 'catalog', device: 'desktop', browser: 'chrome', source: 'direct', activeMs: 0, actions: [] };
+
+    await t.test('referrer categories survive aggregation and block a lossy rollback', async t => {
+      t.after(async () => { await pool.query('truncate analytics_visits cascade'); });
+      for (const source of Object.keys(ANALYTICS_SOURCES) as AnalyticsCollection['source'][]) {
+        await repository.collect({ ...payload, source, visitId: randomUUID() });
+      }
+      const report = await repository.summary(query);
+      assert.deepEqual(report.sources.map((row: { key: string }) => row.key).sort(), Object.keys(ANALYTICS_SOURCES).sort());
+      assert.match(String((await migrator.migrateTo('100_analytics_traffic_20261222')).error), /Cannot discard referrer/);
+    });
 
     await t.test('traffic filters include actions, page totals and original records without reclassifying heartbeats', async t => {
       t.after(async () => { await pool.query('truncate analytics_visits cascade'); });

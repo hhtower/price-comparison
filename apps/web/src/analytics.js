@@ -14,13 +14,28 @@ function id() {
 function read(key) { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } }
 function write(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* Private mode still works for this page lifetime. */ } }
 function validIdentity(value) { return value && UUID.test(value.id) && Number.isFinite(value.at) && value.at <= Date.now(); }
+const referrers = new Map(Object.entries({
+  'bing.com': 'bing', 'cn.bing.com': 'bing', 'baidu.com': 'baidu', 'm.baidu.com': 'baidu',
+  'duckduckgo.com': 'duckduck', 'sogou.com': 'sogou', 'chatgpt.com': 'chatgpt', 'chat.openai.com': 'chatgpt',
+  'gemini.google.com': 'gemini', 'claude.ai': 'claude', 'perplexity.ai': 'perplex', 'chat.deepseek.com': 'deepseek',
+  'doubao.com': 'doubao', 'kimi.com': 'kimi', 'kimi.moonshot.cn': 'kimi', 'yuanbao.tencent.com': 'yuanbao',
+  'grok.com': 'grok', 'copilot.microsoft.com': 'copilot',
+}));
+function visitSource() {
+  if (!document.referrer) return 'direct';
+  try {
+    const url = new URL(document.referrer);
+    if (url.origin === location.origin) return 'internal';
+    const host = url.hostname.replace(/^www\./, '');
+    if (/^google\.(com|com\.hk|com\.tw|co\.jp|co\.uk|com\.sg|de|fr|ca|com\.au|co\.in)$/.test(host)) return 'google';
+    return referrers.get(host) ?? 'external';
+  } catch { return 'direct'; }
+}
 function categories() {
   const ua = navigator.userAgent || '';
   const device = /iPad|Tablet|Android(?!.*Mobile)/i.test(ua) || /Macintosh/.test(ua) && navigator.maxTouchPoints > 1 ? 'tablet' : /Mobi|iPhone|Android/i.test(ua) ? 'mobile' : 'desktop';
   const browser = /Edg/i.test(ua) ? 'edge' : /Firefox|FxiOS/i.test(ua) ? 'firefox' : /Chrome|CriOS/i.test(ua) ? 'chrome' : /Safari/i.test(ua) ? 'safari' : 'other';
-  let source = 'direct';
-  try { if (document.referrer) source = new URL(document.referrer).origin === location.origin ? 'internal' : 'external'; } catch { /* Keep category only. */ }
-  return { device, browser, source };
+  return { device, browser, source: visitSource() };
 }
 
 export function createVisitTracker() {
