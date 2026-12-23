@@ -39,7 +39,7 @@ import { buildMembershipFeatureRequest, buildMembershipFeatureReviewRequest, ass
   assertMembershipFeatureReviewFeedback, needsMembershipFeatureRepair, type MembershipFeatureReviewFeedback } from './membership-feature-request.js';
 import { planReviewWorkflow, readReviewStage, type ReviewStage } from './review-workflow.js';
 import { completeReviewPublication, executeReviewCheckpoint, lockReviewPublication, type NextReviewBatch } from './review-executor.js';
-import { standardizationResultSource } from './standardization-result-source.js';
+import { resultRequestError, standardizationResultSource } from './standardization-result-source.js';
 import { buildTagReviewRequest } from './tag-review-request.js';
 import { buildTagWarrantyRequest, parseWarrantyResponse, type WarrantyLabels } from './tag-warranty-request.js';
 import { buildProductTextReviewRequest } from './product-text-review-request.js';
@@ -225,6 +225,15 @@ export class AiRepository {
           .where(sql<boolean>`(m.reason_code = 'request_outcome_unknown' or ${hasUncertainMemberRequest()}
             or (e.status = 'completed' and j.pipeline_versions @> ${jsonb(taskResultVersions('standardization'))})
             or ${currentExecutionPipeline('j')})`)
+          .unionAll(sql<{ product_id: bigint; content_version: bigint; fingerprint: string }>`
+            select m.product_id,m.content_version,m.fingerprint from product_ai_evidence m
+            join ai_job_report_profiles j using(identity_hash) join products p on p.id=m.product_id
+            where m.product_id=any(${products.map(product => String(product.id))}::bigint[])
+              and j.job_type not in ('membership_features','tag_extraction','text_review')
+              and m.standardization_revision=p.standardization_revision and m.reason_code is distinct from 'offer_unavailable'
+              and (m.uncertain or m.reason_code='request_outcome_unknown' or (m.execution_status is not null and (
+                (m.execution_status='completed' and j.pipeline_versions @> ${jsonb(taskResultVersions('standardization'))})
+                or ${currentExecutionPipeline('j')})))`)
           .execute();
         const registered = new Set(previous.map(row => `${row.product_id}:${row.content_version}:${row.fingerprint}`));
         products = products.filter(product => !registered.has(`${product.id}:${product.content_version}:${productFingerprint(product)}`));
@@ -1669,6 +1678,7 @@ export class AiRepository {
         const sources = sql.join(group.map(row => sql`(${row.id}::bigint, ${row.sourceJobId}::bigint)`));
         await sql`update ai_job_input_members m set retry_source_job_id = source.job_id
           from (values ${sources}) as source(product_id, job_id)
+          join lateral (select id from ai_jobs where id=source.job_id for key share) original on true
           where m.job_id = ${created.id} and m.product_id = source.product_id`.execute(tx);
       }
       return tx.updateTable('ai_jobs').set({ retry_request_id: input.requestId }).where('id', '=', created.id).returningAll().executeTakeFirstOrThrow();
@@ -1953,7 +1963,7 @@ export class AiRepository {
       join standard_products sp on sp.id=m.standard_product_id and sp.verification_state='verified' and sp.merged_into_id is null
       join products p on p.id=m.product_id and p.deleted_at is null
       join shops s on s.id=p.shop_id and s.enabled and s.deleted_at is null
-      left join ai_standardization_results r on m.assignment_source='ai' and r.job_id=m.decision_version
+      left join product_identity_results r on m.assignment_source='ai' and r.job_id=m.decision_version
         and r.product_id=p.id and r.standard_product_id=sp.id and r.status='classified'
       where m.standard_product_id=${input.standardProductId} and m.publication_state='published'
         ${afterId === undefined ? sql`` : sql`and p.id > ${afterId}`}
@@ -1979,16 +1989,18 @@ export class AiRepository {
       select p.id as "productId", p.name, p.spec, p."shopName", r.job_id as "sourceJobId",
         case when p.standardization_locked or (d.evidence_known and d.content_version = p.content_version and d.content_fingerprint = p.content_fingerprint) then 'manual_decision_preserved'
           when r.job_id is null then 'not_processed'
-          when r.content_version <> p.content_version or im.standardization_revision <> p.standardization_revision
-            or r.fingerprint <> p.content_fingerprint or im.fingerprint <> p.content_fingerprint then 'source_changed'
+          when r.content_version <> p.content_version or r.standardization_revision <> p.standardization_revision
+            or r.fingerprint <> p.content_fingerprint or r.input_fingerprint <> p.content_fingerprint then 'source_changed'
           when r.status='unclassified' then r.reason_code else 'unassigned' end as "reasonCode",
-        r.reason, r.evidence, b.error as "requestError", d.action as "manualAction", d.reason as "manualReason"
+        r.reason, r.evidence, ${resultRequestError} as "requestError", d.action as "manualAction", d.reason as "manualReason"
       from page p
       left join lateral (
         select d.* from product_standardization_decisions d where d.product_id = p.id order by d.id desc limit 1
       ) d on true
       left join lateral (
-        select r.* from ${standardizationResultSource(sql.ref('p.id'))} r join ai_jobs result_job on result_job.id=r.job_id
+        select r.*,result_job.standardization_revision,result_job.fingerprint input_fingerprint
+        from ${standardizationResultSource(sql.ref('p.id'))} r join product_ai_context result_job
+          on result_job.job_id=r.job_id and result_job.product_id=r.product_id
         where r.product_id=p.id and r.reason_code is distinct from 'offer_unavailable'
           and (r.reason_code='request_outcome_unknown'
           or (result_job.prompt_version=${STANDARDIZATION_PROMPT_VERSION}
@@ -1996,7 +2008,6 @@ export class AiRepository {
             and result_job.pipeline_versions @> ${jsonb(taskResultVersions('standardization'))}))
         order by r.job_id desc limit 1
       ) r on true
-      left join ai_job_input_members im on im.job_id=r.job_id and im.product_id=p.id
       left join ai_job_batches b on b.id=r.batch_id
       order by p.id
     `.execute(this.database);

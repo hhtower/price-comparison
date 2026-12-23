@@ -7,6 +7,7 @@ import { Pool } from 'pg';
 import { migrateToLatest } from '../scripts/migrate.js';
 import { AiRepository } from '../src/ai/ai.repository.js';
 import { unclassifiedReport } from '../src/ai/ai-retry-pool.js';
+import { retainProductOutcomes } from '../src/ai/standardization-result-source.js';
 import { JobsRepository } from '../src/jobs/jobs.repository.js';
 import { AdminRepository } from '../src/admin/admin.repository.js';
 import { jsonb, type DatabaseSchema } from '../src/database/types.js';
@@ -73,6 +74,24 @@ describe('global AI retry pool', () => {
     await db.updateTable('ai_standardization_results').set({ reason_code: reason }).where('job_id', '=', jobId).where('product_id', '=', productId).execute();
   }
   const list = () => repository.listRetryPool({ limit: 100 });
+
+  test('product failures survive removal of the task and can be retried without a live source', async () => {
+    const ids = await products(2);
+    const job = await failed(ids);
+    await setReason(job.id, ids[0]!, 'unmatched');
+    await db.deleteFrom('ai_standardization_results').where('job_id', '=', job.id).where('product_id', '=', ids[1]!).execute();
+    await db.updateTable('ai_job_batches').set({ unknown_requests: 1, request_budget_used: 1, confirmed_requests: 0,
+      step: 'request', error: 'socket closed' }).where('job_id', '=', job.id).execute();
+    const before = await list();
+    assert.equal(before.total, 2);
+    await db.transaction().execute(async tx => {
+      await retainProductOutcomes(tx, [job.id]);
+      await tx.deleteFrom('ai_jobs').where('id', '=', job.id).execute();
+    });
+    assert.deepEqual(await list(), before);
+    assert.equal((await repository.createJob({ model: 'mock', jobType: 'incremental', productIds: ids })).total, 0n);
+    assert.equal((await repository.retryPool({ model: 'mock', requestId: randomUUID() })).total, 2n);
+  });
 
   test('retry selection requires both result and member fingerprints to match current evidence', async () => {
     const ids = await products(1);

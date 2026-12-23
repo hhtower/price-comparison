@@ -87,16 +87,16 @@ export async function recordSourceChangeReuse(database: Kysely<DatabaseSchema>, 
     if (!target || target.family !== identity.family || target.product !== identity.product || target.tier !== identity.tier
       || target.standardKey !== standard.standard_key) return false;
   } else if (member.assignment_source === 'ai' && !previousReuse) {
-    const result = await database.selectFrom('ai_standardization_results as r')
-      .innerJoin('ai_job_input_members as m', join => join.onRef('m.job_id', '=', 'r.job_id').onRef('m.product_id', '=', 'r.product_id'))
-      .innerJoin('ai_jobs as j', 'j.id', 'r.job_id').select('r.job_id')
+    const result = await database.selectFrom('product_identity_results as r')
+      .innerJoin('product_ai_context as m', join => join.onRef('m.job_id', '=', 'r.job_id').onRef('m.product_id', '=', 'r.product_id'))
+      .select('r.job_id')
       .where('r.product_id', '=', current.id).where('r.status', '=', 'classified').where('r.published_at', 'is not', null)
       .where('r.standard_product_id', '=', member.standard_product_id)
       .where('r.content_version', '=', previous.content_version).where('r.fingerprint', '=', previous.content_fingerprint)
       .where('m.content_version', '=', previous.content_version).where('m.fingerprint', '=', previous.content_fingerprint)
       .where('m.standardization_revision', '=', previous.standardization_revision)
-      .where('j.prompt_version', '=', PIPELINE_VERSIONS.prompt).where('j.rule_version', '=', PIPELINE_VERSIONS.standardizationPolicy)
-      .where(sql<boolean>`j.pipeline_versions @> ${JSON.stringify(taskResultVersions('standardization'))}::jsonb`).executeTakeFirst();
+      .where('m.prompt_version', '=', PIPELINE_VERSIONS.prompt).where('m.rule_version', '=', PIPELINE_VERSIONS.standardizationPolicy)
+      .where(sql<boolean>`m.pipeline_versions @> ${JSON.stringify(taskResultVersions('standardization'))}::jsonb`).executeTakeFirst();
     if (!result) return false;
   } else if (member.assignment_source !== 'ai') return false;
   await database.insertInto('product_change_events').values({

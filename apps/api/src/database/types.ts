@@ -557,6 +557,9 @@ export interface DatabaseSchema {
   ai_batch_identity_mappings: AiBatchIdentityMappingTable;
   ai_standardization_executions: AiStandardizationExecutionTable;
   ai_standardization_results: AiStandardizationResultTable;
+  product_identity_results: AiStandardizationResultTable;
+  product_ai_context: Pick<AiJobInputMemberTable, 'job_id' | 'product_id' | 'content_version' | 'fingerprint' | 'standardization_revision'>
+    & Pick<AiJobTable, 'job_type' | 'prompt_version' | 'rule_version' | 'pipeline_versions'>;
   catalog_cache_versions: CatalogCacheVersionTable;
   admin: AdminTable;
   shop_submissions: ShopSubmissionTable;

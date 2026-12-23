@@ -4,7 +4,7 @@ import { unknownRequestReason } from './request-outcome.js';
 import { hasActiveStandardizationWork, hasPublishedAssignment, RETRYABLE_RESULT_REASONS } from './product-standardization-state.js';
 import { PIPELINE_VERSIONS, STANDARDIZATION_POLICY_VERSION, taskResultVersions } from './pipeline-versions.js';
 import { API_RELAY_EXCLUSION_CODE } from '../standardization/catalog-exclusion.js';
-import { lostStandardizationResults, standardizationResultSource } from './standardization-result-source.js';
+import { lostStandardizationResults, resultRequestError, standardizationResultSource } from './standardization-result-source.js';
 
 export const currentManualDecision = sql<boolean>`exists (
   select 1 from product_standardization_decisions d where d.product_id = p.id
@@ -25,7 +25,7 @@ export function currentUnclassifiedQuery(db: Kysely<DatabaseSchema>, scope?: { j
     where scope_member.job_id = ${scope.jobId} and not ${hasPublishedAssignment('product')} offset 0
   )` : sql<ProductTable>`(
     select product.* from products product where product.id in (
-      select product_id from ai_standardization_results where status='unclassified'
+      select product_id from product_identity_results where status='unclassified'
       union all select product_id from report_lost_results
     ) and not ${hasPublishedAssignment('product')} offset 0
   )`).as('p');
@@ -36,16 +36,15 @@ export function currentUnclassifiedQuery(db: Kysely<DatabaseSchema>, scope?: { j
       select result.* from ${standardizationResultSource(sql.ref('p.id'),
         scope ? lostStandardizationResults(sql.ref('p.id'))
           : sql<Selectable<AiStandardizationResultTable>>`select * from report_lost_results where product_id=p.id`)} result
-      join ai_job_input_members member on member.job_id = result.job_id and member.product_id = result.product_id
-      join ai_jobs result_job on result_job.id = result.job_id
+      join product_ai_context member on member.job_id = result.job_id and member.product_id = result.product_id
       where member.product_id = p.id
         and result.reason_code is distinct from 'offer_unavailable'
         and result.content_version = p.content_version and result.fingerprint = p.content_fingerprint
         and member.content_version = p.content_version and member.fingerprint = p.content_fingerprint
         and member.standardization_revision = p.standardization_revision
         and (result.reason_code = 'request_outcome_unknown' or (
-          result_job.prompt_version = ${PIPELINE_VERSIONS.prompt} and result_job.rule_version = ${STANDARDIZATION_POLICY_VERSION}
-          and result_job.pipeline_versions @> ${JSON.stringify(taskResultVersions('standardization'))}::jsonb))
+          member.prompt_version = ${PIPELINE_VERSIONS.prompt} and member.rule_version = ${STANDARDIZATION_POLICY_VERSION}
+          and member.pipeline_versions @> ${JSON.stringify(taskResultVersions('standardization'))}::jsonb))
       order by result.job_id desc limit 1
     )`.as('r'), join => join.onTrue())
     .innerJoin('shops as s', 's.id', 'p.shop_id')
@@ -66,7 +65,7 @@ export function retryPoolQuery(db: Kysely<DatabaseSchema>, productIds?: readonly
 
 const retryFields = [
   'p.id as productId', 'p.name', 'p.spec', 's.name as shopName', 'r.job_id as sourceJobId',
-  'r.reason_code as reasonCode', 'r.reason', 'r.evidence', 'r.published_at as failedAt', 'b.error as requestError',
+  'r.reason_code as reasonCode', 'r.reason', 'r.evidence', 'r.published_at as failedAt', resultRequestError.as('requestError'),
 ] as const;
 
 export function unclassifiedReport(db: Kysely<DatabaseSchema>) {

@@ -3,7 +3,7 @@ import { hasUncertainMemberRequest, unknownRequestReason } from './request-outco
 import { PIPELINE_VERSIONS, STANDARDIZATION_POLICY_VERSION, taskResultVersions, currentExecutionPipeline } from './pipeline-versions.js';
 import type { EvidenceCitation } from './ai.schemas.js';
 import { API_RELAY_EXCLUSION_CODE } from '../standardization/catalog-exclusion.js';
-import { lostStandardizationResults, standardizationResultSource } from './standardization-result-source.js';
+import { lostStandardizationResults, resultRequestError, standardizationResultSource } from './standardization-result-source.js';
 
 export const RETRYABLE_RESULT_REASONS = ['unmatched', 'request_outcome_unknown', 'invalid_response', 'provider_error', 'evidence_invalid', 'attribute_conflict', 'missing_id', 'result_not_saved'] as const;
 export const PROCESSING_REASON_CODES = [
@@ -76,16 +76,14 @@ export function productProcessingResults(scope: RawBuilder<unknown>) {
 
 function processingResults(product: string, details: boolean, scope?: RawBuilder<unknown>) {
   const field = (name: string) => sql.ref(`${product}.${name}`);
-  const policy = sql<boolean>`result_job.prompt_version=${PIPELINE_VERSIONS.prompt}
-    and result_job.rule_version=${STANDARDIZATION_POLICY_VERSION}
-    and result_job.pipeline_versions @> ${JSON.stringify(taskResultVersions('standardization'))}::jsonb`;
+  const policy = sql<boolean>`input.prompt_version=${PIPELINE_VERSIONS.prompt}
+    and input.rule_version=${STANDARDIZATION_POLICY_VERSION}
+    and input.pipeline_versions @> ${JSON.stringify(taskResultVersions('standardization'))}::jsonb`;
   // 队列范围估算偏大时仍按结果主键读取，避免为少量待处理结果扫描全库任务和成员。
   const history = scope ? sql`
-    join lateral(select prompt_version,rule_version,pipeline_versions from ai_jobs where id=result.job_id offset 0) result_job on true
-    left join lateral(select content_version,fingerprint,standardization_revision from ai_job_input_members
+    left join lateral(select prompt_version,rule_version,pipeline_versions,content_version,fingerprint,standardization_revision from product_ai_context
       where job_id=result.job_id and product_id=result.product_id offset 0) input on true`
-    : sql`join ai_jobs result_job on result_job.id=result.job_id
-      left join ai_job_input_members input on input.job_id=result.job_id and input.product_id=result.product_id`;
+    : sql`left join product_ai_context input on input.job_id=result.job_id and input.product_id=result.product_id`;
   return sql`${scope ? sql`with scoped_results as materialized (
       select result.product_id,result.job_id,result.batch_id,result.content_version,result.fingerprint,result.status,result.reason_code
       from ${standardizationResultSource(undefined, lostStandardizationResults(undefined, scope))} result
@@ -132,7 +130,7 @@ function processingStateQuery<T>(product: string, details: boolean, joinedResult
         else 'unassigned' end`;
   return sql<T>`(
     select ${details ? sql`jsonb_build_object('reasonCode',${reason},
-      'reason',r.reason,'evidence',r.evidence,'requestError',b.error,'manualReason',d.reason)` : reason}
+        'reason',r.reason,'evidence',r.evidence,'requestError',${resultRequestError},'manualReason',d.reason)` : reason}
     from (select 1) anchor
     left join lateral(select action,evidence_known,content_version,content_fingerprint,reason
       from product_standardization_decisions where product_id=${field('id')} order by id desc limit 1) d on true
@@ -143,14 +141,13 @@ function processingStateQuery<T>(product: string, details: boolean, joinedResult
 
 /** Unknown requests also block automatic backfill; a version bump is not retry authorization. */
 export function hasCurrentStandardizationResult(product = 'p') {
-  return sql<boolean>`(exists (select 1 from ai_standardization_results r
-    join ai_job_input_members m on m.job_id = r.job_id and m.product_id = r.product_id
-    join ai_jobs result_job on result_job.id = r.job_id
+  return sql<boolean>`(exists (select 1 from product_identity_results r
+    join product_ai_context m on m.job_id = r.job_id and m.product_id = r.product_id
     where r.product_id = ${sql.ref(product + '.id')}
       and r.reason_code is distinct from 'offer_unavailable'
       and (r.reason_code = 'request_outcome_unknown' or (
-        result_job.prompt_version = ${PIPELINE_VERSIONS.prompt} and result_job.rule_version = ${STANDARDIZATION_POLICY_VERSION}
-        and result_job.pipeline_versions @> ${JSON.stringify(taskResultVersions('standardization'))}::jsonb))
+        m.prompt_version = ${PIPELINE_VERSIONS.prompt} and m.rule_version = ${STANDARDIZATION_POLICY_VERSION}
+        and m.pipeline_versions @> ${JSON.stringify(taskResultVersions('standardization'))}::jsonb))
       and r.content_version = ${sql.ref(product + '.content_version')}
       and m.content_version = ${sql.ref(product + '.content_version')}
       and r.fingerprint = ${sql.ref(product + '.content_fingerprint')}
@@ -192,12 +189,11 @@ export function productStandardizationOutcome(product = 'p') {
 
 export function hasCurrentRelayExclusion(product = 'p') {
   return sql<boolean>`coalesce((select r.reason_code = ${API_RELAY_EXCLUSION_CODE}
-    from ai_standardization_results r
-    join ai_job_input_members m on m.job_id = r.job_id and m.product_id = r.product_id
-    join ai_jobs j on j.id = r.job_id
+    from product_identity_results r
+    join product_ai_context m on m.job_id = r.job_id and m.product_id = r.product_id
     where r.product_id = ${sql.ref(product + '.id')}
-      and j.prompt_version = ${PIPELINE_VERSIONS.prompt} and j.rule_version = ${STANDARDIZATION_POLICY_VERSION}
-      and j.pipeline_versions @> ${JSON.stringify(taskResultVersions('standardization'))}::jsonb
+      and m.prompt_version = ${PIPELINE_VERSIONS.prompt} and m.rule_version = ${STANDARDIZATION_POLICY_VERSION}
+      and m.pipeline_versions @> ${JSON.stringify(taskResultVersions('standardization'))}::jsonb
       and r.content_version = ${sql.ref(product + '.content_version')} and m.content_version = r.content_version
       and r.fingerprint = ${sql.ref(product + '.content_fingerprint')} and m.fingerprint = r.fingerprint
       and m.standardization_revision = ${sql.ref(product + '.standardization_revision')}

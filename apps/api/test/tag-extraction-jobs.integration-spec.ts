@@ -6,6 +6,7 @@ import { Kysely, PostgresDialect, sql } from 'kysely';
 import { Pool } from 'pg';
 import { migrateToLatest } from '../scripts/migrate.js';
 import { AiRepository } from '../src/ai/ai.repository.js';
+import { retainProductOutcomes } from '../src/ai/standardization-result-source.js';
 import type { DatabaseSchema } from '../src/database/types.js';
 import { jsonb } from '../src/database/types.js';
 import { productContentFingerprint } from '../src/standardization/fingerprint.js';
@@ -61,6 +62,25 @@ async function completeTagJob(jobId: bigint) {
  await db.updateTable('ai_job_input_members').set({status:'classified',output:jsonb({outcome:'empty',rejectedTags:[]})}).where('job_id','=',jobId).execute();
  await db.updateTable('ai_jobs').set({status:'succeeded',phase:'completed'}).where('id','=',jobId).execute();
 }
+
+test('completed tags keep coverage and explicit retry scope without task payloads', async () => {
+  const sample = await fixture();
+  await completeTagJob(sample.job.id);
+  await db.transaction().execute(async tx => {
+    await retainProductOutcomes(tx, [sample.job.id]);
+    await tx.deleteFrom('ai_jobs').where('id', '=', sample.job.id).execute();
+  });
+  const pending = await createManualTagJob(db, { allPending: true, model: 'mock', requestId: randomUUID() });
+  await preparePending(pending.id);
+  const members = await db.selectFrom('ai_job_input_members').select('product_id').where('job_id', '=', pending.id)
+    .where('product_id', '=', sample.inputId).execute();
+  assert.deepEqual(members, []);
+  const scope = { productIds: [sample.inputId], model: 'mock', retryOfJobId: sample.job.id };
+  const preview = await previewTagJob(db, scope);
+  const retry = await createManualTagJob(db, { ...scope, previewDigest: preview.previewDigest, requestId: randomUUID() });
+  assert.equal(retry.total, 1n);
+  await completeTagJob(retry.id);
+});
 
 test('nonmember tag jobs skip warranty regardless of membership-looking title', async () => {
  const f = await fixture();

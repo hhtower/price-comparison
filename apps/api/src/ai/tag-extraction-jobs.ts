@@ -32,7 +32,7 @@ export function currentTagMemberSource(member: 'm' | 'newer', warrantyEligible?:
     ${warrantyEligible ? sql`and ${payload}->'warrantyEligible'=to_jsonb(coalesce(${warrantyEligible},false))` : sql``}`;
 }
 /** Share history eligibility with queue counts; unfinished work needs its execution protocol. */
-export function currentAttributeMemberHistory(kind: AttributeJobKind, member: 'm' | 'newer' = 'm', job: 'j' | 'nj' = 'j', storedResultCurrent: RawBuilder<boolean> = sql<boolean>`false`) {
+export function currentAttributeMemberHistory(kind: AttributeJobKind, member: 'm' | 'newer' = 'm', job: 'j' | 'nj' | 'm' = 'j', storedResultCurrent: RawBuilder<boolean> = sql<boolean>`false`) {
   const execution = currentExecutionPipeline(job);
   const notQuoteSkipped = sql<boolean>`coalesce(${sql.ref(`${member}.output`)}->>'reasonCode',${sql.ref(`${member}.reason_code`)},'') <> 'offer_unavailable'`;
   if (kind === 'text_review') return sql<boolean>`${execution} and ${notQuoteSkipped}`;
@@ -51,7 +51,7 @@ export function currentAttributeMemberHistory(kind: AttributeJobKind, member: 'm
     ${sql.ref(`${member}.status`)} not in ('queued','processing')
     and (${sql.ref(`${job}.pipeline_versions`)} @> ${jsonb(taskResultVersions(kind))} or ${storedResultCurrent}))))
     or coalesce(${sql.ref(`${member}.output`)}->>'reasonCode',${sql.ref(`${member}.reason_code`)})='request_outcome_unknown'
-    or ${hasUncertainMemberRequest(member)}`;
+    or ${job === 'm' ? sql`m.uncertain or` : sql``} ${hasUncertainMemberRequest(member)}`;
 }
 function canonicalScope(input: TagJobScope) {
   if ((input.allPending !== undefined && input.allPending !== true) || Number(input.productIds !== undefined) + Number(input.scopeShopId !== undefined) + Number(input.allPending === true) !== 1 || (input.allPending && input.retryOfJobId !== undefined)) throw new DomainValidationError('AI_TAG_SCOPE_REQUIRED', '请选择全部未完成、商品或店铺范围');
@@ -89,25 +89,25 @@ async function selection(db: Db, input: TagJobScope, lock = false, kind: Attribu
       .where('assignment.publication_state','=','published')
       .where('standard.verification_state','=','verified').where('standard.merged_into_id','is',null);
     if (kind === 'membership_features') query = query.where(aiMembership);
-    const currentExecution = currentExecutionPipeline();
+    const currentExecution = currentExecutionPipeline('m');
     // 未知请求的重放保护独立于分类身份和协议版本，必须保留显式重试要求。
     const unknownOutcome = sql<boolean>`${kind !== 'text_review' || unfinishedOnly}
       and (coalesce(m.output->>'reasonCode',m.reason_code)='request_outcome_unknown'
-        ${kind === 'text_review' ? sql`` : sql`or ${hasUncertainMemberRequest()}`})`;
+        ${kind === 'text_review' ? sql`` : sql`or m.uncertain or ${hasUncertainMemberRequest()}`})`;
     query = query
       .where(sql<boolean>`not coalesce((
         select (${kind === 'tag_extraction'} and m.output->>'outcome' in ('updated','unchanged','empty','review'))
-          or (j.status in ('queued','running','paused','ready') and m.status in ('queued','processing') and ${currentExecution})
+          or (m.job_status in ('queued','running','paused','ready') and m.status in ('queued','processing') and ${currentExecution})
           or (${unknownOutcome})
-        from ai_job_input_members m join ai_jobs j on j.id=m.job_id
-        where m.product_id=p.id and j.job_type=${kind}
+        from product_ai_context m
+        where m.product_id=p.id and m.job_type=${kind}
           and m.content_version=p.content_version and m.standardization_revision=p.standardization_revision and m.fingerprint=p.content_fingerprint
           and ${kind === 'tag_extraction' ? currentTagMemberSource('m', aiMembership)
             : sql<boolean>`m.payload->'shopSource'=jsonb_build_object('url',s.url,'protocol',s.protocol,'platform',s.platform)`}
           ${kind === 'membership_features' ? sql`and (${currentMembershipFeatureIdentity('m')} or (${unknownOutcome}))` : sql``}
           ${kind === 'text_review' ? sql`and m.payload->'shopText'->>'hash'=p.source_data->'ratingText'->>'hash'` : sql``}
-          and (${currentAttributeMemberHistory(kind)})
-        order by j.id desc limit 1
+          and (${currentAttributeMemberHistory(kind,'m','m')})
+        order by m.job_id desc limit 1
       ),false)`);
   } else query = query.limit(MAX_SCOPE + 1);
   if (lock) query = query.forUpdate('p');
@@ -116,10 +116,10 @@ async function selection(db: Db, input: TagJobScope, lock = false, kind: Attribu
     products.filter(product => product.human && product.source_reused).map(product => product.id))) : undefined;
   if (!input.allPending && products.length > MAX_SCOPE) throw new DomainValidationError('AI_TAG_SCOPE_TOO_LARGE','店铺范围超过 500 个商品，请选择全部未完成范围');
   if (input.retryOfJobId !== undefined) {
-    const source = await db.selectFrom('ai_jobs').select(['id','job_type','parent_identity_job_id']).where('id','=',input.retryOfJobId).executeTakeFirst();
-    if (!source || source.job_type !== kind) throw new DomainValidationError('AI_TAG_RETRY_SOURCE_INVALID','重试来源必须是同类属性任务');
     if (products.length !== input.productIds!.length) throw new DomainValidationError('AI_TAG_RETRY_SCOPE_INVALID','重试商品不存在，请重新选择');
-    const members = await db.selectFrom('ai_job_input_members').select('product_id').where('job_id','=',source.id).where('product_id','in',input.productIds!).execute();
+    const members = await db.selectFrom('product_ai_context').select(['product_id','job_type']).where('job_id','=',input.retryOfJobId).where('product_id','in',input.productIds!).execute();
+    const source = members[0] ?? await db.selectFrom('product_ai_context').select('job_type').where('job_id','=',input.retryOfJobId).limit(1).executeTakeFirst();
+    if (source?.job_type !== kind) throw new DomainValidationError('AI_TAG_RETRY_SOURCE_INVALID','重试来源必须是同类属性任务');
     const allowed = new Set(members.map(m=>String(m.product_id)));
     if (products.some(p=>!allowed.has(String(p.id))) || scope.productIds?.some(id=>!allowed.has(id))) throw new DomainValidationError('AI_TAG_RETRY_SCOPE_INVALID','重试范围必须属于来源标签任务');
   }
@@ -208,8 +208,8 @@ async function createManualAttributeJob(db: Kysely<DatabaseSchema>,input:TagJobR
     }
     const p=await preview(tx,input,true,kind);
     if (p.digest!==input.previewDigest) throw new DomainConflictError('AI_TAG_PREVIEW_STALE','商品范围或版本已变化，请重新预览');
-    const source=input.retryOfJobId===undefined||kind==='membership_features'?null:await tx.selectFrom('ai_jobs').select('parent_identity_job_id').where('id','=',input.retryOfJobId).executeTakeFirstOrThrow();
-    return persistAttributeJob(tx,{model:input.model,productIds:p.sized.map(i=>i.product.id),scopeShopId:input.scopeShopId,parentIdentityJobId:source?.parent_identity_job_id ?? null,retryOfJobId:input.retryOfJobId,requestId:input.requestId.toLowerCase(),requested},p,kind);
+    const source=input.retryOfJobId===undefined?null:await tx.selectFrom('ai_jobs').select(['id','parent_identity_job_id']).where('id','=',input.retryOfJobId).forKeyShare().executeTakeFirst();
+    return persistAttributeJob(tx,{model:input.model,productIds:p.sized.map(i=>i.product.id),scopeShopId:input.scopeShopId,parentIdentityJobId:kind==='membership_features'?null:source?.parent_identity_job_id ?? null,retryOfJobId:source?.id,requestId:input.requestId.toLowerCase(),requested},p,kind);
   });
 }
 

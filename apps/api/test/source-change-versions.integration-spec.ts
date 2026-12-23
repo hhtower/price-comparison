@@ -12,6 +12,7 @@ import { buildCanonicalStandardKey } from '../src/standardization/canonical-key.
 import { buildMembershipFeatures } from '../src/standardization/membership-classification.js';
 import { currentSourceChangeReuse, readSourceChangeReusedProducts } from '../src/standardization/decision-history.js';
 import { PIPELINE_VERSIONS, pipelineVersionSnapshot, taskResultVersions } from '../src/ai/pipeline-versions.js';
+import { retainProductOutcomes } from '../src/ai/standardization-result-source.js';
 
 let db: Kysely<DatabaseSchema>, admin: Pool, schema: string;
 const auditQueries: CompiledQuery[] = [];
@@ -120,6 +121,17 @@ for (const key of identityKeys) {
     assert.equal((await latestAudit(f)).content_version, 2n);
   });
 }
+
+test('identity evidence still authorizes bounded reuse after task removal', async () => {
+  const sample = await fixture();
+  await db.transaction().execute(async tx => {
+    await retainProductOutcomes(tx, [sample.job.id]);
+    await tx.deleteFrom('ai_jobs').where('id', '=', sample.job.id).execute();
+  });
+  await refresh(sample, 14);
+  assert.equal(await retained(sample), true);
+  assert.deepEqual(await authorized(sample), [sample.product.id]);
+});
 
 test('legacy AI audits without identity versions fail closed', async () => {
   const f = await fixture();
