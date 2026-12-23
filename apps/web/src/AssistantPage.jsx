@@ -468,7 +468,7 @@ function Conversation({ api, credentials, initialSession, onNew, locked, focusIn
   </AssistantRuntimeProvider>;
 }
 
-export default function AssistantPage({ api = assistantApi, embedded = false, enabled = false,
+export default function AssistantPage({ api = assistantApi, embedded = false, showHeader = true, enabled = false,
   focusInput = !embedded && !window.matchMedia?.('(max-width: 600px)').matches, onActivity, onCollapse, catalogPlatform, starterSubject }) {
   usePageAnalytics(embedded ? null : 'assistant', 'assistant_open');
   const [state, setState] = useState({ loading: true });
@@ -570,11 +570,11 @@ export default function AssistantPage({ api = assistantApi, embedded = false, en
       <div><button type="button" disabled={clearing} onClick={cancelClear}>取消</button>
         <button type="button" disabled={clearing} onClick={() => void newConversation()}>{clearing ? '正在清空' : '确认清空'}</button></div>
     </ModalDialog>;
-  if (!state.session && !state.disabled) return <AssistantLoading embedded={embedded} onCollapse={onCollapse} error={state.error}
+  if (!state.session && !state.disabled) return <AssistantLoading embedded={embedded} showHeader={showHeader} onCollapse={onCollapse} error={state.error}
     notice={confirmation} blocked={confirmClear || clearing} onClear={event => onNew(event.currentTarget)}
     onRetry={() => { setState({ loading: true }); setGeneration(value => value + 1); }} />;
   return <Container className={'assistant-page' + (embedded ? ' assistant-embedded' : '')}>
-    {!embedded && <header className="assistant-header"><Brand /><a href="/guide">选购指南</a></header>}
+    {!embedded && showHeader && <header className="assistant-header"><Brand /><a href="/guide">选购指南</a></header>}
     {state.session ? <Conversation key={generation} api={api} credentials={credentials.current} initialSession={state.session} embedded={embedded}
       onNew={onNew} locked={confirmClear || clearing} focusInput={focusInput && !confirmClear} onActivity={onActivity}
       onCollapse={onCollapse} recognizeFilters={recognizeFilters} onRecognizeFilters={setRecognizeFilters}

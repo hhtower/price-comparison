@@ -164,7 +164,7 @@ function IpTool({ visible, onPhaseChange }) {
   </div>;
 }
 
-export default function QualityToolsPage({ referenceRef }) {
+export default function QualityToolsPage({ referenceRef, showHeader = true }) {
   const [tool, setTool] = useState('ai');
   const [aiPhase, setAiPhase] = useState('idle');
   const [ipPhase, setIpPhase] = useState('idle');
@@ -183,9 +183,11 @@ export default function QualityToolsPage({ referenceRef }) {
     return () => controller.abort();
   }, [catalogAttempt]);
   return <main className="quality-page">
-    <header className="quality-header"><div className="brand-block"><Brand /><p className="brand-disclaimer">检测结果仅供参考</p></div><nav aria-label="检测工具导航"><a href="/">首页</a><a className="is-active" href="/tools" aria-current="page">检测工具</a><span className="official-reference-slot" ref={referenceRef} /></nav></header>
+    {showHeader && <header className="quality-header"><div className="brand-block"><Brand /><p className="brand-disclaimer">检测结果仅供参考</p></div><nav aria-label="检测工具导航"><a href="/">首页</a><a className="is-active" href="/tools" aria-current="page">检测工具</a><span className="official-reference-slot" ref={referenceRef} /></nav></header>}
     <div className="quality-scroll">
-      <h1 className="quality-sr-only">{TOOL_LABELS[tool]}</h1>
+      {showHeader ? <h1 className="quality-sr-only">{TOOL_LABELS[tool]}</h1> : <div className="quality-heading">
+        <div><h1>检测工具</h1><p>检测结果仅供参考</p></div><span className="official-reference-slot" ref={referenceRef} />
+      </div>}
       <div className="quality-toolbar">
         <div className="quality-tool-switcher" role="tablist" aria-label="检测工具类型">
           {['ai', 'ip'].map((kind, index) => <button key={kind} type="button" role="tab" id={'quality-tab-' + kind} aria-label={TOOL_LABELS[kind]} aria-controls={'quality-tool-panel-' + kind} aria-describedby={phases[kind] !== 'idle' ? 'quality-task-state-' + kind : undefined} tabIndex={tool === kind ? 0 : -1} aria-selected={tool === kind} className={tool === kind ? 'is-active' : ''} onClick={() => setTool(kind)} onKeyDown={event => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) { event.preventDefault(); const next = event.key === 'Home' ? 'ai' : event.key === 'End' ? 'ip' : index === 0 ? 'ip' : 'ai'; setTool(next); document.getElementById('quality-tab-' + next)?.focus(); } }}>{TOOL_LABELS[kind]}{phases[kind] !== 'idle' ? <><span aria-hidden="true"> · </span><small id={'quality-task-state-' + kind}>{TASK_PHASE_LABELS[phases[kind]]}</small></> : null}</button>)}

@@ -19,7 +19,7 @@ function captureCredential() {
 const STATUS = { pending: '等待管理员审核', unverified: '等待邮箱验证', approved: '申请已通过', rejected: '申请未通过', revoked: '接入已撤销', expired: '密钥已过期' };
 const OPTIONS = { cache: 'no-store', referrerPolicy: 'no-referrer' };
 
-export default function McpPage({ AccountDialog, initialOpen = false, loginSteps = '登录 / 注册' }) {
+export default function McpPage({ AccountDialog, initialOpen = false, loginSteps = '登录 / 注册', showHeader = true, onAccountChange }) {
   const [credential, setCredential] = useState(captureCredential);
   const [accessOpen, setAccessOpen] = useState(Boolean(credential) || initialOpen);
   const [config, setConfig] = useState(null);
@@ -78,6 +78,10 @@ export default function McpPage({ AccountDialog, initialOpen = false, loginSteps
     return () => controller.abort();
   }, [accessOpen, sessionReload, suspended]);
 
+  const signedOut = useCallback(() => {
+    setUser(null); setApplication(undefined); setApplicationError(''); setClaimed(null);
+    onAccountChange?.();
+  }, [onAccountChange]);
   const eligible = user?.email && user.external !== false;
   useEffect(() => {
     if (!accessOpen || !eligible || !config || credential || claimed || busy || suspended) return;
@@ -92,12 +96,12 @@ export default function McpPage({ AccountDialog, initialOpen = false, loginSteps
       })
       .catch(failure => {
         if (controller.signal.aborted) return;
-        if (failure.status === 401) { setUser(null); setApplication(undefined); setClaimed(null); }
+        if (failure.status === 401) signedOut();
         else setApplicationError('无法读取申请，请刷新状态重试。');
       })
       .finally(() => { if (!controller.signal.aborted) setApplicationLoading(false); });
     return () => controller.abort();
-  }, [accessOpen, user, eligible, config, credential, claimed, busy, applicationReload, suspended]);
+  }, [accessOpen, user, eligible, config, credential, claimed, busy, applicationReload, suspended, signedOut]);
 
   useEffect(() => {
     const hide = () => { clearSecrets(); setSuspended(true); };
@@ -141,12 +145,12 @@ export default function McpPage({ AccountDialog, initialOpen = false, loginSteps
         setCredential(null); setMessage('邮箱已验证，等待管理员审核。登录后可查看申请状态。');
         setApplicationReload(value => value + 1);
       } else if (action === 'logout') {
-        setUser(null); setApplication(undefined); setApplicationError('');
+        signedOut();
       } else setApplicationReload(value => value + 1);
     } catch (failure) {
       if (controller.signal.aborted) return;
       if (failure.status === 401 && !credential) {
-        setUser(null); setApplication(undefined); setClaimed(null);
+        signedOut();
         setError('登录已过期，请重新登录。');
       } else setError(credential && failure.status === 400
         ? '链接无效、已使用或已过期，请联系管理员。已领取但未保存的密钥，此领取页面不会再次显示。'
@@ -175,14 +179,17 @@ export default function McpPage({ AccountDialog, initialOpen = false, loginSteps
     } catch { if (version === secretVersion.current) setError('无法访问剪贴板，请手动选择并复制安装指令。'); }
   };
   const showAccount = !credential && !claimed && config && !configError && user !== undefined && !eligible;
-  const authenticated = account => { setUser(account); setApplication(undefined); setError(''); setMessage(''); };
+  const authenticated = account => {
+    setUser(account); setApplication(undefined); setError(''); setMessage('');
+    onAccountChange?.();
+  };
   const applicationStatus = ['revoked', 'expired'].includes(application?.key?.status) ? application.key.status : application?.status;
 
   return <main className="mcp-page mcp-access-page">
-    <header className="mcp-header"><Brand /><nav aria-label="接入导航"><a href="/">商品比价</a><a href="/tools">检测工具</a><a href="/mcp" aria-current="page">Skill / MCP 接入</a></nav></header>
+    {showHeader && <header className="mcp-header"><Brand /><nav aria-label="接入导航"><a href="/">商品比价</a><a href="/tools">检测工具</a><a href="/mcp" aria-current="page">Skill / MCP 接入</a></nav></header>}
     <div className="mcp-access-content">
         <section className="mcp-access-intro" aria-labelledby="mcp-access-title">
-          <div><p className="eyebrow">CATALOG / AGENT ACCESS</p><h1 id="mcp-access-title">真实报价，接入你的智能体。</h1>
+          <div><h1 id="mcp-access-title">Skill / MCP 接入</h1>
             <p>查商品、比报价、看历史。Skill 与 MCP，一次申请，共用一把密钥。</p></div>
           <div className="mcp-access-cta">
             <button type="button" onClick={openAccess}>申请接入 <span aria-hidden="true">↗</span></button>

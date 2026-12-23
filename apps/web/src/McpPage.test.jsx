@@ -189,7 +189,8 @@ test('claims once through the authenticated endpoint, copies the memory-only key
   const user = userEvent.setup();
   const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
   const persist = vi.spyOn(Storage.prototype, 'setItem');
-  render(<McpPage />);
+  const onAccountChange = vi.fn();
+  render(<McpPage onAccountChange={onAccountChange} />);
   await openAccess(user);
   await user.click(await screen.findByRole('button', { name: '领取密钥' }));
   expect(await screen.findByLabelText('API 密钥')).toHaveValue(KEY.apiKey);
@@ -203,6 +204,7 @@ test('claims once through the authenticated endpoint, copies the memory-only key
   expect(await screen.findByLabelText('邮箱')).toBeInTheDocument();
   expect(screen.queryByLabelText('API 密钥')).not.toBeInTheDocument();
   expect(calls.find(call => call.path === '/api/account/logout')?.method).toBe('POST');
+  expect(onAccountChange).toHaveBeenCalledExactlyOnceWith();
 });
 
 test('clearing a claimed key does not offer a second claim', async () => {

@@ -41,7 +41,7 @@ function currentRoute(guidePages) {
   return 'public';
 }
 
-export default function App({ catalogPage, mcp, guideContent, guideFallback, guideTopics, guidePages, guideHeading }) {
+export default function App({ catalogPage, mcp, PageHeader, guideContent, guideFallback, guideTopics, guidePages, guideHeading }) {
   const [current, setRoute] = useState(() => currentRoute(guidePages));
   const guide = typeof current === 'object' ? current : undefined;
   const route = guide ? 'guide' : current;
@@ -63,15 +63,16 @@ export default function App({ catalogPage, mcp, guideContent, guideFallback, gui
     if (!route.startsWith('/products/')) updatePageMetadata(guide ?? catalog ?? route);
   }, [route, catalog, guide]);
   if (route === 'admin') return <AdminRouteBoundary><Suspense fallback={<main className="route-state" role="status">正在加载管理端…</main>}><AdminPage /></Suspense></AdminRouteBoundary>;
-  if (route === 'assistant') return <Suspense fallback={<AssistantLoading />}><AssistantPage /></Suspense>;
-  if (route === 'mcp') return <McpPage {...mcp} />;
+  const header = PageHeader && <PageHeader page={route} />;
+  if (route === 'assistant') return <>{header}<Suspense fallback={<AssistantLoading showHeader={!header} />}><AssistantPage showHeader={!header} /></Suspense></>;
+  if (route === 'mcp') return <>{header}<McpPage {...mcp} showHeader={!header} /></>;
   const productRoute = /^\/products\/([^/]+)(?:\/features\/([^/]+))?$/.exec(route);
   const membershipKind = productRoute?.[2];
   const invalidProductRoute = route.startsWith('/products/') && (!productRoute || membershipKind !== undefined && !MEMBERSHIP_GROUPS.includes(membershipKind));
   return <>
     {route === 'guide' ? <Suspense fallback={guideFallback ?? <main className="route-state" role="status">正在加载选购指南…</main>}>
       <PurchaseGuidePage heading={guideHeading ?? guide?.heading} catalogPath={catalogPage?.path} onAssistantSubjectChange={setGuideSubject}>{guideContent}</PurchaseGuidePage>
-    </Suspense> : route === 'tools' ? <QualityToolsPage referenceRef={setReferenceTarget} />
+    </Suspense> : route === 'tools' ? <>{header}<QualityToolsPage showHeader={!header} referenceRef={setReferenceTarget} /></>
       : <GuideTopicsContext.Provider value={guideTopics}>
         <PublicPage catalogPage={catalog} productId={route.startsWith('/products/') ? productRoute?.[1] || route.slice('/products/'.length) : undefined} membershipKind={membershipKind} invalidProductRoute={invalidProductRoute} onPlatformChange={setCatalogPlatform} onProductChange={setCatalogProduct} assistantEnabled={assistantEnabled} referenceRef={setReferenceTarget} />
       </GuideTopicsContext.Provider>}

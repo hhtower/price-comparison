@@ -4,10 +4,10 @@ import { AssistantCollapseButton } from './AssistantControls.jsx';
 import ContactAdminButton from './ContactAdminButton.jsx';
 import './assistant.css';
 
-export default function AssistantLoading({ embedded = false, onCollapse, error, onRetry, onClear, notice, blocked = false }) {
+export default function AssistantLoading({ embedded = false, showHeader = true, onCollapse, error, onRetry, onClear, notice, blocked = false }) {
   const Container = embedded ? 'div' : 'main';
   return <Container className={'assistant-page assistant-loading' + (embedded ? ' assistant-embedded' : '')}>
-    {!embedded && <header className="assistant-header"><Brand /><a href="/guide">选购指南</a></header>}
+    {!embedded && showHeader && <header className="assistant-header"><Brand /><a href="/guide">选购指南</a></header>}
     <header className="assistant-conversation-header">
       <h1>咨询</h1>
       <AssistantCollapseButton onCollapse={onCollapse} />

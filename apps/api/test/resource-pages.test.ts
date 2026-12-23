@@ -24,10 +24,11 @@ function catalog(): ReferenceCatalog {
     })),
   };
 }
-function setup(t: { after: (fn: () => Promise<void>) => void }, getOfficialReference?: () => Promise<ReferenceCatalog>) {
+function setup(t: { after: (fn: () => Promise<void>) => void }, getOfficialReference?: () => Promise<ReferenceCatalog>, catalogPath?: string) {
   const adapter = new FastifyAdapter();
   registerPublicPages(adapter, {
     template, siteUrl: origin,
+    ...(catalogPath && { catalogPage: { path: catalogPath, title: '商品行情', description: '查看商品行情' } }),
     getCatalog: async () => ({ items: [], total: 0, platformFacets: [] }),
     getProducts: async () => ({ items: [{ id: '42', name: 'ChatGPT Plus', platform: 'openai', kind: '账号与订阅' }] }),
     getProduct: async id => ({ id, name: 'ChatGPT Plus', platform: 'openai', kind: '账号与订阅' }),
@@ -41,6 +42,14 @@ const staticPaths = ['/resources', '/resources/methodology', '/resources/price-h
 const pricePaths = ['/resources/prices/chatgpt', '/resources/prices/claude', '/resources/prices/gemini'];
 const paths = [...staticPaths, ...pricePaths];
 
+test('resource navigation uses the configured catalog and works without scripts', async t => {
+  const server = setup(t, async () => catalog(), '/offers');
+  for (const path of [...paths, '/resources/missing']) {
+    const doc = new JSDOM((await server.inject(path)).body).window.document;
+    assert.deepEqual([...doc.querySelectorAll('header nav a')].map(link => link.getAttribute('href')), ['/', '/offers', '/guide', '/resources']);
+  }
+});
+
 test('resource documents give complete no-script content with home links at both ends', async t => {
   const server = setup(t, async () => catalog());
   for (const path of paths) {
@@ -49,8 +58,7 @@ test('resource documents give complete no-script content with home links at both
     const doc = new JSDOM(response.body).window.document;
     assert.equal(doc.documentElement.lang, 'zh-CN');
     assert.equal(doc.querySelectorAll('main h1').length, 1);
-    assert.equal(doc.querySelectorAll('a.home-link[href="/"]').length, 2);
-    assert.equal(doc.querySelector('header a.home-link')!.textContent, '进入比价首页');
+    assert.deepEqual([...doc.querySelectorAll('header nav a')].map(link => link.getAttribute('href')), ['/', '/guide', '/resources']);
     assert.equal(doc.querySelector('footer a.home-link')!.textContent, '进入比价首页');
     assert.equal(doc.querySelectorAll('script:not([type="application/ld+json"])').length, 0);
     assert.equal(doc.querySelectorAll('link[rel="modulepreload"]').length, 0);

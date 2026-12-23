@@ -28,6 +28,18 @@ test('MCP route renders its application, cleans credentials and applies private 
   expect(document.querySelector('link[rel="canonical"]')?.href).toBe('https://price.yufu.pub/mcp');
 });
 
+test.each(['tools', 'assistant', 'mcp'])('a host header replaces the %s navigation without replacing the page', async page => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ enabled: false })));
+  window.history.replaceState({}, '', '/' + page);
+  render(<App PageHeader={({ page }) => <header aria-label="站点导航">{page}</header>} />);
+  expect(screen.getByRole('banner', { name: '站点导航' })).toHaveTextContent(page);
+  expect(document.querySelector('.assistant-header')).toBeNull();
+  if (page === 'assistant') await screen.findByText('导购助手暂未启用');
+  if (page === 'tools') expect(screen.getByText('检测结果仅供参考')).toBeVisible();
+  expect(screen.getByRole('main')).toBeVisible();
+  expect(document.querySelector('.quality-header, .assistant-header, .mcp-header')).toBeNull();
+});
+
 test('tools route keeps its SEO title on mount and keyboard switching', () => {
   vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
   window.history.replaceState({}, '', '/tools');

@@ -53,7 +53,7 @@ const indexPage = { path: '/resources', title: 'AI 订阅价格与选购资料',
 const methodPage = { path: '/resources/methodology', title: 'AI 订阅报价怎么看：价格、期限与质保口径',
   description: '理解 AI 订阅的标价、结算价、预估价和起订量，区分期限、交付方式、订阅保障与使用保障，核对来源和采集时间。' };
 
-function renderDocument(origin: string, page: typeof indexPage, content: string, noindex = false): string {
+function renderDocument({ origin, catalogPath }: { origin: string; catalogPath: string | undefined }, page: typeof indexPage, content: string, noindex = false): string {
   const title = page.title + ' - ' + SITE_NAME;
   const url = origin + page.path;
   const schema = noindex ? null : pageSchema('guide', origin, { ...page, title });
@@ -70,8 +70,10 @@ function renderDocument(origin: string, page: typeof indexPage, content: string,
     + '<meta name="twitter:description" content="' + html(page.description) + '">'
     + (schema ? '<script type="application/ld+json">' + JSON.stringify(schema).replace(/</gu, '\\u003c') + '</script>' : '')
     + '</head><body class="resource-document"><a class="skip-link" href="#content">跳到正文</a>'
-    + '<header class="resource-header"><a class="resource-brand" href="/"><img src="/assets/favicon.png" width="36" height="36" alt="">'
-    + html(SITE_NAME) + '</a><a class="home-link" href="/">进入比价首页</a></header>'
+    + '<header class="resource-header"><a class="resource-brand" href="/"><img src="/assets/favicon.png" width="43" height="43" alt="">'
+    + html(SITE_NAME) + '</a><nav aria-label="主导航"><a href="/">首页</a>'
+    + (catalogPath ? `<a href="${html(catalogPath)}">商品行情</a>` : '')
+    + '<a href="/guide">选购指南</a><a href="/resources" aria-current="true">比价资料</a></nav></header>'
     + '<main id="content" class="resource-main"><nav class="resource-nav" aria-label="资料导航"><a href="/resources"'
     + (page.path === '/resources' ? ' aria-current="page"' : '') + '>价格与选购资料</a><a href="/resources/methodology"'
     + (page.path === '/resources/methodology' ? ' aria-current="page"' : '') + '>报价口径</a></nav>'
@@ -184,7 +186,8 @@ function priceContent(catalog: ReferenceCatalog, plans: ReferenceCatalogPlan[]):
 }
 
 export function registerResourcePages(adapter: FastifyAdapter, origin: string,
-  getReference: () => Promise<ReferenceCatalog>): () => Promise<string[]> {
+  getReference: () => Promise<ReferenceCatalog>, catalogPath?: string): () => Promise<string[]> {
+  const site = { origin, catalogPath };
   const server = adapter.getInstance();
   const cache = new Cache({ stores: [createMemoryStore(60_000, 1)], ttl: 60_000, maxBytes: 2 * 1024 * 1024 });
   const readReference = () => cache.wrap('reference', getReference);
@@ -198,7 +201,7 @@ export function registerResourcePages(adapter: FastifyAdapter, origin: string,
   });
   for (const [page, content] of [[indexPage, indexContent()], [methodPage, methodContent()], ...articles] as const) {
     server.get(page.path, async (_request, reply) => reply.type('text/html; charset=utf-8')
-      .header('Cache-Control', 'public, max-age=300').send(renderDocument(origin, page, content)));
+      .header('Cache-Control', 'public, max-age=300').send(renderDocument(site, page, content)));
   }
   for (const platform of platforms) {
     const page = { path: platform.path, title: platform.name + ' 官方订阅地区价比较',
@@ -208,10 +211,10 @@ export function registerResourcePages(adapter: FastifyAdapter, origin: string,
       try {
         const catalog = await readReference();
         const plans = subscriptionPlans(catalog, platform.appId);
-        if (plans.length) return reply.send(renderDocument(origin, page, priceContent(catalog, plans)));
+        if (plans.length) return reply.send(renderDocument(site, page, priceContent(catalog, plans)));
       } catch { request.log.warn('resource official prices unavailable'); }
       return reply.code(503).header('Retry-After', '60').header('X-Robots-Tag', 'noindex, follow')
-        .send(renderDocument(origin, page, '<section class="resource-panel"><h2>官方价格暂时不可用</h2>'
+        .send(renderDocument(site, page, '<section class="resource-panel"><h2>官方价格暂时不可用</h2>'
           + '<p>当前没有可展示的已发布价格，请稍后重试。你仍可进入比价首页查看第三方商铺报价。</p></section>', true));
     });
   }
@@ -220,7 +223,7 @@ export function registerResourcePages(adapter: FastifyAdapter, origin: string,
   }
   server.get('/resources/*', async (_request, reply) => reply.code(404).type('text/html; charset=utf-8')
     .header('X-Robots-Tag', 'noindex, follow')
-    .send(renderDocument(origin, { ...indexPage, title: '资料页不存在' },
+    .send(renderDocument(site, { ...indexPage, title: '资料页不存在' },
       '<section class="resource-panel"><p>这个资料地址不存在。请查看<a href="/resources">价格与选购资料</a>，或返回比价首页。</p></section>', true)));
   return async () => {
     const catalog = await readReference();

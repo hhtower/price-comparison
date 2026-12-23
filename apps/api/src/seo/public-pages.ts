@@ -117,7 +117,7 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
   const guidePaths = ['/guide', ...guides.map(page => page.path)];
   const origin = siteOrigin(options.siteUrl);
   const resourceSitemap = options.getOfficialReference
-    ? registerResourcePages(adapter, origin, options.getOfficialReference) : undefined;
+    ? registerResourcePages(adapter, origin, options.getOfficialReference, options.catalogPage?.path) : undefined;
   const excluded = ['/api/', '/v1/', '/metrics', '/ready', '/health'];
   // React replaces the server HTML and needs these public read endpoints to render.
   // Exact/path-query rules avoid accidentally allowing similarly prefixed private routes.
