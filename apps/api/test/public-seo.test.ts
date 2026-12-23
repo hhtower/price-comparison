@@ -255,6 +255,19 @@ test('sitemap only adds distinct public features accepted by the product route',
   assert.match((await fallback.inject('/sitemap.xml')).body, /products\/42<\/loc>/);
 });
 
+test('hiding tool discovery preserves bookmarks but removes navigation, indexing and sitemap links', async t => {
+  const server = setup(t, { hideTools: true });
+  for (const path of ['/', '/products/42', '/sitemap.xml']) {
+    const response = await server.inject(path);
+    assert.equal(response.statusCode, 200);
+    assert.doesNotMatch(response.body, /\/tools/u);
+  }
+  const tools = await server.inject('/tools');
+  assert.equal(tools.statusCode, 200);
+  assert.match(tools.headers['x-robots-tag'] as string, /noindex/u);
+  assert.match(tools.body, /name="robots" content="noindex/u);
+});
+
 test('sitemap lists only public canonical pages without invented modification dates', async t => {
   const response = await setup(t).inject('/sitemap.xml');
   assert.equal(response.statusCode, 200);

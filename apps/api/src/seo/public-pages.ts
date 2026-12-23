@@ -12,6 +12,7 @@ import { registerResourcePages, RESOURCE_STATIC_PATHS } from './resource-pages.j
 import type { ReferenceCatalog } from '../official-reference/official-reference.types.js';
 
 export interface PublicPagesOptions {
+  readonly hideTools?: boolean;
   readonly template: string;
   readonly siteUrl?: string;
   readonly renderHome?: () => string | Promise<string>;
@@ -91,10 +92,10 @@ function toolsContent(): string {
     + '<p>检测结果仅反映本次观测，模型名称或指纹匹配不能证明模型来源。启用 JavaScript 后可使用交互检测。</p>';
 }
 
-function renderPage(template: string, kind: PageKind, origin: string, content: string, unavailable = false,
+function renderPage({ template, hideTools }: PublicPagesOptions, kind: PageKind, origin: string, content: string, unavailable = false,
   custom?: { readonly page: ReturnType<typeof productPageMetadata>; readonly schema?: Record<string, unknown> }): string {
   const page = custom?.page ?? PAGE_METADATA[kind];
-  const noindex = kind === 'admin' || kind === 'assistant' || unavailable;
+  const noindex = kind === 'admin' || kind === 'assistant' || (kind === 'tools' && hideTools) || unavailable;
   const canonical = origin + page.path;
   const schema = noindex ? null : custom?.schema ?? pageSchema(kind, origin, page);
   const metadata = '<meta name="description" content="' + escapeHtml(page.description) + '">'
@@ -108,7 +109,8 @@ function renderPage(template: string, kind: PageKind, origin: string, content: s
     + (schema ? '<script id="page-structured-data" type="application/ld+json">' + JSON.stringify(schema).replace(/</gu, '\\u003c') + '</script>' : '');
   const navigation = kind === 'guide'
     ? ''
-    : '<nav aria-label="网站导航"><a href="/">' + escapeHtml(SITE_NAME) + '</a> · <a href="/tools">检测工具</a> · <a href="/guide">新手指南</a></nav>';
+    : '<nav aria-label="网站导航"><a href="/">' + escapeHtml(SITE_NAME) + '</a>'
+      + (hideTools ? '' : ' · <a href="/tools">检测工具</a>') + ' · <a href="/guide">新手指南</a></nav>';
   const body = '<main class="seo-document' + (kind === 'guide' ? ' purchase-guide-page' : '') + '">' + navigation + content + '</main>';
   return template.replace(/<title>[\s\S]*?<\/title>/u, () => '<title>' + escapeHtml(page.title) + '</title>')
     .replace(/<meta\s+name="description"[^>]*>/u, '')
@@ -172,7 +174,7 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
       }
       return reply.type('application/xml; charset=utf-8').header('Cache-Control', 'no-cache')
         .send('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-          + ['/', ...catalogPaths, '/tools', ...guidePaths, ...products.items.map(product => productPagePath(product.id)), ...features, ...resources, ...reports]
+          + ['/', ...catalogPaths, ...(options.hideTools ? [] : ['/tools']), ...guidePaths, ...products.items.map(product => productPagePath(product.id)), ...features, ...resources, ...reports]
             .map(path => '<url><loc>' + escapeHtml(origin + path) + '</loc></url>').join('') + '</urlset>');
     } catch {
       request.log.warn('public product sitemap unavailable');
@@ -184,7 +186,7 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
     const pageNumber = publicPageNumber((request.query as Record<string, unknown>).page);
     reply.type('text/html; charset=utf-8').header('Cache-Control', 'no-cache');
     const missing = (message = '商品不存在') => reply.code(404).header('X-Robots-Tag', 'noindex, nofollow')
-      .send(renderPage(options.template, 'public', origin, '<h1>' + message + '</h1>', true));
+      .send(renderPage(options, 'public', origin, '<h1>' + message + '</h1>', true));
     if (!pageNumber) return missing('商品分页不存在');
     if (!/^[1-9][0-9]{0,18}$/u.test(id) || BigInt(id) >= 2n ** 63n) return missing();
     if (kind !== undefined && !MEMBERSHIP_GROUPS.includes(kind as MembershipGroup)) return missing();
@@ -221,11 +223,11 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
         + (pageNumber > 1 ? '<a rel="prev" href="' + escapeHtml(scopedUrl(productPagePath(id, pageNumber - 1, membershipKind))) + '">上一页报价</a> · ' : '')
         + '<span>第' + pageNumber + '页</span>'
         + (pageNumber * PRODUCT_PAGE_SIZE < total ? ' · <a rel="next" href="' + escapeHtml(scopedUrl(productPagePath(id, pageNumber + 1, membershipKind))) + '">下一页报价</a>' : '') + '</nav>';
-      return reply.send(renderPage(options.template, 'public', origin, content, false, { page, schema }));
+      return reply.send(renderPage(options, 'public', origin, content, false, { page, schema }));
     } catch {
       request.log.warn('public product HTML unavailable');
       return reply.code(503).header('Retry-After', '60').header('X-Robots-Tag', 'noindex, nofollow')
-        .send(renderPage(options.template, 'public', origin, '<h1>商品报价暂时不可用</h1><p>请稍后重试。</p>', true));
+        .send(renderPage(options, 'public', origin, '<h1>商品报价暂时不可用</h1><p>请稍后重试。</p>', true));
     }
   });
   for (const path of ['/', ...catalogPaths]) server.get(path, async (request, reply) => {
@@ -238,12 +240,12 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
         if (typeof cursor !== 'string' || cursor.length > 1024 || decodeCatalogCursor(cursor).sort) throw new Error();
       } catch {
         return reply.code(404).header('X-Robots-Tag', 'noindex, nofollow')
-          .send(renderPage(options.template, 'public', origin, '<h1>商品分页不存在</h1>', true));
+          .send(renderPage(options, 'public', origin, '<h1>商品分页不存在</h1>', true));
       }
     }
     try {
       if (renderHome) {
-        return reply.send(renderPage(options.template, 'public', origin, await renderHome(), false, {
+        return reply.send(renderPage(options, 'public', origin, await renderHome(), false, {
           page: PAGE_METADATA.public,
           schema: { '@context': 'https://schema.org', '@type': 'WebPage', url: origin + '/', name: PAGE_METADATA.public.title },
         }));
@@ -251,34 +253,36 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
       // Reuses CatalogService's bounded summary and existing versioned cache; no bot-specific content.
       const catalog = await options.getCatalog(cursor ? { cursor: cursor as string, limit: 20 } : undefined);
       if (cursor && !catalog.items.length) return reply.code(404).header('X-Robots-Tag', 'noindex, nofollow')
-        .send(renderPage(options.template, 'public', origin, '<h1>商品分页不存在</h1>', true));
-      return reply.send(renderPage(options.template, 'public', origin, catalogContent(catalog, metadata), false,
+        .send(renderPage(options, 'public', origin, '<h1>商品分页不存在</h1>', true));
+      return reply.send(renderPage(options, 'public', origin, catalogContent(catalog, metadata), false,
         { page: catalogPageMetadata(cursor as string | undefined, metadata) }));
     } catch {
       request.log.warn('public catalog HTML unavailable');
       return reply.code(503).header('Retry-After', '60').header('X-Robots-Tag', 'noindex, nofollow')
-        .send(renderPage(options.template, 'public', origin, '<h1>商品报价暂时不可用</h1><p>请稍后重试。</p>', true));
+        .send(renderPage(options, 'public', origin, '<h1>商品报价暂时不可用</h1><p>请稍后重试。</p>', true));
     }
   });
   const directory = guides.length ? '<nav aria-label="选购主题">' + guides.map(page =>
     `<a href="${escapeHtml(page.path)}">${escapeHtml(page.heading)}</a>`).join(' · ') + '</nav>' : '';
   server.get('/guide', async (_request, reply) => reply.type('text/html; charset=utf-8')
-    .send(renderPage(options.template, 'guide', origin, guideContent(directory))));
+    .send(renderPage(options, 'guide', origin, guideContent(directory))));
   for (const page of guides) {
     if (!/^\/guide\/[a-z0-9-]+$/u.test(page.path)) throw new Error('Invalid guide path');
     const body = `<a href="/guide">选购指南</a><h1>${escapeHtml(page.heading)}</h1><p>${escapeHtml(page.description)}</p>${page.content}`;
     server.get(page.path, async (_request, reply) => reply.type('text/html; charset=utf-8')
-      .send(renderPage(options.template, 'guide', origin, body, false, { page })));
+      .send(renderPage(options, 'guide', origin, body, false, { page })));
   }
-  server.get('/tools', async (_request, reply) => reply.type('text/html; charset=utf-8')
-    .send(renderPage(options.template, 'tools', origin, toolsContent())));
+  server.get('/tools', async (_request, reply) => {
+    if (options.hideTools) reply.header('X-Robots-Tag', 'noindex, nofollow');
+    return reply.type('text/html; charset=utf-8').send(renderPage(options, 'tools', origin, toolsContent()));
+  });
   server.get('/admin', async (_request, reply) => reply.type('text/html; charset=utf-8').header('Cache-Control', 'no-store')
-    .send(renderPage(options.template, 'admin', origin, '<h1>管理端</h1><p>请启用 JavaScript 并登录。</p>')));
+    .send(renderPage(options, 'admin', origin, '<h1>管理端</h1><p>请启用 JavaScript 并登录。</p>')));
   server.get('/assistant', async (_request, reply) => reply.type('text/html; charset=utf-8').header('Cache-Control', 'no-store')
-    .send(renderPage(options.template, 'assistant', origin, '<h1>导购助手</h1><p>启用 JavaScript 后查看服务状态并开始独立对话。</p><p><a href="/guide">查看选购指南</a> · <a href="/">返回商品列表</a></p>')));
+    .send(renderPage(options, 'assistant', origin, '<h1>导购助手</h1><p>启用 JavaScript 后查看服务状态并开始独立对话。</p><p><a href="/guide">查看选购指南</a> · <a href="/">返回商品列表</a></p>')));
   server.get('/mcp', async (_request, reply) => reply.type('text/html; charset=utf-8')
     .header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer').header('X-Robots-Tag', 'noindex, nofollow')
-    .send(renderPage(options.template, 'public', origin,
+    .send(renderPage(options, 'public', origin,
       '<h1>Skill / MCP 接入</h1><p>一次申请，共用密钥。通过 Skill 或 MCP 查询商品、商铺报价与价格历史，统一审核、限流和有效期。</p><p><a href="/assets/access/skill.md">Skill 接入说明</a> · <a href="/assets/access/mcp.md">MCP 接入说明</a></p><p>启用 JavaScript 后登录、提交申请或领取密钥。</p>',
       true, { page: { path: '/mcp', title: 'Skill / MCP 接入 - ' + SITE_NAME, description: '一次申请，共用密钥，通过 Skill 或 MCP 查询商品、商铺报价与价格历史。' } })));
   for (const path of [...catalogPaths, '/tools', '/admin', ...guidePaths, '/assistant', '/mcp']) server.get(path + '/', async (request, reply) => {

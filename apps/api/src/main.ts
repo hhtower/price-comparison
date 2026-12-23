@@ -24,8 +24,8 @@ import {
 const DEFAULT_PORT = 3000;
 const DEFAULT_BODY_LIMIT = 1_048_576;
 
-export async function createApp({ renderHome, catalogPage, guidePages, getSitemapFeatures, getReportPaths, rewriteUrl }:
-  Pick<PublicPagesOptions, 'renderHome' | 'catalogPage' | 'guidePages' | 'getSitemapFeatures' | 'getReportPaths'> & Pick<FastifyServerOptions, 'rewriteUrl'> = {}): Promise<NestFastifyApplication> {
+export async function createApp({ rewriteUrl, ...pages }:
+  Pick<PublicPagesOptions, 'renderHome' | 'catalogPage' | 'guidePages' | 'getSitemapFeatures' | 'getReportPaths' | 'hideTools'> & Pick<FastifyServerOptions, 'rewriteUrl'> = {}): Promise<NestFastifyApplication> {
   const adapter = new FastifyAdapter({ logger: true, bodyLimit: DEFAULT_BODY_LIMIT, rewriteUrl });
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
@@ -63,11 +63,7 @@ export async function createApp({ renderHome, catalogPage, guidePages, getSitema
   registerMcpEndpoint(app);
   if (existsSync(resolve(clientRoot, 'index.html'))) {
     registerPublicPages(adapter, {
-      renderHome,
-      catalogPage,
-      guidePages,
-      getSitemapFeatures,
-      getReportPaths,
+      ...pages,
       template: readFileSync(resolve(clientRoot, 'index.html'), 'utf8'),
       siteUrl: process.env.PUBLIC_SITE_URL,
       getCatalog: input => app.get(CatalogService).getCatalog(input ?? { limit: 20 }),
