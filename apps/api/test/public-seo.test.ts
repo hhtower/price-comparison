@@ -231,6 +231,30 @@ test('robots allows public crawling and advertises the canonical sitemap', async
   assert.doesNotMatch(response.body, /Disallow: \/\s*$/m);
 });
 
+test('custom home allows its rendering request without opening other API paths', async t => {
+  const server = setup(t, { renderHome: () => '<h1>首页</h1>' });
+  server.get('/api/home', async () => ({}));
+  const rules = (await server.inject('/robots.txt')).body.split('\n');
+  assert.deepEqual(rules.filter(rule => rule.startsWith('Allow: /api/home')), ['Allow: /api/home$']);
+  assert.ok(rules.includes('Disallow: /api/'));
+  assert.equal((await server.inject('/api/home')).headers['x-robots-tag'], 'noindex, nofollow');
+});
+
+test('sitemap only adds distinct public features accepted by the product route', async t => {
+  const product = { id: '42', name: 'ChatGPT Plus', identity: plusIdentity, isAiMembership: true };
+  const options = { getProducts: async () => ({ items: [product, { id: '43' }] }), getProduct: async () => product };
+  const server = setup(t, { ...options, getSitemapFeatures: async () => [
+    { id: '42', feature: 'top_up' }, { id: '42', feature: 'top_up' }, { id: '42', feature: 'unclassified' },
+    { id: '42', feature: 'invalid' }, { id: '43', feature: 'account' }, { id: '404', feature: 'rental' },
+  ] });
+  const xml = new JSDOM((await server.inject('/sitemap.xml')).body, { contentType: 'application/xml' }).window.document;
+  const links = [...xml.querySelectorAll('loc')].map(node => new URL(node.textContent!).pathname);
+  assert.deepEqual(links.filter(path => path.includes('/features/')), ['/products/42/features/top_up']);
+  assert.equal((await server.inject('/products/42/features/top_up')).statusCode, 200);
+  const fallback = setup(t, { ...options, getSitemapFeatures: async () => { throw Error('offline'); } });
+  assert.match((await fallback.inject('/sitemap.xml')).body, /products\/42<\/loc>/);
+});
+
 test('sitemap lists only public canonical pages without invented modification dates', async t => {
   const response = await setup(t).inject('/sitemap.xml');
   assert.equal(response.statusCode, 200);

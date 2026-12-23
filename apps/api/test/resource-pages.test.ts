@@ -113,6 +113,7 @@ test('price pages separate subscription periods and seats and exclude the softwa
   assert.equal(doc.querySelectorAll('details.resource-plan[open]').length, 1);
   assert.match(doc.body.textContent!, /每月/);
   assert.match(doc.body.textContent!, /每席位 · 每年/);
+  assert.match(doc.querySelectorAll('.price-summary')[1]!.textContent!, /每席位 · 每年.*美国.*20\.00 USD.*1400\.00/);
   assert.equal(doc.querySelector('a[href="' + price.sourceUrl + '"]')!.textContent, 'App Store');
   assert.ok(doc.querySelector('time[datetime="2026-11-29T08:00:00.000Z"]'));
   assert.match(doc.body.textContent!, /2026-11-29/);
@@ -141,15 +142,20 @@ test('expired prices and missing conversions remain explicit and never set the c
     prices: [
       { ...price, cnyAmount: 1, stale: true },
       { ...price, country: 'jp', countryName: '日本', cnyAmount: null },
+      { ...price, country: 'ca', countryName: '加拿大', cnyAmount: 150 },
       { ...price, country: 'hk', countryName: '中国香港', cnyAmount: 120 },
     ],
   }];
   const response = await setup(t, async () => data).inject('/resources/prices/chatgpt');
   const doc = new JSDOM(response.body).window.document;
-  assert.match(doc.querySelector('.price-summary')!.textContent!, /120\.00/);
+  const summary = doc.querySelector('.price-summary')!;
+  assert.match(summary.textContent!, /Plus.*每月.*2 条.*中国香港.*20\.00 USD.*120\.00/);
+  assert.equal(summary.querySelector('a')!.getAttribute('href'), price.sourceUrl);
+  assert.equal(summary.querySelector('time')!.getAttribute('datetime'), '2026-11-29T08:00:00.000Z');
+  assert.doesNotMatch(summary.textContent!, /美国|日本/);
   assert.match(doc.body.textContent!, /已过期/);
   assert.match(doc.body.textContent!, /暂无汇率/);
-  assert.equal(doc.querySelectorAll('tbody tr').length, 3);
+  assert.equal(doc.querySelectorAll('tbody tr').length, 4);
 });
 
 test('price markup escapes names and refuses unsafe source links', async t => {

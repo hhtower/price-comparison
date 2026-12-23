@@ -19,8 +19,13 @@ export interface PublicPagesOptions {
   readonly guidePages?: readonly { path: string; heading: string; title: string; description: string; content: string }[];
   readonly getCatalog: (input?: CatalogQueryInput) => Promise<CatalogPage>;
   readonly getProducts: () => Promise<PublicCatalogProducts>;
+  readonly getSitemapFeatures?: () => Promise<readonly { id: string; feature: MembershipGroup }[]>;
   readonly getProduct: (id: string) => Promise<PublicCatalogProduct | null>;
   readonly getOfficialReference?: () => Promise<ReferenceCatalog>;
+}
+
+function supportsFeature(product: PublicCatalogProduct, feature: MembershipGroup): boolean {
+  return (product.isAiMembership || isGoogleMail(product.identity)) && membershipGroupKinds(product.identity).includes(feature);
 }
 
 function renderOffer(offer: CatalogOffer): string {
@@ -123,6 +128,7 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
   // Exact/path-query rules avoid accidentally allowing similarly prefixed private routes.
   const renderResources = ['/api/catalog$', '/api/catalog?', '/api/catalog/facets$', '/api/catalog/facets?',
     '/api/catalog/products$', '/api/catalog/products?', '/api/catalog/products/', '/api/quality/catalog$'];
+  if (options.renderHome) renderResources.push('/api/home$');
   server.addHook('onRequest', async (request, reply) => {
     const path = request.url.split('?')[0]!;
     if (/^\/(?:admin|assistant|api|v1)(?:\/|$)/u.test(path) || ['/metrics', '/ready', '/health'].includes(path)) {
@@ -137,6 +143,16 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
   server.get('/sitemap.xml', async (request, reply) => {
     try {
       const products = await options.getProducts();
+      const features = new Set<string>();
+      if (options.getSitemapFeatures) {
+        const byId = new Map(products.items.map(product => [product.id, product]));
+        try {
+          for (const { id, feature } of await options.getSitemapFeatures()) {
+            const product = byId.get(id);
+            if (product && feature !== 'unclassified' && supportsFeature(product, feature)) features.add(productPagePath(id, 1, feature));
+          }
+        } catch { request.log.warn('product feature sitemap unavailable'); }
+      }
       let resources: readonly string[] = [];
       if (resourceSitemap) {
         try { resources = await resourceSitemap(); }
@@ -147,7 +163,7 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
       }
       return reply.type('application/xml; charset=utf-8').header('Cache-Control', 'no-cache')
         .send('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-          + ['/', ...catalogPaths, '/tools', ...guidePaths, ...products.items.map(product => '/products/' + product.id), ...resources]
+          + ['/', ...catalogPaths, '/tools', ...guidePaths, ...products.items.map(product => productPagePath(product.id)), ...features, ...resources]
             .map(path => '<url><loc>' + escapeHtml(origin + path) + '</loc></url>').join('') + '</urlset>');
     } catch {
       request.log.warn('public product sitemap unavailable');
@@ -177,7 +193,7 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
       const product = await options.getProduct(id);
       if (!product) return missing();
       if (product.mergedIntoId) return reply.code(308).redirect(scopedUrl(productPagePath(product.mergedIntoId, pageNumber, mergedFeature(product.identity, membershipKind))));
-      if (membershipKind && ((!product.isAiMembership && !isGoogleMail(product.identity)) || !membershipGroupKinds(product.identity).includes(membershipKind))) return missing();
+      if (membershipKind && !supportsFeature(product, membershipKind)) return missing();
       const catalog = await options.getCatalog({ standardProductId: id, detailKind: 'offers', detailPage: pageNumber - 1, detailPageSize: PRODUCT_PAGE_SIZE, currency: filters.currency, offerSort: 'price',
         ...(filters.quantity ? { quantity: filters.quantity } : {}),
         ...(filters.tags.length ? { tags: filters.tags } : {}),

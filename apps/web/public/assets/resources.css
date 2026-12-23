@@ -67,7 +67,7 @@ caption { padding: 10px 14px; color: var(--resource-muted); background: #f8fafc;
 th, td { padding: 12px 14px; border-top: 1px solid var(--resource-line); vertical-align: middle; }
 thead th { color: #40575a; background: #f8fafc; font-size: 12px; font-weight: 700; white-space: nowrap; }
 tbody th { font-weight: 650; }
-.resource-source { display: block; margin-top: 3px; font-size: 12px; font-weight: 400; }
+th .resource-source { display: block; margin-top: 3px; font-size: 12px; font-weight: 400; }
 .resource-money, time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 time { color: var(--resource-muted); font-size: 12px; }
 .resource-current, .resource-stale { display: inline-block; padding: 3px 7px; border-radius: 6px; font-size: 11px; white-space: nowrap; }

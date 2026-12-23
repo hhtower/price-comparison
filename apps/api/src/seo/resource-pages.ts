@@ -150,6 +150,12 @@ function time(value: string): string {
   return '<time datetime="' + iso + '">' + iso.slice(0, 10) + ' ' + iso.slice(11, 16) + ' UTC</time>';
 }
 
+function sourceLink(price: ReferenceCatalogPrice): string {
+  const url = publicSourceUrl(price.sourceUrl)!;
+  const source = new URL(url).hostname === 'apps.apple.com' ? 'App Store' : '官方网页';
+  return '<a class="resource-source" href="' + html(url) + '" rel="noopener noreferrer">' + source + '</a>';
+}
+
 function priceContent(catalog: ReferenceCatalog, plans: ReferenceCatalogPlan[]): string {
   return '<aside class="resource-note"><strong>先确认比较范围</strong><p>仅展示已经采集的官方订阅方案，不代表所有渠道或所有地区。'
     + '每个方案按原有计费周期分别比较，每席位价格不等于整个团队的总价。地区资格、税费和支付条件请回到官方来源核对。</p>'
@@ -158,21 +164,20 @@ function priceContent(catalog: ReferenceCatalog, plans: ReferenceCatalogPlan[]):
       const label = formatPlanName(plan) + ' · ' + (formatPeriod(plan.period, plan.unit) || '周期未标明');
       const eligible = /^P[1-9][0-9]*[DWMY]$/.test(plan.period ?? '')
         ? plan.prices.filter(price => !price.stale && converted(price.cnyAmount)) : [];
-      const minimum = eligible.length ? Math.min(...eligible.map(price => price.cnyAmount!)) : null;
+      const minimum = eligible.length ? eligible.reduce((best, price) => price.cnyAmount! < best.cnyAmount! ? price : best) : null;
       return '<details class="resource-panel resource-plan"' + (index === 0 ? ' open' : '') + '><summary><h2>'
         + html(label) + '<small>' + plan.prices.length + ' 条地区价</small></h2></summary><p class="price-summary">'
         + (minimum === null ? '暂无可用于人民币比较的有效报价，请核对原币价、周期和来源时间。'
-          : '在本页已采集且未标记过期的同一方案中，最低换算参考价约 ¥' + minimum.toFixed(2) + '。')
+          : html(label) + '：本页 ' + eligible.length + ' 条未过期且可换算的报价中，最低参考价为'
+            + html(minimum.countryName) + ' ' + minimum.amount.toFixed(2) + ' ' + html(minimum.currency)
+            + '（约 ¥' + minimum.cnyAmount!.toFixed(2) + '）。采集于 ' + time(minimum.capturedAt) + '，来源：' + sourceLink(minimum) + '。')
         + '</p><div class="resource-table-scroll" tabindex="0" role="region" aria-labelledby="price-table-' + index + '">'
         + '<table><caption id="price-table-' + index + '">' + html(label) + '官方价格与来源'
         + '<span class="resource-table-hint">横向滑动查看完整信息</span></caption>'
         + '<thead><tr><th scope="col">地区 / 渠道</th><th scope="col">原币标价</th><th scope="col">约合人民币</th>'
         + '<th scope="col">采集时间</th><th scope="col">状态</th></tr></thead><tbody>'
         + plan.prices.map(price => {
-          const url = publicSourceUrl(price.sourceUrl)!;
-          const source = new URL(url).hostname === 'apps.apple.com' ? 'App Store' : '官方网页';
-          return '<tr><th scope="row">' + html(price.countryName) + '<a class="resource-source" href="' + html(url)
-            + '" rel="noopener noreferrer">' + source + '</a></th><td class="resource-money">'
+          return '<tr><th scope="row">' + html(price.countryName) + sourceLink(price) + '</th><td class="resource-money">'
             + price.amount.toFixed(2) + ' ' + html(price.currency) + '</td><td class="resource-money">'
             + (converted(price.cnyAmount) ? '¥' + price.cnyAmount.toFixed(2) : '暂无汇率') + '</td><td>'
             + time(price.capturedAt) + '</td><td><span class="' + (price.stale ? 'resource-stale' : 'resource-current') + '">'
