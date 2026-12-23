@@ -12,7 +12,7 @@ import { registerResourcePages, RESOURCE_STATIC_PATHS } from './resource-pages.j
 import type { ReferenceCatalog } from '../official-reference/official-reference.types.js';
 
 export interface PublicPagesOptions {
-  readonly hideTools?: boolean;
+  readonly toolsMode?: 'hidden' | 'custom';
   readonly template: string;
   readonly siteUrl?: string;
   readonly renderHome?: () => string | Promise<string>;
@@ -92,10 +92,10 @@ function toolsContent(): string {
     + '<p>检测结果仅反映本次观测，模型名称或指纹匹配不能证明模型来源。启用 JavaScript 后可使用交互检测。</p>';
 }
 
-function renderPage({ template, hideTools }: PublicPagesOptions, kind: PageKind, origin: string, content: string, unavailable = false,
+function renderPage({ template, toolsMode }: PublicPagesOptions, kind: PageKind, origin: string, content: string, unavailable = false,
   custom?: { readonly page: ReturnType<typeof productPageMetadata>; readonly schema?: Record<string, unknown> }): string {
   const page = custom?.page ?? PAGE_METADATA[kind];
-  const noindex = kind === 'admin' || kind === 'assistant' || (kind === 'tools' && hideTools) || unavailable;
+  const noindex = kind === 'admin' || kind === 'assistant' || (kind === 'tools' && toolsMode === 'hidden') || unavailable;
   const canonical = origin + page.path;
   const schema = noindex ? null : custom?.schema ?? pageSchema(kind, origin, page);
   const metadata = '<meta name="description" content="' + escapeHtml(page.description) + '">'
@@ -110,7 +110,7 @@ function renderPage({ template, hideTools }: PublicPagesOptions, kind: PageKind,
   const navigation = kind === 'guide'
     ? ''
     : '<nav aria-label="网站导航"><a href="/">' + escapeHtml(SITE_NAME) + '</a>'
-      + (hideTools ? '' : ' · <a href="/tools">检测工具</a>') + ' · <a href="/guide">新手指南</a></nav>';
+      + (toolsMode === 'hidden' ? '' : ` · <a href="/tools">${toolsMode === 'custom' ? '实用工具' : '检测工具'}</a>`) + ' · <a href="/guide">新手指南</a></nav>';
   const body = '<main class="seo-document' + (kind === 'guide' ? ' purchase-guide-page' : '') + '">' + navigation + content + '</main>';
   return template.replace(/<title>[\s\S]*?<\/title>/u, () => '<title>' + escapeHtml(page.title) + '</title>')
     .replace(/<meta\s+name="description"[^>]*>/u, '')
@@ -174,7 +174,7 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
       }
       return reply.type('application/xml; charset=utf-8').header('Cache-Control', 'no-cache')
         .send('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-          + ['/', ...catalogPaths, ...(options.hideTools ? [] : ['/tools']), ...guidePaths, ...products.items.map(product => productPagePath(product.id)), ...features, ...resources, ...reports]
+          + ['/', ...catalogPaths, ...(options.toolsMode === 'hidden' ? [] : ['/tools']), ...guidePaths, ...products.items.map(product => productPagePath(product.id)), ...features, ...resources, ...reports]
             .map(path => '<url><loc>' + escapeHtml(origin + path) + '</loc></url>').join('') + '</urlset>');
     } catch {
       request.log.warn('public product sitemap unavailable');
@@ -272,8 +272,8 @@ export function registerPublicPages(adapter: FastifyAdapter, options: PublicPage
     server.get(page.path, async (_request, reply) => reply.type('text/html; charset=utf-8')
       .send(renderPage(options, 'guide', origin, body, false, { page })));
   }
-  server.get('/tools', async (_request, reply) => {
-    if (options.hideTools) reply.header('X-Robots-Tag', 'noindex, nofollow');
+  if (options.toolsMode !== 'custom') server.get('/tools', async (_request, reply) => {
+    if (options.toolsMode === 'hidden') reply.header('X-Robots-Tag', 'noindex, nofollow');
     return reply.type('text/html; charset=utf-8').send(renderPage(options, 'tools', origin, toolsContent()));
   });
   server.get('/admin', async (_request, reply) => reply.type('text/html; charset=utf-8').header('Cache-Control', 'no-store')

@@ -25,7 +25,7 @@ const DEFAULT_PORT = 3000;
 const DEFAULT_BODY_LIMIT = 1_048_576;
 
 export async function createApp({ rewriteUrl, ...pages }:
-  Pick<PublicPagesOptions, 'renderHome' | 'catalogPage' | 'guidePages' | 'getSitemapFeatures' | 'getReportPaths' | 'hideTools'> & Pick<FastifyServerOptions, 'rewriteUrl'> = {}): Promise<NestFastifyApplication> {
+  Pick<PublicPagesOptions, 'renderHome' | 'catalogPage' | 'guidePages' | 'getSitemapFeatures' | 'getReportPaths' | 'toolsMode'> & Pick<FastifyServerOptions, 'rewriteUrl'> = {}): Promise<NestFastifyApplication> {
   const adapter = new FastifyAdapter({ logger: true, bodyLimit: DEFAULT_BODY_LIMIT, rewriteUrl });
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
