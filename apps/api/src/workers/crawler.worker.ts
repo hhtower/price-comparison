@@ -144,6 +144,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
       const outcomes = new Map<string, SettlementResult>();
       let shopObservation: ShopObservation | undefined;
       let partialList = false;
+      let listError: Error | undefined;
       listStarted = performance.now();
       const crawlShop = adapter.id === 'catalog-json-v1'
         ? { ...shop, apiKey: decryptCrawlKey(shop.crawl_key_ciphertext, shop.url) } : shop;
@@ -152,7 +153,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
         signal,
         ...(needsShopObservation(shop.shop_rating, shop, now(), ttlMs)
           ? { onShopObservation: (observation: ShopObservation) => { shopObservation = observation; } } : {}),
-        onPartialList: () => { partialList = true; },
+        onPartialList: error => { partialList = true; listError = error; },
         ...(['prism', 'acg-faka', 'catalog-json-v1'].includes(adapter.id) ? { cnyPerUsd: await latestCnyPerUsd(database) } : {}),
         settlementProductIds: new Set(),
         excludedListingIds: async listings => {
@@ -167,7 +168,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
       metrics.data.durations.list += Math.round(performance.now() - listStarted);
       listFinished = true;
       signal.throwIfAborted();
-      const report = settlementReport(outcomes.values());
+      const report = settlementReport(outcomes.values(), listError ? 'partial' : 'succeeded');
       const settlementError = describeSettlementError(report);
       const inputs = crawled.map(item => ({ shopId, externalId: String(item.externalId), name: String(item.name), sourceName: item.sourceName ?? item.name,
         description: item.description ?? '', spec: String(item.spec ?? ''), sourceCategory: String(item.sourceCategory ?? ''),
@@ -246,30 +247,36 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
           await transaction.insertInto('standardization_outbox').values(events.map(event => ({ product_id: event.product_id, event_id: event.id, fingerprint: event.fingerprint, status: 'queued' }))).onConflict(c => c.doNothing()).execute();
         }
         await refreshQueuedSettlements(transaction, shop);
-        await transaction.updateTable('shops').set({
-          rating_manifest: jsonb(manifest),
-          shop_rating: jsonb(mergeShopObservation(shop.shop_rating, shop, shopObservation ?? null, Date.now(),
-            partialList ? undefined : summarizeProductSales(adapter.id, completeList))),
-        }).where('id', '=', shopId).execute();
-        await shops.markFetchSucceeded(shopId, jitteredIntervalMs(deps.targetIntervalMs ?? DEFAULT_CRAWLER_TARGET_INTERVAL_MS), transaction);
+        if (listError) {
+          await shops.markFetchFailed(shopId, listError.message, undefined, undefined, transaction);
+          metrics.data.listFailed++;
+        } else {
+          await transaction.updateTable('shops').set({
+            rating_manifest: jsonb(manifest),
+            shop_rating: jsonb(mergeShopObservation(shop.shop_rating, shop, shopObservation ?? null, Date.now(),
+              partialList ? undefined : summarizeProductSales(adapter.id, completeList))),
+          }).where('id', '=', shopId).execute();
+          await shops.markFetchSucceeded(shopId, jitteredIntervalMs(deps.targetIntervalMs ?? DEFAULT_CRAWLER_TARGET_INTERVAL_MS), transaction);
+          metrics.data.listSucceeded++;
+        }
         signal.throwIfAborted();
-        metrics.data.listSucceeded++;
         metrics.data.durations.transaction = transactionBefore + Math.round(performance.now() - transactionStarted!);
         metrics.data.durations.total = initialTotal + Math.round(performance.now() - startedAt);
         const completed = await transaction.updateTable('fetch_runs').set({
-          item_count: BigInt(crawled.length), settlement_report: jsonb(report), error: settlementError, crawl_metrics: jsonb(metrics.data),
-          status: 'succeeded', finished_at: sql<Date>`now()`, claimed_by: null, claim_token: null, lease_until: null,
+          item_count: BigInt(crawled.length), settlement_report: jsonb(report), error: listError?.message ?? settlementError, crawl_metrics: jsonb(metrics.data),
+          ...(listError ? {} : { status: 'succeeded' as const, finished_at: sql<Date>`now()`, claimed_by: null, claim_token: null, lease_until: null }),
         })
           .where(crawlClaim(job)).executeTakeFirst();
         if (completed.numUpdatedRows !== 1n) throw new Error('crawler lease expired before commit');
         signal.throwIfAborted();
       });
       snapshotPersisted = true;
+      if (listError) throw listError;
     } catch (error) {
       if (!snapshotPersisted) {
         if (!isSettlement) {
           metrics.data.listSucceeded = Number((job.row.crawl_metrics as any)?.listSucceeded ?? 0);
-          metrics.data.listFailed++;
+          metrics.data.listFailed = Number((job.row.crawl_metrics as any)?.listFailed ?? 0) + 1;
           if (!listFinished) metrics.data.durations.list += Math.round(performance.now() - listStarted);
         }
         if (/lease|claim.*expired/i.test(error instanceof Error ? error.message : String(error))) metrics.data.leaseFailures++;

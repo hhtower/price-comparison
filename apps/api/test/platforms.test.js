@@ -448,7 +448,39 @@ test('liandong keeps source categories from the goods API in crawling and approv
   assert.equal(products[0].sourceData.category.name, 'ChatGPT Plus');
 });
 
-test('liandong fails the whole snapshot when a later page fails or is malformed', async () => {
+test('liandong keeps only fully validated pages when partial updates are supported', async () => {
+  for (const next of [
+    () => new Response('', { status: 520 }),
+    () => { throw new Error('network failure'); },
+    () => apiResponse([apiProduct('second'), apiProduct('first')]),
+    () => apiResponse([apiProduct('second'), { name: 'invalid' }]),
+  ]) {
+    let calls = 0, failure;
+    const products = await crawlLiandong(null, { url: 'https://wzyp.cn/shop/token' },
+      async () => ++calls === 1 ? apiResponse([apiProduct('first')]) : next(), {
+        settlementProductIds: new Set(), onPartialList: error => { failure = error; },
+        onListComplete: () => assert.fail('incomplete list'),
+      });
+    assert.ok(failure instanceof Error);
+    assert.equal(calls, 2);
+    assert.deepEqual(products.map(product => product.externalId), ['first']);
+  }
+});
+
+test('liandong never publishes an empty or cancelled partial update', async () => {
+  const shop = { url: 'https://wzyp.cn/shop/token' };
+  const controller = new AbortController();
+  const options = { signal: controller.signal, onPartialList: () => assert.fail('unexpected partial update') };
+  await assert.rejects(crawlLiandong(null, shop, async () => new Response('', { status: 520 }), options), /HTTP 520/);
+  let calls = 0;
+  await assert.rejects(crawlLiandong(null, shop, async () => {
+    if (++calls === 1) return apiResponse([apiProduct('first')]);
+    controller.abort();
+    throw new Error('network failure');
+  }, options), { name: 'AbortError' });
+});
+
+test('liandong rejects incomplete snapshots when partial updates are not supported', async () => {
   for (const nextResponse of [
     () => new Response('', { status: 503 }),
     () => new Response('{broken'),

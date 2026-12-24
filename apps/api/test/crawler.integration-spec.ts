@@ -1876,34 +1876,53 @@ describe('complete shop snapshot synchronization', () => {
     assert.ok((await visibleProducts()).includes(String(product.id)));
   });
 
-  test('incomplete liandong totals preserve published products and quotes until a complete snapshot succeeds', async () => {
-    const s = await shop();
-    await refresh(s.id, [listing('existing')]);
-    const product = await publish(s.id, 'existing');
-    await database.updateTable('shops').set({ platform: 'liandong', url: `https://wzyp.cn/shop/total-${s.id}` }).where('id', '=', s.id).execute();
-    const beforeOffers = await database.selectFrom('offers').selectAll().where('product_id', '=', product.id).execute();
-    const item = { goods_key: 'existing', link: 'https://wzyp.cn/item/existing', name: 'ChatGPT Plus', price: 12, stock_num: 1, category: { name: 'Subscription' } };
-    const job = await claim(s.id);
-    const handler = createCrawlerHandler(database, new ProductsRepository(database), { fetchFactory: () => async (_url, options) => {
-      const current = JSON.parse(String(options?.body)).current;
-      return Response.json({ code: 1, data: { total: 2, list: current === 1 ? [item] : [] } });
-    } });
-    await assert.rejects(handler(job), /incomplete snapshot/);
-    assert.deepEqual(await database.selectFrom('offers').selectAll().where('product_id', '=', product.id).execute(), beforeOffers);
-    const preserved = await database.selectFrom('products').selectAll().where('id', '=', product.id).executeTakeFirstOrThrow();
-    assert.equal(preserved.deleted_at, null);
-    assert.equal(preserved.standardization_revision, product.standardization_revision);
-    assert.ok((await visibleProducts()).includes(String(product.id)));
-    assert.equal((await database.selectFrom('shops').select('enabled').where('id', '=', s.id).executeTakeFirstOrThrow()).enabled, true);
-    await database.updateTable('fetch_runs').set({ status: 'failed' }).where('id', '=', job.id).execute();
-
-    const recovery = createCrawlerHandler(database, new ProductsRepository(database), { fetchFactory: () => async url =>
-      String(url).endsWith('/goodsList') ? Response.json({ code: 1, data: { total: 1, list: [item] } }) : Response.json({ code: 0 }),
+  for (const failure of ['HTTP 520', 'incomplete snapshot']) {
+    test(`liandong updates only validated pages on ${failure} and retires missing products only after recovery`, async () => {
+      const store = await shop();
+      await refresh(store.id, [listing('seen'), listing('existing'), listing('missing')]);
+      const product = await publish(store.id, 'existing');
+      await database.updateTable('shops').set({ platform: 'liandong', url: `https://wzyp.cn/shop/total-${store.id}` }).where('id', '=', store.id).execute();
+      const health = () => database.selectFrom('shops').select(['last_success_at', 'last_error', 'fetch_backoff_level', 'enabled', 'rating_manifest'])
+        .where('id', '=', store.id).executeTakeFirstOrThrow();
+      const offers = () => database.selectFrom('offers').selectAll().where('product_id', '=', product.id).execute();
+      const initial = await health(), beforeOffers = await offers();
+      const item = (id: string) => ({ goods_key: id, link: `https://wzyp.cn/item/${id}`, name: 'ChatGPT Plus', price: 12, stock_num: 1, category: { name: 'Subscription' } });
+      let recovered = false;
+      const handler = createCrawlerHandler(database, new ProductsRepository(database), { fetchFactory: () => async (url, options) => {
+        if (!String(url).endsWith('/goodsList')) return Response.json({ code: 0 });
+        const current = JSON.parse(String(options?.body)).current;
+        if (current === 2 && !recovered && failure === 'HTTP 520') return new Response('', { status: 520 });
+        return Response.json({ code: 1, data: { total: 2, list: current === 1 ? [item('seen')] : recovered ? [item('existing')] : [] } });
+      } });
+      const job = await claim(store.id);
+      await assert.rejects(handler(job), new RegExp(failure));
+      const seen = await database.selectFrom('products as p').innerJoin('offers as o', 'o.product_id', 'p.id')
+        .select(['o.price', 'o.is_stale']).where('p.shop_id', '=', store.id).where('p.external_id', '=', 'seen').executeTakeFirstOrThrow();
+      assert.deepEqual(seen, { price: '12.00', is_stale: false });
+      assert.deepEqual(await offers(), beforeOffers);
+      const preserved = await database.selectFrom('products').selectAll().where('id', '=', product.id).executeTakeFirstOrThrow();
+      assert.equal(preserved.deleted_at, null);
+      assert.equal(preserved.standardization_revision, product.standardization_revision);
+      assert.ok((await visibleProducts()).includes(String(product.id)));
+      const partial = await health();
+      assert.equal(partial.enabled, true);
+      assert.deepEqual(partial.last_success_at, initial.last_success_at);
+      assert.deepEqual(partial.rating_manifest, initial.rating_manifest);
+      assert.match(partial.last_error!, new RegExp(failure));
+      assert.equal(Number(partial.fetch_backoff_level), 1);
+      const run = await database.selectFrom('fetch_runs').selectAll().where('id', '=', job.id).executeTakeFirstOrThrow();
+      assert.equal(Number(run.item_count), 1);
+      assert.equal(jsonObject(run.settlement_report).listStatus, 'partial');
+      assert.equal(jsonObject(run.crawl_metrics).listFailed, 1);
+      await new JobsRepository(database).fail('fetch_run', job.id, job.claimed_by, run.error!, { retry: false, claimToken: String(job.row.claim_token) });
+      recovered = true;
+      await handler(await claim(store.id));
+      assert.equal((await health()).last_error, null);
+      assert.equal((await database.selectFrom('products').select('source_category').where('id', '=', product.id).executeTakeFirstOrThrow()).source_category, 'Subscription');
+      assert.equal((await offers())[0]!.price, '12.00');
+      assert.ok((await database.selectFrom('products').select('deleted_at').where('shop_id', '=', store.id).where('external_id', '=', 'missing').executeTakeFirstOrThrow()).deleted_at);
     });
-    await recovery(await claim(s.id));
-    assert.equal((await database.selectFrom('products').select('source_category').where('id', '=', product.id).executeTakeFirstOrThrow()).source_category, 'Subscription');
-    assert.equal((await database.selectFrom('offers').select('price').where('product_id', '=', product.id).orderBy('id', 'desc').executeTakeFirstOrThrow()).price, '12.00');
-  });
+  }
 
   for (const message of ['店铺链接不存在', '商家已被关闭交易，有疑问请联系平台客服', '该商家已被封禁，有疑问请联系平台客服', '商家已注销，有疑问请联系平台客服']) {
     test(`explicitly unavailable shops stop scheduling: ${message}`, async () => {

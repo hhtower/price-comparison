@@ -40,21 +40,30 @@ function appendItems(list, items, seen) {
 export async function crawl(_page, shop, fetchImpl = globalThis.fetch, options = {}) {
   options.signal?.throwIfAborted();
   const items = [], seen = new Set();
-  let complete = false, expectedTotal;
+  let complete = false, expectedTotal, validated = 0;
   // Count all validated IDs, including free items; short pages do not prove completion.
-  for (let current = 1; current <= 1000; current++) {
-    const { list, total } = await readPage(shop, current, fetchImpl, options.signal);
-    if (current === 1) expectedTotal = total;
-    if (total !== expectedTotal) throw new Error('liandong goods API: total changed during crawl');
-    appendItems(list, items, seen);
-    if (expectedTotal !== undefined && seen.size > expectedTotal) throw new Error('liandong goods API: list exceeds reported total');
-    if (!list.length || seen.size === expectedTotal) {
-      if (expectedTotal !== undefined && seen.size !== expectedTotal) throw new Error('liandong goods API: incomplete snapshot');
-      complete = true;
-      break;
+  try {
+    for (let current = 1; current <= 1000; current++) {
+      const { list, total } = await readPage(shop, current, fetchImpl, options.signal);
+      if (current === 1) expectedTotal = total;
+      if (total !== expectedTotal) throw new Error('liandong goods API: total changed during crawl');
+      appendItems(list, items, seen);
+      if (expectedTotal !== undefined && seen.size > expectedTotal) throw new Error('liandong goods API: list exceeds reported total');
+      validated = items.length;
+      if (!list.length || seen.size === expectedTotal) {
+        if (expectedTotal !== undefined && seen.size !== expectedTotal) throw new Error('liandong goods API: incomplete snapshot');
+        complete = true;
+        break;
+      }
     }
+    if (!complete) throw new Error('liandong goods API: pagination limit exceeded');
+  } catch (error) {
+    options.signal?.throwIfAborted();
+    if (!validated || !options.onPartialList || error?.name === 'AbortError') throw error;
+    items.length = validated;
+    options.onPartialList(error instanceof Error ? error : new Error(String(error)));
+    return readSettlements(shop, items, fetchImpl, options);
   }
-  if (!complete) throw new Error('liandong goods API: pagination limit exceeded');
   options.onListComplete?.();
   await observeShop(id, shop, fetchImpl, options);
   return readSettlements(shop, items, fetchImpl, options);
