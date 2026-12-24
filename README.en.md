@@ -88,7 +88,7 @@ Open `http://localhost:3000`. Database state persists in Docker volumes. The bun
 
 | QQ group | Telegram group |
 | --- | --- |
-| <img src="docs/qq.jpg" width="220" alt="QQ group QR code"> | <img src="docs/telgram.png" width="220" alt="Telegram group QR code"> |
+| <img src="docs/qq.jpg" width="220" alt="QQ group QR code"> | <img src="docs/telgram.png" width="168" alt="Telegram group QR code"> |
 
 ## Contributing
 

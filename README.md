@@ -88,7 +88,7 @@ docker compose -f docker-compose.dev.yml up -d --build
 
 | QQ 群 | Telegram 群 |
 | --- | --- |
-| <img src="docs/qq.jpg" width="220" alt="QQ 群二维码"> | <img src="docs/telgram.png" width="220" alt="Telegram 群二维码"> |
+| <img src="docs/qq.jpg" width="220" alt="QQ 群二维码"> | <img src="docs/telgram.png" width="168" alt="Telegram 群二维码"> |
 
 ## 贡献
 
