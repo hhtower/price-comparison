@@ -42,7 +42,7 @@
 
 同款订阅，多家报价。按平台、交付方式、使用期限和质保条件筛选，集中对比各商铺的价格与库存。
 
-![商品目录](docs/screenshots/catalog.png)
+![商品目录示例：对比四家商铺的 ChatGPT Plus 月付代充价格、库存和质保期限](docs/screenshots/catalog.png)
 
 ## 使用方式
 

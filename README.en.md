@@ -42,7 +42,7 @@ Register through the homepage's Skill / MCP entry, apply once, and collect the s
 
 The same subscription, multiple offers. Filter by platform, delivery method, access duration, and warranty terms to compare prices and availability across shops.
 
-![Product catalog](docs/screenshots/catalog.png)
+![Sample catalog comparing prices, stock and warranty periods for monthly ChatGPT Plus top-ups across four shops](docs/screenshots/catalog.png)
 
 ## Installation
 
