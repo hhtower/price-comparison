@@ -24,9 +24,8 @@ import { DATABASE } from '../database/database.providers.js';
 import { normalizeProductEvidence } from '../standardization/fingerprint.js';
 import { jitteredIntervalMs } from '../crawler/jitter.js';
 import { DEFAULT_CRAWLER_TARGET_INTERVAL_MS, readCrawlerConfig } from '../config/env.js';
-import { createSharedHostRateLimiter } from '../crawler/rate-limiter.js';
-import { ProxyPool } from '../crawler/proxy-pool.js';
-import { createRunFetchFactory } from '../crawler/fetch-client.js';
+import type { ProxyPool } from '../crawler/proxy-pool.js';
+import { createCrawlerTransport } from '../crawler/transport.js';
 import { startCrawlerMetricsPublisher } from '../crawler/metrics-store.js';
 import { CRAWLER_METRICS_REDIS, type CrawlerRedisClient } from '../crawler/crawler-redis.module.js';
 import { FetchSchedulerWorker } from './fetch-scheduler.worker.js';
@@ -380,11 +379,7 @@ export async function startCrawler(checkResponse?: CrawlerHandlerDeps['checkResp
   const metrics = context.get(MetricsService);
   const logger = context.get(StructuredLogger);
   const redis = context.get<CrawlerRedisClient | undefined>(CRAWLER_METRICS_REDIS, { strict: false });
-  const limiter = createSharedHostRateLimiter(config.hostMinIntervalMs, redis);
-  const pool = new ProxyPool(config.proxies, {
-    onEvent: event => logger.warn('crawler.proxy_health', event),
-  });
-  const fetchFactory = createRunFetchFactory({ limiter, pool, metrics, logger, publicProxyUrl: config.proxies[0],
+  const { pool, fetchFactory } = createCrawlerTransport(config, redis, { metrics, logger, publicProxyUrl: config.proxies[0],
     redirectOrigins: new DatabaseRedirectOrigins(context.get(DATABASE)) });
   const jobs = context.get(JobsRepository);
   jobs.setFetchAdmission(crawlerProxyAdmission(pool, config));

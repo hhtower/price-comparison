@@ -23,13 +23,19 @@ export interface ProxyLease {
   isHealthy(): boolean;
 }
 
+interface Capacity {
+  available: number;
+  readonly label?: string;
+}
+
 export interface ProxyPoolOptions {
   readonly now?: () => number;
   readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   readonly dispatcherFactory?: (proxyUrl: string) => Dispatcher;
   readonly cooldownBaseMs?: number;   // Override connection (5s) base.
   readonly cooldownMaxMs?: number;    // Override connection (60s) cap.
-  readonly onEvent?: (event: { type: string; endpoint: string; delayMs?: number }) => void;
+  readonly capacity?: ReadonlyMap<string, Capacity>;
+  readonly onEvent?: (event: { type: string; label?: string; endpoint: string; delayMs?: number }) => void;
 }
 
 const DEFAULT_COOLDOWN_BASE_MS = 5_000;
@@ -38,6 +44,7 @@ const DEFAULT_COOLDOWN_MAX_MS = 60_000;
 export const isSocksProxy = (value: string | undefined): boolean => value?.startsWith('socks5://') ?? false;
 
 interface PoolEntry {
+  readonly capacity: Capacity;
   readonly proxyUrl: string;
   readonly dispatcher: Dispatcher;
   cooldownUntil: number;
@@ -89,13 +96,8 @@ export class ProxyPool {
     // Reuse entry health and dispatchers, but never a crawler's proxy tunnel.
     const factory = options.dispatcherFactory ?? (url => createDispatcher(url, { reuseConnections: false }));
     this.entries = proxyUrls.map(url => ({
-      proxyUrl: url,
-      dispatcher: factory(url),
-      cooldownUntil: 0,
-      consecutiveFailures: 0,
-      version: 0,
-      probe: undefined,
-      disabled: false,
+      proxyUrl: url, dispatcher: factory(url), capacity: options.capacity?.get(url) ?? { available: Infinity },
+      cooldownUntil: 0, consecutiveFailures: 0, version: 0, probe: undefined, disabled: false,
     }));
   }
 
@@ -116,26 +118,29 @@ export class ProxyPool {
         const position = (start + index) % this.entries.length;
         const entry = this.entries[position]!;
         if (acceptProxy && !acceptProxy(entry.proxyUrl)) continue;
-        if (entry.disabled || entry.probe || entry.cooldownUntil > this.now()) continue;
-        // Do not hold the half-open slot while this host is paused or rate limited.
+        if (!this.ready(entry)) continue;
         if (admit) {
           await admit();
           signal?.throwIfAborted();
-          if (entry.disabled || entry.probe || entry.cooldownUntil > this.now()) continue acquisition;
+          if (!this.ready(entry)) continue acquisition;
         }
         this.cursor = position;
         return this.leaseFor(entry, signal);
       }
       if (eligible.every(entry => entry.disabled)) throw new ProxyAuthenticationError();
-      const wakeAt = Math.min(...eligible.filter(entry => !entry.disabled && !entry.probe).map(entry => entry.cooldownUntil));
+      const wakeAt = Math.min(...eligible.filter(entry => !entry.disabled && !entry.probe && entry.capacity.available > 0)
+        .map(entry => entry.cooldownUntil));
       await this.waitForChange(Number.isFinite(wakeAt) ? Math.max(1, wakeAt - this.now()) : undefined, signal);
     }
   }
 
+  private ready(entry: PoolEntry): boolean {
+    return entry.capacity.available > 0 && !entry.disabled && !entry.probe && entry.cooldownUntil <= this.now();
+  }
+
   hasReadyEndpoint(proxyUrl?: string): boolean {
     return this.entries.length === 0
-      || this.entries.some(entry => (!proxyUrl || entry.proxyUrl === proxyUrl)
-        && !entry.disabled && !entry.probe && entry.cooldownUntil <= this.now());
+      || this.entries.some(entry => (!proxyUrl || entry.proxyUrl === proxyUrl) && this.ready(entry));
   }
 
   snapshot(): Readonly<Record<string, number>> {
@@ -144,6 +149,7 @@ export class ProxyPool {
   }
 
   private leaseFor(entry: PoolEntry, signal?: AbortSignal): ProxyLease {
+    entry.capacity.available--;
     const version = entry.version;
     const probe = entry.consecutiveFailures > 0 ? Symbol('recovery') : undefined;
     let released = false;
@@ -156,17 +162,16 @@ export class ProxyPool {
       if (released) return;
       released = true;
       signal?.removeEventListener('abort', release);
-      if (probe && entry.probe === probe) {
-        entry.probe = undefined;
-        this.changed();
-      }
+      entry.capacity.available++;
+      if (probe && entry.probe === probe) entry.probe = undefined;
+      this.changed();
     };
     signal?.addEventListener('abort', release, { once: true });
     return {
       proxyUrl: entry.proxyUrl,
       dispatcher: entry.dispatcher,
       reportSuccess: () => {
-        if (released || entry.version !== version) return;
+        if (released || entry.version !== version) return release();
         if (probe) {
           this.counters.proxy_recovery_success++;
           this.emit(entry, 'recovery_success');
@@ -174,10 +179,9 @@ export class ProxyPool {
         entry.consecutiveFailures = 0;
         entry.cooldownUntil = 0;
         release();
-        this.changed();
       },
       reportFailure: (kind) => {
-        if (released || entry.version !== version) return;
+        if (released || entry.version !== version) return release();
         entry.version += 1;
         entry.consecutiveFailures += 1;
         if (probe) this.counters.proxy_recovery_failure++;
@@ -194,7 +198,6 @@ export class ProxyPool {
           this.emit(entry, probe ? 'recovery_failed' : 'cooldown', delayMs);
         }
         release();
-        this.changed();
       },
       release,
       isHealthy: () => !released && !entry.disabled && entry.version === version && entry.cooldownUntil <= this.now(),
@@ -213,7 +216,8 @@ export class ProxyPool {
 
   private emit(entry: PoolEntry, type: string, delayMs?: number): void {
     const url = new URL(entry.proxyUrl);
-    this.options.onEvent?.({ type, endpoint: `${url.protocol}//${url.host}`, ...(delayMs === undefined ? {} : { delayMs }) });
+    this.options.onEvent?.({ type, endpoint: `${url.protocol}//${url.host}`,
+      ...(entry.capacity.label && { label: entry.capacity.label }), ...(delayMs === undefined ? {} : { delayMs }) });
   }
 
   private waitForChange(delayMs: number | undefined, signal?: AbortSignal): Promise<void> {

@@ -15,6 +15,21 @@ function harness(urls: string[], cooldownBaseMs = 50, cooldownMaxMs = 400) {
   return { pool, sleeps, clock: () => clock };
 }
 
+test('bounded leases return capacity once on cancellation', async () => {
+  const capacity = { available: 1 };
+  const pool = new ProxyPool(['http://proxy'], {
+    capacity: new Map([['http://proxy', capacity]]), dispatcherFactory: () => ({}) as never,
+  });
+  const controller = new AbortController();
+  const lease = await pool.acquire(controller.signal);
+  assert.equal(pool.hasReadyEndpoint(), false);
+  const waiting = pool.acquire();
+  controller.abort();
+  lease.release();
+  (await waiting).reportSuccess();
+  assert.equal(capacity.available, 1);
+});
+
 test('acquire round-robins healthy entries per crawl run', async () => {
   const { pool } = harness(['http://a', 'http://b']);
   assert.equal((await pool.acquire()).proxyUrl, 'http://a');

@@ -2,6 +2,19 @@ import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createCrawlerHandler } from '../src/workers/crawler.worker.js';
+import { readCrawlerConfig } from '../src/config/env.js';
+import { createCrawlerTransport } from '../src/crawler/transport.js';
+
+test('the default transport uses the configured proxy without exposing credentials', async () => {
+  const config = readCrawlerConfig({ CRAWLER_PROXIES: 'http://user:secret@proxy.example' });
+  const { pool } = createCrawlerTransport(config, undefined, {});
+  const lease = await pool.acquire();
+  assert.equal(lease.proxyUrl, config.proxies[0]);
+  lease.release();
+  await lease.dispatcher?.close();
+  assert.throws(() => readCrawlerConfig({ CRAWLER_PROXIES: 'wrong:secret' }),
+    (error: Error) => error.message.includes('CRAWLER_PROXIES') && !error.message.includes('secret'));
+});
 
 test('shop response checks see the protected response before parsing and can stop the crawl', async () => {
   const shop = { id: 1n, url: 'https://custom.example/', protocol: 'public-products-v1', enabled: true, deleted_at: null };

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { readProxySettings } from '../crawler/proxy-settings.js';
 import { canonicalPlatformHost } from '../platforms/platform-host.js';
 
 function findProjectEnvFile(startDirectory: string = process.cwd()): string | undefined {
@@ -61,16 +62,16 @@ export interface CrawlerConfig {
 
 function assertProxyUrl(name: string, value: string): void {
   let parsed: URL;
-  try { parsed = new URL(value); } catch { throw new Error(`${name} contains invalid URL: ${value}`); }
+  try { parsed = new URL(value); } catch { throw new Error(`${name} contains invalid URL`); }
   if (!['http:', 'https:', 'socks5:'].includes(parsed.protocol)) {
-    throw new Error(`${name} unsupported protocol: ${value}`);
+    throw new Error(`${name} unsupported protocol`);
   }
 }
 
 export function readCrawlerConfig(environment: NodeJS.ProcessEnv = process.env): CrawlerConfig {
   const targetIntervalMs = positiveEnv('CRAWLER_TARGET_INTERVAL_MS', DEFAULT_CRAWLER_TARGET_INTERVAL_MS, environment);
-  const proxies = (environment.CRAWLER_PROXIES ?? '').split(',').map(item => item.trim()).filter(Boolean);
-  for (const proxy of proxies) assertProxyUrl('CRAWLER_PROXIES', proxy);
+  const settings = readProxySettings(environment);
+  for (const proxy of settings.proxies) assertProxyUrl('CRAWLER_PROXIES', proxy);
   const selfHostedProxyUrl = environment.CRAWLER_SELFHOSTED_PROXY_URL?.trim() || undefined;
   if (selfHostedProxyUrl !== undefined) assertProxyUrl('CRAWLER_SELFHOSTED_PROXY_URL', selfHostedProxyUrl);
   const hostMinIntervalMs = new Map<string, number>(Object.entries(DEFAULT_CRAWLER_HOST_MIN_INTERVAL_MS));
@@ -88,7 +89,7 @@ export function readCrawlerConfig(environment: NodeJS.ProcessEnv = process.env):
     for (const [host, interval] of overrides) hostMinIntervalMs.set(host, interval);
   }
   return {
-    proxies,
+    ...settings,
     selfHostedProxyUrl,
     targetIntervalMs,
     hostMinIntervalMs,
