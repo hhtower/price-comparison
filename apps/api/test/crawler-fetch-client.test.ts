@@ -98,6 +98,39 @@ for (const status of [403, 407, 429, 500]) test(`pinned HTTP ${status} never rot
   assert.deepEqual(proxy.events, status === 407 ? ['failure:authentication'] : ['success']);
 });
 
+test('dynamic channel leases route quality-pinned requests through the lease and preserve the chosen target IP', async t => {
+  const proxy = fakeLease('http://short-lived-proxy:8080');
+  let acquisitions = 0;
+  const targetAddresses: unknown[] = [];
+  const proxyRoutes: unknown[] = [];
+  const run = createRunFetchFactory({
+    pool: { acquire: async () => { acquisitions++; return proxy.lease; } } as never,
+    limiter: { acquire: async () => {}, pause: async () => {} } as never,
+    fetchImpl: (async (_input: unknown, init: object) => {
+      const marker = Object.getOwnPropertySymbols(init)
+        .map(symbol => (init as Record<symbol, unknown>)[symbol])
+        .find(value => typeof value === 'object' && value !== null && 'serverProxyUrl' in value);
+      targetAddresses.push((marker as { address?: string } | undefined)?.address);
+      proxyRoutes.push((marker as { serverProxyUrl?: string } | undefined)?.serverProxyUrl);
+      return jsonOk();
+    }) as never,
+  })(new AbortController().signal);
+  const client = await createQualityFetch(undefined, {
+    lookup: async () => [
+      { address: '8.8.8.8', family: 4 },
+      { address: '1.1.1.1', family: 4 },
+    ],
+    targetAddress: '1.1.1.1',
+    fetchImpl: run as typeof fetch,
+  });
+  t.after(() => client.close());
+  assert.equal((await client.fetch('https://shop.example/goods')).status, 200);
+  assert.equal(acquisitions, 1);
+  assert.deepEqual(proxy.events, ['success']);
+  assert.deepEqual(targetAddresses, ['1.1.1.1']);
+  assert.deepEqual(proxyRoutes, ['http://short-lived-proxy:8080']);
+});
+
 for (const action of ['cancel', 'timeout'] as const) test(`pinned ${action} does not spend an alternate-address attempt`, async t => {
   const controller = new AbortController();
   let sent = 0;

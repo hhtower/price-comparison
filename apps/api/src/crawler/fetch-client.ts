@@ -69,6 +69,8 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal:
       const pinnedDispatcher = (init as Parameters<typeof undiciFetch>[1])?.dispatcher;
       const sourceDispatcher = (context.sourceInit as Parameters<typeof undiciFetch>[1])?.dispatcher;
       const quality = getQualityRequest(context.sourceInit);
+      const pooledQuality = !!quality && !quality.proxy && !quality.serverProxyUrl
+        && !!options.pool && typeof options.pool.acquire === 'function';
       if (context.redirected && sourceDispatcher && !quality) throw new Error('crawler redirect has no verified connection scope');
       // Resolve before leasing a proxy: an unsafe target must not poison proxy health.
       const addresses = context.redirected
@@ -92,10 +94,11 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal:
           };
           const acquisitionStarted = Date.now();
           try {
-            if (quality && (quality.proxy || !quality.serverProxyUrl || quality.serverProxyUrl !== options.publicProxyUrl)
-              || pinnedDispatcher && !options.publicProxyUrl) await admit();
+            const bypassPoolForQuality = !!quality && !pooledQuality
+              && (quality.proxy || !quality.serverProxyUrl || quality.serverProxyUrl !== options.publicProxyUrl);
+            if (bypassPoolForQuality || pinnedDispatcher && !options.publicProxyUrl && !pooledQuality) await admit();
             else {
-              const pinned = !!sourceDispatcher;
+              const pinned = !!sourceDispatcher && !pooledQuality;
               current = await options.pool.acquire(requestSignal, pinned ? options.publicProxyUrl : preferredProxy, admit,
                 pinned ? proxyUrl => proxyUrl === options.publicProxyUrl : undefined);
               preferredProxy = current.proxyUrl;
@@ -116,12 +119,12 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal:
           options.metrics?.incrementCrawlerCounter(viaProxy ? 'proxy_request' : 'direct_request');
           let redirectClient: Awaited<ReturnType<typeof createQualityFetch>> | undefined;
           try {
-            if (context.redirected || retryAddress) {
+            if (context.redirected || retryAddress || pooledQuality) {
               redirectClient = await createQualityFetch(quality?.proxy, {
-                serverProxyUrl: quality ? quality.serverProxyUrl : current?.proxyUrl ?? undefined,
+                serverProxyUrl: pooledQuality ? current?.proxyUrl ?? undefined : quality ? quality.serverProxyUrl ?? undefined : current?.proxyUrl ?? undefined,
                 lookup: async hostname => hostname === target.hostname ? addresses!
                   : resolvePublicAddresses(hostname, quality?.lookup ?? options.lookup, networkSignal),
-                targetAddress: retryAddress,
+                targetAddress: retryAddress ?? (!context.redirected && pooledQuality ? quality?.address ?? undefined : undefined),
                 signal: networkSignal, reuseConnections: false, redirect: 'manual',
                 fetchImpl: send as unknown as typeof fetch,
               });
