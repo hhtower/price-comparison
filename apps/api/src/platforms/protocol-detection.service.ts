@@ -1,4 +1,4 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { DomainValidationError } from '../common/errors.js';
 import { createQualityFetch, type QualityLookup } from '../quality/quality-network.js';
 import type { HostRateLimiter } from '../crawler/rate-limiter.js';
@@ -44,7 +44,8 @@ export class ProtocolDetectionService {
       if (protocol && protocol !== 'catalog-json-v1') throw new DomainValidationError('INVALID_CRAWL_KEY_PROTOCOL', '采集密钥仅适用于拾价标准 JSON 协议');
       protocol = 'catalog-json-v1';
     }
-    const egresses = this.options.egresses?.length ? this.options.egresses : [{}];
+    const egresses = this.options.egresses ?? [{}];
+    if (!egresses.length) throw new ServiceUnavailableException('未配置可用的商铺协议探测出口');
     let last: ProtocolDetection | undefined;
     for (const egress of egresses) {
       externalSignal?.throwIfAborted();

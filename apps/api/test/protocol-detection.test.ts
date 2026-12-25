@@ -164,6 +164,16 @@ test('times out a slow response body and rejects oversized payloads', async () =
   assert.equal((await large.detect('https://shop.example/', 'public-products-v1')).status, 'failed');
 });
 
+test('an explicitly empty detection route list stops before DNS or network access', async () => {
+  let calls = 0;
+  const detector = new ProtocolDetectionService({ egresses: [],
+    lookup: async () => { calls++; return publicLookup(); },
+    fetchImpl: async () => { calls++; return feed(); },
+  });
+  await assert.rejects(detector.detect('https://shop.example/', 'public-products-v1'), { status: 503 });
+  assert.equal(calls, 0);
+});
+
 test('detection options carry the crawler proxy egresses in order', () => {
   assert.deepEqual(detectionProxyOptions({}), {});
   assert.deepEqual(detectionProxyOptions({ CRAWLER_PROXIES: 'http://127.0.0.1:7890' }).egresses, [{ proxyUrl: 'http://127.0.0.1:7890' }]);

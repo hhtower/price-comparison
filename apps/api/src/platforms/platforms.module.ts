@@ -8,12 +8,11 @@ import { CRAWLER_METRICS_REDIS, type CrawlerRedisClient, CrawlerRedisModule } fr
 import { createSharedHostRateLimiter } from '../crawler/rate-limiter.js';
 import { PROTOCOL_DETECTION_OPTIONS, type DetectionEgress, ProtocolDetectionService } from './protocol-detection.service.js';
 
-/** Detection probes through the same egresses the crawler uses (CRAWLER_PROXIES in order, then the self-hosted exit); direct only when unconfigured. */
 export function detectionProxyOptions(environment: NodeJS.ProcessEnv = process.env): { egresses?: DetectionEgress[] } {
   const config = readCrawlerConfig(environment);
   const egresses: DetectionEgress[] = config.proxies.map(proxyUrl => ({ proxyUrl }));
   if (config.selfHostedProxyUrl) egresses.push({ proxyUrl: config.selfHostedProxyUrl, proxyDns: true });
-  return egresses.length ? { egresses } : {};
+  return egresses.length || config.requireDetectionProxy ? { egresses } : {};
 }
 
 @Module({
