@@ -10,6 +10,7 @@ import { fetch as undiciFetch } from 'undici';
 import { createDispatcher, ProxyPool } from '../src/crawler/proxy-pool.js';
 import { createRunFetchFactory } from '../src/crawler/fetch-client.js';
 import { HostRateLimiter } from '../src/crawler/rate-limiter.js';
+import { createQualityFetch } from '../src/quality/quality-network.js';
 
 type Protocol = 'http' | 'https' | 'socks5';
 
@@ -118,6 +119,24 @@ for (const protocol of ['http', 'https', 'socks5'] as const) for (const secureTa
     assert.equal(proxy.tunnels.length, 3);
   });
 }
+
+test('single-use SOCKS tunnels only offer HTTP/1.1 for regular and pinned TLS requests', { timeout: 5000 }, async t => {
+  const proxy = await localProxy(t, 'socks5', (_request, response) => response.end('ok'), true);
+  const protocols: unknown[] = [];
+  const connect = tls.connect;
+  t.mock.method(tls, 'connect', (options: tls.ConnectionOptions, ...args: unknown[]) => {
+    if (options.socket) protocols.push(options.ALPNProtocols);
+    return Reflect.apply(connect, tls, [options, ...args]);
+  });
+  const dispatcher = createDispatcher(proxy.url, { reuseConnections: false });
+  const pinned = await createQualityFetch(undefined, { serverProxyUrl: proxy.url, reuseConnections: false,
+    lookup: async () => [{ address: '8.8.8.8', family: 4 }] });
+  try {
+    assert.equal(await (await undiciFetch(proxy.target, { dispatcher })).text(), 'ok');
+    assert.equal(await (await pinned.fetch(proxy.target)).text(), 'ok');
+  } finally { await Promise.all([dispatcher.destroy(), pinned.close()]); }
+  assert.deepEqual(protocols, [['http/1.1'], ['http/1.1']]);
+});
 
 test('crawler concurrent requests and a follow-up never share proxy tunnels', { timeout: 5000 }, async t => {
   const sockets: net.Socket[] = [];

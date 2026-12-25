@@ -151,7 +151,8 @@ export async function createQualityFetch(proxy?: ParsedIpTarget, options: { look
       const upstream = new URL(serverProxyUrl);
       if (upstream.protocol === 'socks5:') {
         const connect = socksConnector({ type: 5, host: upstream.hostname.replace(/^\[|\]$/g, ''), port: Number(upstream.port) || 1080,
-          userId: decodeURIComponent(upstream.username), password: decodeURIComponent(upstream.password) }, { timeout: 10_000 });
+          userId: decodeURIComponent(upstream.username), password: decodeURIComponent(upstream.password) },
+        { timeout: 10_000, allowH2: options.reuseConnections !== false });
         dispatcher = new Agent({ ...(options.reuseConnections === false ? { pipelining: 0, allowH2: false } : {}), connect: (connection, callback) => {
           // Own the socket before SOCKS starts so abort/close also stops a stalled handshake.
           const signal = init?.signal ? AbortSignal.any([lifetime.signal, init.signal]) : lifetime.signal;

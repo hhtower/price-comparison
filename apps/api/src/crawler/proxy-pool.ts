@@ -68,7 +68,7 @@ export function createDispatcher(proxyUrl: string, { reuseConnections = true }: 
     type: 5,
     ...(url.username ? { userId: decodeURIComponent(url.username) } : {}),
     ...(url.password ? { password: decodeURIComponent(url.password) } : {}),
-  }, connectionOptions);
+  }, { ...connectionOptions, connect: { allowH2: reuseConnections } });
 }
 
 /** Per-request leases, run affinity, and one half-open request per recovering endpoint. */
