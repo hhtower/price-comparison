@@ -8,8 +8,9 @@ import { CRAWLER_METRICS_REDIS, type CrawlerRedisClient, CrawlerRedisModule } fr
 import { createSharedHostRateLimiter } from '../crawler/rate-limiter.js';
 import { PROTOCOL_DETECTION_OPTIONS, type DetectionEgress, ProtocolDetectionService } from './protocol-detection.service.js';
 
-export function detectionProxyOptions(environment: NodeJS.ProcessEnv = process.env): { egresses?: DetectionEgress[] } {
+export function detectionProxyOptions(environment: NodeJS.ProcessEnv = process.env, redis?: CrawlerRedisClient) {
   const config = readCrawlerConfig(environment);
+  if (config.createDetectionPool) return { pool: config.createDetectionPool(redis) };
   const egresses: DetectionEgress[] = config.proxies.map(proxyUrl => ({ proxyUrl }));
   if (config.selfHostedProxyUrl) egresses.push({ proxyUrl: config.selfHostedProxyUrl, proxyDns: true });
   return egresses.length || config.requireDetectionProxy ? { egresses } : {};
@@ -19,7 +20,7 @@ export function detectionProxyOptions(environment: NodeJS.ProcessEnv = process.e
   imports: [CrawlerRedisModule],
   providers: [
     { provide: PROTOCOL_DETECTION_OPTIONS, inject: [CRAWLER_METRICS_REDIS, DATABASE],
-      useFactory: (redis: CrawlerRedisClient | undefined, database: Kysely<DatabaseSchema>) => ({ ...detectionProxyOptions(),
+      useFactory: (redis: CrawlerRedisClient | undefined, database: Kysely<DatabaseSchema>) => ({ ...detectionProxyOptions(process.env, redis),
         redirectOrigins: new DatabaseRedirectOrigins(database),
         limiter: createSharedHostRateLimiter(readCrawlerConfig().hostMinIntervalMs, redis) }) },
     ProtocolDetectionService,

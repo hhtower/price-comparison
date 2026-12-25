@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { readProxySettings } from '../crawler/proxy-settings.js';
+import type { CrawlerRedisClient } from '../crawler/crawler-redis.module.js';
+import type { ProxyPool } from '../crawler/proxy-pool.js';
 import { canonicalPlatformHost } from '../platforms/platform-host.js';
 
 function findProjectEnvFile(startDirectory: string = process.cwd()): string | undefined {
@@ -53,6 +55,7 @@ const DEFAULT_CRAWLER_HOST_MIN_INTERVAL_MS: Readonly<Record<string, number>> = {
 export interface CrawlerConfig {
   readonly proxies: readonly string[];
   readonly requireDetectionProxy?: boolean;
+  readonly createDetectionPool?: (redis?: CrawlerRedisClient) => Pick<ProxyPool, 'acquire' | 'close'>;
   readonly publicProxyUrl?: string;
   readonly selfHostedProxyUrl?: string;
   readonly targetIntervalMs: number;

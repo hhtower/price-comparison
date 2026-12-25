@@ -1,5 +1,7 @@
 import { Inject, Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { DomainValidationError } from '../common/errors.js';
+import { isProxyEndpointFailure, transportDetails } from '../common/transport-error.js';
+import type { ProxyPool } from '../crawler/proxy-pool.js';
 import { createQualityFetch, type QualityLookup } from '../quality/quality-network.js';
 import type { HostRateLimiter } from '../crawler/rate-limiter.js';
 import { boundedResponse } from '../crawler/response-body.js';
@@ -13,7 +15,11 @@ import { catalogPath } from './catalog-json-v1.js';
 export const PROTOCOL_DETECTION_OPTIONS = Symbol('PROTOCOL_DETECTION_OPTIONS');
 /** Deployment-owned proxy exits; destinations are validated and pinned to public addresses. */
 export interface DetectionEgress { proxyUrl?: string; proxyDns?: boolean }
-interface DetectionOptions { fetchImpl?: typeof fetch; lookup?: QualityLookup; timeoutMs?: number; maxResponseBytes?: number; egresses?: readonly DetectionEgress[]; limiter?: HostRateLimiter; redirectOrigins?: RedirectOriginStore }
+interface DetectionOptions {
+  fetchImpl?: typeof fetch; lookup?: QualityLookup; timeoutMs?: number; maxResponseBytes?: number;
+  egresses?: readonly DetectionEgress[]; pool?: Pick<ProxyPool, 'acquire' | 'close'>;
+  limiter?: HostRateLimiter; redirectOrigins?: RedirectOriginStore;
+}
 export interface ProtocolDetection {
   status: 'matched' | 'unknown' | 'failed' | 'ambiguous';
   protocol: string | null;
@@ -26,6 +32,8 @@ class NotThisProtocol extends Error {}
 @Injectable()
 export class ProtocolDetectionService {
   constructor(@Optional() @Inject(PROTOCOL_DETECTION_OPTIONS) private readonly options: DetectionOptions = {}) {}
+
+  async onModuleDestroy(): Promise<void> { await this.options.pool?.close(); }
 
   list(): Array<{ id: string; name: string }> {
     return platforms.map(({ id, name }) => ({ id, name }));
@@ -62,38 +70,59 @@ export class ProtocolDetectionService {
     const signal = externalSignal ? AbortSignal.any([controller.signal, externalSignal]) : controller.signal;
     const result: ProtocolDetection = { status: 'unknown', protocol: null, products: [], candidates: [], attempts: [] };
     let merchantDenied = false;
-    const client = await createQualityFetch(undefined, { serverProxyUrl: egress.proxyUrl, proxyDns: egress.proxyDns, signal, reuseConnections: false,
-      redirect: 'manual',
-      fetchImpl: this.options.fetchImpl, lookup: this.options.lookup });
-    const redirectClient = await createQualityFetch(undefined, { serverProxyUrl: egress.proxyUrl, signal, reuseConnections: false,
-      redirect: 'manual', fetchImpl: this.options.fetchImpl, lookup: this.options.lookup });
+    const createClient = (serverProxyUrl?: string, proxyDns?: boolean) => createQualityFetch(undefined, {
+      serverProxyUrl, proxyDns, signal, reuseConnections: false, redirect: 'manual',
+      fetchImpl: this.options.fetchImpl, lookup: this.options.lookup,
+    });
+    const fixed = this.options.pool ? undefined : await createClient(egress.proxyUrl, egress.proxyDns);
+    const redirected = this.options.pool ? undefined : await createClient(egress.proxyUrl);
     const requestBudget = (protocol === undefined ? platforms.length : 1) * 12;
     let requests = 0, expectsHtml = false, mixedFormat = false, activeProtocol = '';
     const follow = createRedirectFetch(async (input, init, context) => {
       signal.throwIfAborted();
       const target = new URL(input);
-      let response: Response;
+      const requestSignal = init.signal ?? signal;
+      const admit = async (prepare?: () => Promise<void>) => {
+        if (!this.options.limiter) return;
+        await this.options.limiter.acquire(context.sourceUrl.host, requestSignal, prepare);
+        if (canonicalPlatformHost(target.host) !== canonicalPlatformHost(context.sourceUrl.host)) {
+          await this.options.limiter.acquire(target.host, requestSignal, prepare);
+        }
+      };
       for (let attempt = 0; ; attempt++) {
         if (++requests > requestBudget) throw new Error('协议探测请求超出范围');
-        await this.options.limiter?.acquire(context.sourceUrl.host, init.signal ?? signal);
-        if (canonicalPlatformHost(target.host) !== canonicalPlatformHost(context.sourceUrl.host)) {
-          await this.options.limiter?.acquire(target.host, init.signal ?? signal);
-        }
-        signal.throwIfAborted();
+        const lease = await this.options.pool?.acquire(requestSignal, undefined, admit);
+        let client: Awaited<ReturnType<typeof createClient>> | undefined;
         try {
-          response = await (context.redirected ? redirectClient : client).fetch(target, {
-            ...init, redirect: 'manual', headers: mergeDefaultHeaders(init.headers, target),
-          });
-          break;
-        } catch (error) {
-          signal.throwIfAborted();
-          if (error instanceof Error && error.message === '检测请求不允许重定向') throw error;
-          // Re-admit one observed Node disconnect within the same request/deadline budget.
-          if (attempt === 0 && url.hostname === 'catfk.com' && isDisconnect(error)) continue;
-          throw new Error('接口连接失败，请检查代理出口或稍后重试', { cause: error });
+          if (!lease) await admit();
+          requestSignal.throwIfAborted();
+          client = lease?.proxyUrl ? await createClient(lease.proxyUrl) : context.redirected ? redirected : fixed;
+          if (!client) throw new Error('未配置可用的商铺协议探测出口');
+          let response: Response;
+          try {
+            response = await client.fetch(target, {
+              ...init, redirect: 'manual', headers: mergeDefaultHeaders(init.headers, target),
+            });
+          } catch (error) {
+            requestSignal.throwIfAborted();
+            if (error instanceof Error && error.message === '检测请求不允许重定向') throw error;
+            const status = transportDetails(error).proxyStatus;
+            const proxyFailure = lease && (status === 407 || status === 429 || isProxyEndpointFailure(error));
+            if (proxyFailure) lease.reportFailure(status === 407 ? 'authentication' : 'connection');
+            if (attempt === 0 && (proxyFailure || url.hostname === 'catfk.com' && isDisconnect(error))) continue;
+            throw new Error('接口连接失败，请检查代理出口或稍后重试', { cause: error });
+          }
+          const checked = await boundedResponse(response, requestSignal, this.options.maxResponseBytes);
+          if (lease && response.status === 407) {
+            lease.reportFailure('authentication');
+            if (attempt === 0) continue;
+          } else lease?.reportSuccess(response.status === 429);
+          return checked;
+        } finally {
+          lease?.release();
+          if (lease) await client?.close();
         }
       }
-      return boundedResponse(response, init.signal ?? signal, this.options.maxResponseBytes);
     }, undefined, this.options.redirectOrigins);
     const fetchImpl: typeof fetch = async (input, init) => {
       const target = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
@@ -146,7 +175,10 @@ export class ProtocolDetectionService {
         result.products = result.candidates[0]!.products;
       } else if (result.attempts.some(item => item.status === 'failed')) result.status = 'failed';
       return { result, retryEgress: !merchantDenied };
-    } finally { clearTimeout(timeout); await Promise.allSettled([client.close(), redirectClient.close()]); }
+    } finally {
+      clearTimeout(timeout);
+      await Promise.allSettled([fixed?.close(), redirected?.close()]);
+    }
   }
 
   async requireMatch(url: string, protocol?: string, apiKey?: string): Promise<string> {

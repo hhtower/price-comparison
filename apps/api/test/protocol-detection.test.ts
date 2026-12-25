@@ -5,8 +5,43 @@ import { detectionProxyOptions } from '../src/platforms/platforms.module.js';
 import { ProtocolDetectionService } from '../src/platforms/protocol-detection.service.js';
 import { createSharedHostRateLimiter } from '../src/crawler/rate-limiter.js';
 import { readCrawlerConfig } from '../src/config/env.js';
+import { ProxyPool } from '../src/crawler/proxy-pool.js';
+import { getQualityRequest } from '../src/quality/quality-network.js';
 import { platforms } from '../src/platforms/index.js';
 const publicLookup = async () => [{ address: '8.8.8.8', family: 4 }];
+
+test('detection leases a validated exit per request and never uses a direct lease', async () => {
+  const pool = new ProxyPool(['http://one.example', 'http://two.example']);
+  const exits: unknown[] = [];
+  const detector = new ProtocolDetectionService({ pool, lookup: publicLookup, fetchImpl: async (_input, init) => {
+    const request = getQualityRequest(init!);
+    assert.equal(request?.address, '8.8.8.8');
+    exits.push(request?.serverProxyUrl);
+    return exits.length === 1 ? feed() : Response.json({ status_code: 0, data: item });
+  } });
+  try {
+    await detector.detect('https://shop.example', 'public-products-v1');
+    assert.deepEqual(exits, ['http://one.example', 'http://two.example']);
+    assert.equal((await detector.detect('https://127.0.0.1', 'public-products-v1')).status, 'failed');
+    const empty = new ProtocolDetectionService({ pool: new ProxyPool([]), lookup: publicLookup,
+      fetchImpl: async () => { exits.push('direct'); return feed(); } });
+    assert.equal((await empty.detect('https://shop.example', 'public-products-v1')).status, 'failed');
+    assert.equal(exits.length, 2);
+  } finally { await detector.onModuleDestroy(); }
+});
+
+test('detection re-admits a failed proxy once without switching to direct transport', async () => {
+  const pool = new ProxyPool(['http://one.example', 'http://two.example']);
+  const exits: unknown[] = [];
+  const detector = new ProtocolDetectionService({ pool, lookup: publicLookup, fetchImpl: async (_input, init) => {
+    exits.push(getQualityRequest(init!)?.serverProxyUrl);
+    return new Response(null, { status: 407 });
+  } });
+  try {
+    assert.equal((await detector.detect('https://shop.example', 'public-products-v1')).status, 'failed');
+    assert.deepEqual(exits, ['http://one.example', 'http://two.example']);
+  } finally { await detector.onModuleDestroy(); }
+});
 
 test('public protocol detection rejects private addresses and revalidates DNS before every detail request', async () => {
   let sent = 0;
