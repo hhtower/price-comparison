@@ -74,11 +74,12 @@ export type ShoppingNeeds = {
 };
 export type NeedsPatch = Partial<ShoppingNeeds>;
 export type AssistantAnswerScope = { kind: 'price_overview' } | { kind: 'shop_identity'; name: string };
+export const ASSISTANT_STATISTIC_GROUPS = ['none', 'total', 'membership', 'platform'] as const;
 export type AssistantDataRequest =
   | { tool: 'knowledge' }
   | { tool: 'products' | 'statistics' | 'history'; scope: 'catalog' | 'current'; filters?: NeedsPatch;
     evidence?: Array<{ field: keyof ShoppingNeeds; quote: string }>;
-    currency?: string; currencyQuote?: string; groupBy?: 'none' | 'membership' | 'platform' };
+    currency?: string; currencyQuote?: string; groupBy?: typeof ASSISTANT_STATISTIC_GROUPS[number] };
 export type Understanding = {
   intent: typeof ASSISTANT_INTENTS[number];
   patch: NeedsPatch;
@@ -116,6 +117,9 @@ export type AssistantReply = {
 };
 export type TurnStatus = typeof ASSISTANT_TURN_STATUSES[number];
 export type TurnPhase = typeof ASSISTANT_TURN_PHASES[number];
+export const ASSISTANT_STEPS = ['queued', 'planning', 'plan_correction', 'searching', 'answer', 'review', 'retry', 'fallback',
+  'succeeded', 'failed', 'cancelled'] as const;
+export type AssistantStep = { step: typeof ASSISTANT_STEPS[number]; at: number };
 export type TurnSnapshot = {
   id: string;
   sessionId: string;
@@ -125,6 +129,8 @@ export type TurnSnapshot = {
   eventVersion: number;
   status: TurnStatus;
   phase: TurnPhase;
+  steps?: AssistantStep[];
+  received?: boolean;
   reply: AssistantReply | null;
   errorCode: string | null;
 };
@@ -403,7 +409,12 @@ export function isTurnTerminal(status: TurnStatus): boolean {
 
 export function validateTurnSnapshot(value: unknown): TurnSnapshot {
   const source = record(value, ['id', 'sessionId', 'clientMessageId', 'inputText', 'expectedRevision',
-    'eventVersion', 'status', 'phase', 'reply', 'errorCode']);
+    'eventVersion', 'status', 'phase', 'reply', 'errorCode', 'steps', 'received'], true);
+  const steps = source.steps === undefined ? undefined : list(source.steps, 64, item => {
+    const entry = record(item, ['step', 'at']);
+    return { step: choice(entry.step, ASSISTANT_STEPS, 'step'), at: integer(entry.at, 'at') };
+  });
+  if (source.received !== undefined && (typeof source.received !== 'boolean' || source.status !== 'succeeded')) invalid('received');
   const status = choice(source.status, ASSISTANT_TURN_STATUSES, 'status');
   const phase = choice(source.phase, ASSISTANT_TURN_PHASES, 'phase');
   const reply = source.reply === null ? null : validateAssistantReply(source.reply);
@@ -420,6 +431,7 @@ export function validateTurnSnapshot(value: unknown): TurnSnapshot {
     inputText: validateAssistantInput(source.inputText),
     expectedRevision: integer(source.expectedRevision, 'expectedRevision'),
     eventVersion: integer(source.eventVersion, 'eventVersion'), status, phase, reply, errorCode,
+    ...(steps ? { steps } : {}), ...(source.received === undefined ? {} : { received: source.received }),
   };
 }
 

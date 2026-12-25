@@ -644,6 +644,8 @@ export interface AssistantTurnTable {
   input_text: string;
   background: GeneratedJsonbColumn;
   response_mode: Generated<AssistantResponseMode>;
+  execution: GeneratedJsonbColumn;
+  received_at: NullableTimestamp;
   status: Generated<'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'>;
   phase: Generated<'queued' | 'understanding' | 'searching' | 'explaining'>;
   event_version: Generated<number>;

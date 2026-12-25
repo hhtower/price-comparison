@@ -209,6 +209,7 @@ test('consultation plans accept only bounded read requests and never update shop
     [{ tool: 'statistics', scope: 'catalog', filters: { sql: 'x' } }],
     [{ tool: 'statistics', scope: 'catalog', currency: 'usd' }],
     [{ tool: 'history', scope: 'current', groupBy: 'membership' }],
+    [{ tool: 'statistics', scope: 'catalog', groupBy: ['total'] }],
     [{ tool: 'statistics', scope: 'current', filters: { budget: null } }],
     [{ tool: 'statistics', scope: 'catalog', currency: 'USD', currencyQuote: '美元' }],
     [{ tool: 'statistics', scope: 'catalog', filters: { platform: 'openai' }, evidence: [{ field: 'platform', quote: '不存在原文' }] }],

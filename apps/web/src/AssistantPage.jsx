@@ -59,12 +59,13 @@ function storedCredentials() {
   } catch { throw new Error('无法读取已保存的对话，请清空对话后重新提问。'); }
 }
 function turnResult(turn, recentTurns) {
+  const trace = { turnId: turn.id, steps: turn.steps, received: turn.received };
   if (turn.status === 'succeeded') {
     let reply;
     try { reply = validateAssistantReply(turn.reply); } catch {
       return { content: [{ type: 'text', text: `${typeof turn.reply?.text === 'string' ? turn.reply.text : '历史回复'}\n历史推荐条件已失效，请重新说明需求。` }], metadata: { custom: { turnId: turn.id } } };
     }
-    return { content: [{ type: 'text', text: reply.text }], metadata: { custom: { reply, turnId: turn.id } } };
+    return { content: [{ type: 'text', text: reply.text }], metadata: { custom: { reply, ...trace } } };
   }
   const code = turn.errorCode?.toLowerCase();
   const invalidResponse = turn.status === 'failed' && code === 'model_invalid_response';
@@ -77,7 +78,7 @@ function turnResult(turn, recentTurns) {
       : code?.includes('timeout') || code?.includes('deadline') ? '等待回复超时，请进群联系管理员处理。'
       : code === 'input_too_large' ? '对话内容太长，请清空对话后重新提问。'
         : ASSISTANT_SERVICE_ERROR;
-  return { content: [{ type: 'text', text }], metadata: { custom: { failed: turn.status === 'failed', contactAdmin, retryText, turnId: turn.id } } };
+  return { content: [{ type: 'text', text }], metadata: { custom: { failed: turn.status === 'failed', contactAdmin, retryText, ...trace } } };
 }
 function historyMessages(session) {
   return session.turns.flatMap((turn, index) => [
@@ -85,12 +86,33 @@ function historyMessages(session) {
     ...(isTurnTerminal(turn.status) ? [{ id: 'assistant-' + turn.id, role: 'assistant', ...turnResult(turn, session.turns.slice(Math.max(0, index - 2), index + 1)) }] : []),
   ]);
 }
+const stepLabels = { queued: '等待处理', planning: '理解问题', plan_correction: '修正查询条件', searching: '查询数据',
+  answer: '整理回答', review: '核对回答', retry: '重新请求', fallback: '改用已核实的结果',
+  succeeded: '回答已生成', cancelled: '已停止处理', failed: '处理失败' };
+function Timeline({ steps }) {
+  const last = steps?.at(-1);
+  const live = Boolean(last && !['succeeded', 'failed', 'cancelled'].includes(last.step));
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!live) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [live]);
+  if (!steps?.length) return null;
+  const seconds = elapsed => `${(Math.max(0, elapsed) / 1000).toFixed(1)} 秒`;
+  return <details className="assistant-timeline">
+    <summary>执行过程 · {stepLabels[last.step]} · {seconds((live ? now : last.at) - steps[0].at)}</summary>
+    <ol>{steps.map(({ step, at }, index) => <li key={index}>
+      {stepLabels[step]}{(live || steps[index + 1]) && <span>{seconds((steps[index + 1]?.at ?? now) - at)}</span>}
+    </li>)}</ol>
+  </details>;
+}
 function RunStatus() {
-  const { phase, stopping } = useContext(ConversationContext);
-  return <div role="status" aria-live="polite" className="assistant-run-status">
+  const { phase, stopping, liveSteps } = useContext(ConversationContext);
+  return <><div role="status" aria-live="polite" className="assistant-run-status">
     <span className="assistant-spinner" aria-hidden="true" />
     {stopping ? '正在停止' : PHASES[phase] ?? '正在读取最新消息'}
-  </div>;
+  </div><Timeline steps={liveSteps} /></>;
 }
 
 function RestoredRunStatus() {
@@ -187,15 +209,22 @@ function QuoteCards({ cards }) {
 
 function Message() {
   const role = useAuiState(state => state.message.role);
-  const { reply, contactAdmin, retryText, turnId, failed, connectionError } = useAuiState(state => state.message.metadata.custom) ?? {};
+  const { reply, contactAdmin, retryText, turnId, failed, connectionError, steps, received } = useAuiState(state => state.message.metadata.custom) ?? {};
   const last = useAuiState(state => state.message.isLast);
   const running = useAuiState(state => state.message.status?.type === 'running');
-  const { sendOption, retry, blocked, reasoning, activeTurnId, clearButton } = useContext(ConversationContext);
+  const { sendOption, retry, blocked, reasoning, activeTurnId, clearButton, api, credentials } = useContext(ConversationContext);
+  const acknowledged = useRef(null);
+  useEffect(() => {
+    if (running || !reply || received !== false || !turnId || acknowledged.current === turnId) return;
+    acknowledged.current = turnId;
+    api.acknowledgeTurn(credentials, turnId).catch(() => { acknowledged.current = null; });
+  }, [api, credentials, running, received, reply, turnId]);
   if (connectionError) return null;
   return <MessagePrimitive.Root className={'assistant-message assistant-message-' + role + (reply?.messages ? ' assistant-message-group' : '')}>
     {role === 'assistant' && <Reasoning text={reasoning[running ? activeTurnId : turnId]} running={running} />}
     {running ? <RunStatus /> : reply?.messages ? reply.messages.map((text, index) =>
       <p className="assistant-reply-part" key={index}>{text}</p>) : <MessagePrimitive.Parts />}
+    {!running && <Timeline steps={steps} />}
     {failed && (last || contactAdmin) && <div className="assistant-options">
       {contactAdmin && <ContactAdminButton />}
       {retryText && last && <button type="button" disabled={blocked} onClick={() => retry(retryText)}>重试</button>}
@@ -233,6 +262,7 @@ function Conversation({ api, credentials, initialSession, onNew, locked, focusIn
   const [error, setError] = useState('');
   const [draftError, setDraftError] = useState('');
   const [phase, setPhase] = useState(active.current?.phase ?? '');
+  const [liveSteps, setLiveSteps] = useState(active.current?.steps);
   const [reasoning, setReasoning] = useState({});
   const [needs, setNeeds] = useState(initialSession.needs);
   const [completed, setCompleted] = useState(null);
@@ -248,7 +278,7 @@ function Conversation({ api, credentials, initialSession, onNew, locked, focusIn
 
   function acceptSnapshot(turn) {
     active.current = turn;
-    if (mounted.current) setPhase(turn.phase);
+    if (mounted.current) { setPhase(turn.phase); setLiveSteps(turn.steps); }
   }
   function finish(turn) {
     if (!isTurnTerminal(turn.status)) throw new Error('还没有收到回复，请点击“重新连接”继续等待。');
@@ -262,7 +292,7 @@ function Conversation({ api, credentials, initialSession, onNew, locked, focusIn
     pending.current = null;
     active.current = null;
     if (mounted.current) {
-      setUncertain(false); setNeeds(session.current.needs); setPhase('');
+      setUncertain(false); setNeeds(session.current.needs); setPhase(''); setLiveSteps(undefined);
       setCompleted(turn.id + ':' + turn.eventVersion);
     }
     const result = turnResult(turn, turns.slice(-3));
@@ -429,7 +459,7 @@ function Conversation({ api, credentials, initialSession, onNew, locked, focusIn
     runtime.thread.composer.send();
   }
   return <AssistantRuntimeProvider runtime={runtime}>
-    <ConversationContext.Provider value={{ blocked, sendOption, retry, busy, phase, stopping, reasoning, expandReasoning, activeTurnId: active.current?.id, clearButton: !error && clearButton }}>
+    <ConversationContext.Provider value={{ blocked, sendOption, retry, busy, phase, liveSteps, api, credentials, stopping, reasoning, expandReasoning, activeTurnId: active.current?.id, clearButton: !error && clearButton }}>
       <AssistantHeader title={title} labels={labels} recognizeFilters={recognizeFilters}
         expandReasoning={expandReasoning} onExpandReasoning={onExpandReasoning}
         onRecognizeFilters={value => { onRecognizeFilters(value); setDraftError(''); }} blocked={blocked}

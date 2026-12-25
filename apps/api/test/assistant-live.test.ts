@@ -130,6 +130,7 @@ test('live assistant replies using the explicitly selected env file', { skip: !e
             needs: history.at(-1)?.reply.needs ?? emptyShoppingNeeds(), history, background: [], responseMode,
             deadlineAt: new Date(Date.now() + ASSISTANT_LIMITS.turnDeadlineMs) }),
           setPhase: async () => {},
+          recordIssue: async () => {},
           reserveModelRequest: async () => {},
           finishModelRequest: async () => {},
           completeTurn: async (value: { reply: AssistantReply }) => { saved.push(value.reply); },

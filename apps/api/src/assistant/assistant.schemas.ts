@@ -1,5 +1,5 @@
 import {
-  ASSISTANT_INTENTS, ASSISTANT_LIMITS, SHOPPING_NEEDS_FIELDS,
+  ASSISTANT_INTENTS, ASSISTANT_LIMITS, ASSISTANT_STATISTIC_GROUPS, SHOPPING_NEEDS_FIELDS,
   emptyShoppingNeeds, validateAssistantInput, validateAssistantReply, validateAssistantAnswerScope, validateNeedsPatch, validateShoppingNeeds,
   type AssistantDataRequest, type NeedsPatch, type ShoppingNeeds, type Understanding,
 } from '@price-comparison/catalog/assistant-contract';
@@ -115,12 +115,13 @@ export function parseDataRequests(value: unknown, userText: string): AssistantDa
     if (Object.hasOwn(entry, 'currency') && (typeof entry.currency !== 'string' || !/^[A-Z]{3}$/u.test(entry.currency))) invalid('requests');
     if (Object.hasOwn(entry, 'currency') !== Object.hasOwn(entry, 'currencyQuote')
       || (entry.currency && !userText.includes(text(entry.currencyQuote, ASSISTANT_LIMITS.userTextMaxChars)))) invalid('requests');
-    if (Object.hasOwn(entry, 'groupBy') && !['none', 'membership', 'platform'].includes(String(entry.groupBy))) invalid('requests');
+    const groupBy = ASSISTANT_STATISTIC_GROUPS.find(group => group === entry.groupBy);
+    if (Object.hasOwn(entry, 'groupBy') && !groupBy) invalid('requests');
     const request: AssistantDataRequest = { tool, scope: entry.scope as 'catalog' | 'current',
       ...(filters ? { filters } : {}),
       ...(Object.hasOwn(entry, 'evidence') ? { evidence: filterPlan.evidence } : {}),
       ...(entry.currency ? { currency: entry.currency as string, currencyQuote: entry.currencyQuote as string } : {}),
-      ...(entry.groupBy ? { groupBy: entry.groupBy as 'none' | 'membership' | 'platform' } : {}) };
+      ...(groupBy ? { groupBy } : {}) };
     const key = JSON.stringify(request);
     if (seen.has(key)) invalid('requests');
     seen.add(key);

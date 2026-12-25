@@ -5,9 +5,10 @@ import { sql, type Kysely, type Selectable } from 'kysely';
 import { ASSISTANT_LIMITS, emptyShoppingNeeds, validateAssistantBackground, validateAssistantReply, validateShoppingNeeds, type AssistantBackgroundMessage, type AssistantReply, type AssistantResponseMode, type TurnSnapshot, type SessionSnapshot } from '@price-comparison/catalog/assistant-contract';
 import { isCanonicalProductTag } from '@price-comparison/catalog/product-tag-policy';
 import { DATABASE } from '../database/database.providers.js';
-import { jsonb, type DatabaseSchema, type AssistantTurnTable, type JsonValue } from '../database/types.js';
+import { jsonb, type DatabaseSchema, type AssistantTurnTable, type JsonbInput, type JsonValue } from '../database/types.js';
 import { DomainConflictError, DomainNotFoundError, DomainValidationError } from '../common/errors.js';
 import type { StreamingUsage } from '../ai/llm-runtime.js';
+import { ASSISTANT_STEPS, type AssistantStep } from '@price-comparison/catalog/assistant-contract';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 const turnIdPattern = /^[1-9][0-9]{0,18}$/u;
@@ -35,12 +36,24 @@ export function persistedReply(value: unknown): AssistantReply {
 }
 
 export function turnSnapshot(row: TurnRow): TurnSnapshot {
+  const steps: AssistantStep[] = [{ step: 'queued', at: row.created_at.getTime() }];
+  for (const event of row.execution as AssistantStep[]) {
+    if (ASSISTANT_STEPS.includes(event.step)) steps.push({ step: event.step, at: event.at });
+  }
+  if (row.finished_at && (row.status === 'succeeded' || row.status === 'failed' || row.status === 'cancelled')) {
+    steps.push({ step: row.status, at: row.finished_at.getTime() });
+  }
   return {
     id: String(row.id), sessionId: row.session_id, clientMessageId: row.client_message_id,
     inputText: row.input_text, expectedRevision: row.expected_revision, eventVersion: row.event_version,
     status: row.status, phase: row.phase, reply: row.reply === null ? null : persistedReply(row.reply),
-    errorCode: row.error_code,
+    errorCode: row.error_code, steps, ...(row.status === 'succeeded' ? { received: row.received_at !== null } : {}),
   };
+}
+
+function appendStep(step: string, reason?: string) {
+  return sql<JsonbInput>`execution || jsonb_strip_nulls(jsonb_build_object('step',${step}::text,
+    'at',floor(extract(epoch from clock_timestamp())*1000)::bigint,'reason',${reason ?? null}::text))`;
 }
 
 @Injectable()
@@ -124,14 +137,22 @@ export class AssistantRepository {
         input_text: input.text, background: encoded(background), response_mode: responseMode,
         deadline_at: new Date(Date.now() + ASSISTANT_LIMITS.turnDeadlineMs),
         model: null, error_code: null, claimed_by: null, claim_token: null, lease_until: null,
-        started_at: null, finished_at: null,
+        started_at: null, finished_at: null, received_at: null,
       }).returningAll().executeTakeFirstOrThrow();
       await sql`select pg_notify('queue_assistant', '')`.execute(tx);
       return { snapshot: turnSnapshot(turn), created: true };
     });
   }
 
-  async cancelTurn(id: string, turnId: string, token: string) {
+  async acknowledgeTurn(id: string, turnId: string, token: string): Promise<void> {
+    if (!turnIdPattern.test(turnId) || BigInt(turnId) >= 2n ** 63n) throw missing();
+    const result = await this.db.updateTable('assistant_turns').set({ received_at: sql`clock_timestamp()` })
+      .where('id', '=', BigInt(turnId)).where('session_id', 'in', this.session(id, token).clearSelect().select('id'))
+      .where('status', '=', 'succeeded').where('received_at', 'is', null).executeTakeFirst();
+    if (!result.numUpdatedRows && !(await this.readTurn(id, turnId, token)).received) throw missing();
+  }
+
+  async cancelTurn(id: string, turnId: string, token: string, origin: 'user' | 'client' = 'user') {
     await this.readTurn(id, turnId, token);
     return this.db.transaction().execute(async tx => {
       // Session-first locking also orders deletion, submission and completion.
@@ -140,6 +161,7 @@ export class AssistantRepository {
       if (!session) throw missing();
       await tx.updateTable('assistant_turns').set({
         status: 'cancelled', error_code: 'CANCELLED', finished_at: sql`now()`, lease_until: null,
+        execution: appendStep('cancel', origin),
         event_version: sql`event_version + 1`,
       }).where('session_id', '=', id).where('id', '=', BigInt(turnId)).where('status', 'in', ['queued', 'running']).execute();
       const row = await tx.selectFrom('assistant_turns').selectAll().where('session_id', '=', id).where('id', '=', BigInt(turnId)).executeTakeFirstOrThrow();
@@ -191,18 +213,28 @@ export class AssistantRepository {
   }
 
   async setPhase(turnId: string, workerId: string, claimToken: string, phase: 'understanding' | 'searching' | 'explaining') {
-    const result = await this.db.updateTable('assistant_turns').set({ phase, event_version: sql`event_version + 1` })
+    const result = await this.db.updateTable('assistant_turns').set({ phase, event_version: sql`event_version + 1`,
+      ...(phase === 'searching' ? { execution: appendStep('searching') } : {}) })
       .where('id', '=', BigInt(turnId)).where('status', '=', 'running').where('claimed_by', '=', workerId).where('claim_token', '=', claimToken)
       .where('lease_until', '>', sql<Date>`clock_timestamp()`).where('deadline_at', '>', sql<Date>`clock_timestamp()`).executeTakeFirst();
     if (result.numUpdatedRows !== 1n) throw new Error('assistant lease or deadline expired');
   }
 
-  async reserveModelRequest(turnId: string, workerId: string, claimToken: string, model: string) {
+  async recordIssue(turnId: string, workerId: string, claimToken: string, reason: string, recovered: boolean) {
+    if (!/^[a-zA-Z0-9_]{1,80}$/u.test(reason)) return;
+    await this.db.updateTable('assistant_turns').set({ execution: appendStep(recovered ? 'fallback' : 'issue', reason),
+      event_version: sql`event_version + 1` }).where('id', '=', BigInt(turnId)).where('status', '=', 'running')
+      .where('claimed_by', '=', workerId).where('claim_token', '=', claimToken).where('lease_until', '>', sql<Date>`clock_timestamp()`).execute();
+  }
+
+  async reserveModelRequest(turnId: string, workerId: string, claimToken: string, model: string,
+    stage = 'planning', retry?: string) {
     await this.db.transaction().execute(async tx => {
       // A WHERE time predicate can run before a row-lock wait; lock first, then fence sending.
       await tx.selectFrom('assistant_turns').select('id').where('id', '=', BigInt(turnId)).forUpdate().executeTakeFirst();
       const result = await tx.updateTable('assistant_turns').set({
         requests_started: sql`requests_started + 1`, request_in_flight: true, model,
+        execution: appendStep(retry ? 'retry' : stage, retry), event_version: sql`event_version + 1`,
       }).where('id', '=', BigInt(turnId)).where('status', '=', 'running').where('claimed_by', '=', workerId).where('claim_token', '=', claimToken)
         .where('lease_until', '>', sql<Date>`clock_timestamp()`).where('deadline_at', '>', sql<Date>`clock_timestamp()`)
         .where('requests_started', '<', ASSISTANT_LIMITS.requestsMax + ASSISTANT_LIMITS.recoveryRequestsMax).where('request_in_flight', '=', false)

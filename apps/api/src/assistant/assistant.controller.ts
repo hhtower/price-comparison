@@ -97,6 +97,17 @@ export class AssistantController {
     return result;
   }
 
+  @Post('sessions/:id/turns/:turnId/received')
+  @HttpCode(204)
+  async received(@Param('id') id: string, @Param('turnId') turnId: string,
+    @Headers('authorization') authorization: string | undefined, @Body() body: unknown,
+    @Res({ passthrough: true }) reply: FastifyReply) {
+    reply.header('Cache-Control', 'no-store');
+    objectBody(body === undefined ? {} : body, []);
+    const accessToken = token(authorization);
+    await publicResult(() => this.repository.acknowledgeTurn(id, turnId, accessToken));
+  }
+
   @Post('sessions/:id/turns/:turnId/cancel')
   @HttpCode(200)
   async cancel(@Param('id') id: string, @Param('turnId') turnId: string,

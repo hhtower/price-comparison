@@ -82,7 +82,7 @@ requests是最多4项的只读请求数组，可省略，不重复请求。知�
 quote/recommend/compare本身就会由程序查询报价，不需要用requests查报价。requests只用于用户本轮另外询问的知识、商品目录、数量或价格历史；“一起查”承接两类报价时不自动附加统计、目录与历史查询。
 - {"tool":"knowledge"}：本站商品分类、保障、标签、选购指南和已核验套餐能力。相关概念可组合解释、连续追问，不限于关键词。
 - {"tool":"products","scope":"catalog"}：发现公开商品或套餐名称及来源，支持模糊商品名；“有哪些商品/套餐”优先查此工具，不要求先给出唯一商品。与统计一样支持本次filters及原文evidence，但不支持groupBy。发现名称不代表可购买报价或已核验套餐能力。
-- {"tool":"statistics","scope":"catalog","groupBy":"none"}：公开目录的商品数与报价数；groupBy可为none、membership（会员类别）或platform。全站收录商铺/商品覆盖数只在无筛选总览时提供，不能当作符合购买条件的数量。
+- {"tool":"statistics","scope":"catalog","groupBy":"total"}：单纯问公开商品数或报价数用total，直接返回总计。需要解释、分析或查询采集覆盖时用none；分组用membership（会员类别）或platform。全站收录商铺/商品覆盖数只在无筛选总览时提供，不能当作符合购买条件的数量。
 - {"tool":"history","scope":"current"}：单个商品的价格历史。需明确商品，目录范围可以用filters指定product和platform。
 统计和历史请求可带filters，只允许platform、product、budget、requiredTags、membershipKinds、newcomer，类型遵守下文。每个filters字段必须有请求内部evidence:[{field,quote}]，quote为本轮连续原文（可以是结合history理解的指代），规则与购买条件证据相同。取消或放宽current范围的条件须有用户明确要求，不能凭空清空。
 可带currency（三位大写币种），同时必须提供currencyQuote（本轮表达币种的连续原文）。history不能有groupBy。
@@ -243,9 +243,11 @@ export class AssistantService {
           },
         }, onReasoning, allowText);
     };
-    const reportValidation = (error: unknown, recovered = false) => {
+    const reportValidation = async (error: unknown, recovered = false) => {
       if (error instanceof Error && 'validationReason' in error && typeof error.validationReason === 'string') {
         this.logger?.warn('assistant.validation_failed', { turnId: id, phase, validationReason: error.validationReason, recovered });
+        await this.repository.recordIssue(id, job.claimed_by, claim, error.validationReason, recovered)
+          .catch(() => this.logger?.warn('assistant.trace_failed', { turnId: id, phase }));
       }
     };
     try {
@@ -365,6 +367,14 @@ export class AssistantService {
             }
           }
         }
+        const tags = patch && typeof patch === 'object' && Reflect.get(patch, 'requiredTags');
+        if (Array.isArray(tags)) {
+          for (const tag of tags) {
+            if (tag?.name === 'duration' && typeof tag.value === 'string' && /^[1-9]\d{0,3}$/u.test(tag.value)) {
+              tag.value = Number(tag.value);
+            }
+          }
+        }
         try { return parseUnderstanding(value, userText, identityQuotes); }
         catch (error) {
           const detail = error instanceof Error ? /^Invalid assistant (?:understanding )?(.+)$/u.exec(error.message)?.[1] : undefined;
@@ -391,6 +401,7 @@ export class AssistantService {
         const reason = error instanceof Error ? Reflect.get(error, 'validationReason') : undefined;
         const invalidTags = reason === 'understanding_requiredTags' || reason === 'understanding_tag_value';
         if (!invalidTags && !(reason === 'understanding_evidence_quote' && historicalQuote)) throw error;
+        await reportValidation(error);
         const corrected = await call(understandingPrompt(chat)
           + (invalidTags
             ? '\nproposedPlan未通过标签类型校验。duration的天数使用JSON数字，例如365，不是字符串"365"；仅纠正格式，不能丢弃用户要求或添加条件，不能编码的要求应澄清。'
@@ -586,7 +597,7 @@ export class AssistantService {
           signal.throwIfAborted();
           if (!recoverableAnswer(error) || !facts.some(fact => requiredIds.includes(fact.id) && !fact.critical)) throw error;
           const fallback = queryFallback();
-          reportValidation(error, true);
+          await reportValidation(error, true);
           return { ...this.reply(kind, '', needs), ...fallback };
         }
       };
@@ -603,9 +614,12 @@ export class AssistantService {
             ASSISTANT_LIMITS.messageMaxChars, understanding.options)).reply };
       } else if (consulting) {
         const notices = facts.filter(fact => fact.critical && requiredIds.includes(fact.id));
-        reply = requests.length === 1 && !understanding.detail && notices.length && notices.length === requiredIds.length
+        const request = requests[0];
+        const total = request?.tool === 'statistics' && request.scope === 'catalog' && request.groupBy === 'total'
+          && !Object.keys(request.filters ?? {}).length && facts.find(fact => fact.title === '目录总计' && requiredIds.includes(fact.id));
+        reply = requests.length === 1 && !understanding.detail && (total || notices.length && notices.length === requiredIds.length)
           ? { ...this.reply('explanation', '', needs),
-            ...renderConsultation({ factIds: notices.map(fact => fact.id) }, facts, requiredIds, responseMode) }
+            ...renderConsultation({ factIds: total ? [total.id] : notices.map(fact => fact.id) }, facts, requiredIds, responseMode) }
           : await consult();
       } else if (quoting && !needs.platform && !needs.product) {
         reply = this.reply('question', '你想查哪个产品的价格？', stored.needs);
@@ -730,7 +744,7 @@ export class AssistantService {
               messages: [chat ? '报价还没核对好，暂时不能给你确定的建议。' : '回答整理未完成，先列出符合条件的报价。'],
             };
             Object.assign(reply, fallback);
-            reportValidation(error, true);
+            await reportValidation(error, true);
           }
           // Deterministic alternatives are only used on an explicit fallback.
           const chosen = selection.length
@@ -762,7 +776,7 @@ export class AssistantService {
         expectedRevision: context.snapshot.expectedRevision, reply: validateAssistantReply(reply),
       });
     } catch (error) {
-      reportValidation(error);
+      await reportValidation(error);
       throw error;
     } finally { clearTimeout(timer); await progress?.close(); }
   }
@@ -788,7 +802,8 @@ export class AssistantService {
     let result;
     try {
       result = await WorkerRuntime.runRequest(async reason => {
-        await this.repository.reserveModelRequest(job.id.toString(), job.claimed_by, String(job.row.claim_token), this.model)
+        await this.repository.reserveModelRequest(job.id.toString(), job.claimed_by, String(job.row.claim_token), this.model,
+          recovery.requestStage, reason)
           .catch(() => { throw failure('MODEL_UNAVAILABLE'); });
         signal.throwIfAborted();
         const outputBudget = ASSISTANT_LIMITS.outputMaxTokens * (reason === 'output_limit' ? 2 : 1);
@@ -820,8 +835,8 @@ export class AssistantService {
     } catch (error) {
       signal.throwIfAborted();
       if (Date.now() >= recovery.deadlineAt) throw failure('TURN_TIMEOUT');
-      const invalid = classifyProviderRequestFailure(error).retryClass === 'invalid_response';
-      throw failure(invalid ? 'MODEL_INVALID_RESPONSE' : 'MODEL_UNAVAILABLE', invalid ? 'invalid_stream' : undefined);
+      const { retryClass } = classifyProviderRequestFailure(error);
+      throw retryClass === 'invalid_response' ? failure('MODEL_INVALID_RESPONSE', 'invalid_stream') : failure('MODEL_UNAVAILABLE', retryClass);
     }
     signal.throwIfAborted();
     if (result.finishReason !== 'stop') throw failure('MODEL_INVALID_RESPONSE', 'finish_reason');

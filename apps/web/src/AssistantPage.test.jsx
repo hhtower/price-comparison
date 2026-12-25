@@ -31,6 +31,20 @@ function mockApi(overrides = {}) {
 }
 afterEach(() => { cleanup(); sessionStorage.clear(); localStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+test('rendered replies acknowledge delivery and expose a collapsed execution timeline', async () => {
+  const api = mockApi({ acknowledgeTurn: vi.fn(async () => {}), subscribeTurn: vi.fn(async () => ({ ...done, received: false,
+    steps: [{ step: 'queued', at: 100 }, { step: 'planning', at: 200 }, { step: 'succeeded', at: 2200 }] })) });
+  render(<AssistantPage api={api} />);
+  fireEvent.change(await screen.findByRole('textbox'), { target: { value: '写代码' } });
+  fireEvent.click(screen.getByRole('button', { name: '发送' }));
+  const summary = await screen.findByText(/执行过程.*2.1 秒/);
+  expect(screen.getByText('理解问题')).not.toBeVisible();
+  fireEvent.click(summary);
+  expect(screen.getByText('理解问题')).toBeVisible();
+  expect(api.acknowledgeTurn).toHaveBeenCalledWith(expect.objectContaining(credentials), done.id);
+  expect(api.acknowledgeTurn).toHaveBeenCalledTimes(1);
+});
+
 test('consultation renders explanations and source links without quote cards', async () => {
   const messages = ['可以先了解分类。', '短期也包括保障或交付方式不明确的商品。'];
   const answer = { kind: 'explanation', text: messages.join('\n\n'), messages,
@@ -88,6 +102,7 @@ test('reasoning expands, updates live and remains attached to its completed mess
     sendTurn: vi.fn(async (_credentials, input) => ({ snapshot: turn({ id: String(++sent),
       clientMessageId: input.clientMessageId, inputText: input.text }), created: true })),
     subscribeTurn: vi.fn((_credentials, active, _onSnapshot, _signal, onReasoning) => {
+    _onSnapshot({ ...active, steps: [{ step: 'queued', at: Date.now() - 2500 }, { step: 'planning', at: Date.now() - 1500 }] });
     update = onReasoning;
     return new Promise(resolve => { complete = () => resolve({ ...done, ...active, status: 'succeeded', phase: 'succeeded', reply }); });
   }) });
@@ -96,6 +111,7 @@ test('reasoning expands, updates live and remains attached to its completed mess
   fireEvent.change(input, { target: { value: '写代码' } });
   fireEvent.click(screen.getByRole('button', { name: '发送', exact: true }));
   await waitFor(() => expect(api.subscribeTurn).toHaveBeenCalled());
+  expect(await screen.findByText(/执行过程 · 理解问题 · [\d.]+ 秒/)).toBeVisible();
   await act(async () => update('先看预算'));
   const summary = screen.getByText('思考中');
   expect(summary.closest('details')).not.toHaveAttribute('open');

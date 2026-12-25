@@ -41,6 +41,7 @@ test('historical replies retain text, cards, IDs and revisions when filters expi
   assert.deepEqual(archived.cards[0]?.offer?.tags, [{ name: 'region', value: 'us' }]);
   assert.deepEqual(archived.cards[0]?.reasons, reply.cards[0]?.reasons);
   const turn = turnSnapshot({
+    created_at: new Date(), execution: [], received_at: null,
     id: 1n, session_id: id, client_message_id: id, input_text: 'Original user message',
     expected_revision: 0, event_version: 4, status: 'succeeded', phase: 'explaining', reply, error_code: null,
   } as never);

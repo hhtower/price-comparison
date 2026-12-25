@@ -24,6 +24,7 @@ import { up } from '../src/database/migrations/027_assistant_20261031.js';
 import { up as upgradeBackground } from '../src/database/migrations/066_assistant_background_20261128.js';
 import { up as upgradeResponseMode } from '../src/database/migrations/069_assistant_response_mode_20261130.js';
 import { up as upgradeRecovery } from '../src/database/migrations/070_assistant_recovery_budget_20261130.js';
+import { up as upgradeExecution } from '../src/database/migrations/103_assistant_execution_20261225.js';
 import type { DatabaseSchema } from '../src/database/types.js';
 import { JobsRepository } from '../src/jobs/jobs.repository.js';
 import { WorkerRuntime } from '../src/workers/worker-runtime.js';
@@ -117,6 +118,7 @@ test('real database HTTP/SSE flow uses shared worker and fragmented mock model, 
   await upgradeBackground(db);
   await upgradeResponseMode(db);
   await upgradeRecovery(db);
+  await upgradeExecution(db);
   redis = new Redis(redisUrl, { enableOfflineQueue: false, maxRetriesPerRequest: 1, connectTimeout: 2000, commandTimeout: 2000 });
   redis.on('error', () => undefined);
   if (redis.status !== 'ready') await once(redis, 'ready', { signal: AbortSignal.timeout(3000) });
@@ -295,6 +297,9 @@ test('real database HTTP/SSE flow uses shared worker and fragmented mock model, 
   const reconnectEvents: TurnSnapshot[] = [];
   for await (const snapshot of reconnect) reconnectEvents.push(snapshot);
   assert.deepEqual(reconnectEvents, [final], 'terminal reconnect returns stored result without rerunning');
+  assert.equal(final.received, false);
+  await http('POST', `${path}/turns/${final.id}/received`, 204, undefined, accessToken);
+  assert.equal((await repository.readTurn(sessionId, final.id, accessToken)).received, true);
   assert.equal(modelRequests, 2);
 
   const secondInput = { clientMessageId: randomUUID(), expectedRevision: 1, text: '再问一次' };
@@ -303,6 +308,7 @@ test('real database HTTP/SSE flow uses shared worker and fragmented mock model, 
   assert.equal(cancelled.status, 'cancelled');
   assert.equal(cancelled.errorCode, 'CANCELLED', 'assert actual backend code without normalization');
   assert.equal(cancelled.reply, null);
+  await http('POST', `${path}/turns/${cancelled.id}/received`, 404, undefined, accessToken);
   assert.deepEqual(await (await http('POST', `${path}/turns/${cancelled.id}/cancel`, 200, {}, accessToken)).json(), cancelled);
   assert.equal(await worker.runOnce(), 0, 'cancelled queued turn never reaches the model');
 
@@ -310,6 +316,7 @@ test('real database HTTP/SSE flow uses shared worker and fragmented mock model, 
   for (const candidate of [undefined, wrongToken]) {
     for (const [method, endpoint] of [
       ['GET', path], ['GET', `${path}/turns/${final.id}/events`],
+      ['POST', `${path}/turns/${final.id}/received`],
       ['POST', `${path}/turns/${cancelled.id}/cancel`], ['DELETE', path],
     ]) {
       await http(method, endpoint, 404, undefined, candidate);

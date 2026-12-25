@@ -1,4 +1,5 @@
-import { ASSISTANT_LIMITS, emptyShoppingNeeds, validateShoppingNeeds, type ShoppingNeeds } from '@price-comparison/catalog/assistant-contract';
+import { ASSISTANT_LIMITS, ASSISTANT_STATISTIC_GROUPS, emptyShoppingNeeds, validateShoppingNeeds,
+  type AssistantDataRequest, type ShoppingNeeds } from '@price-comparison/catalog/assistant-contract';
 import { catalogNameMatch } from '@price-comparison/catalog/catalog-search';
 import { MEMBERSHIP_GROUPS, membershipGroupKinds, membershipFilterKinds, membershipKindLabel, isGoogleMail, isNewcomerMembership } from '@price-comparison/catalog/membership-policy';
 import { CATALOG_PLATFORMS, groupCatalogPlatforms } from '@price-comparison/catalog/platform-groups';
@@ -7,13 +8,7 @@ import type { CatalogPage, PublicCatalogProduct } from '../catalog/catalog.repos
 import { normalizeCatalogQuery, type CatalogQuery, type CatalogService } from '../catalog/catalog.service.js';
 import { matchesRequestedProduct } from './assistant-candidates.js';
 
-export interface CatalogDataRequest {
-  tool: 'products' | 'statistics' | 'history';
-  scope: 'catalog' | 'current';
-  filters?: Partial<ShoppingNeeds>;
-  groupBy?: 'none' | 'membership' | 'platform';
-  currency?: string;
-}
+export type CatalogDataRequest = Exclude<AssistantDataRequest, { tool: 'knowledge' }>;
 
 export interface AssistantFact {
   id: string;
@@ -58,7 +53,7 @@ export async function readAssistantData(
   let query: CatalogQuery;
   try {
     if (!['products', 'statistics', 'history'].includes(request.tool) || !['catalog', 'current'].includes(request.scope)
-      || (request.groupBy !== undefined && !['none', 'membership', 'platform'].includes(request.groupBy))) {
+      || (request.groupBy !== undefined && !ASSISTANT_STATISTIC_GROUPS.includes(request.groupBy))) {
       return unavailable('查询类型或范围无效。');
     }
     selected = validateShoppingNeeds({
@@ -183,6 +178,7 @@ export async function readAssistantData(
       `${label}：标准商品 ${page.total} 个，报价 ${page.offerTotal === undefined ? '计数不可用' : `${page.offerTotal} 条`}（${currency}）。`;
     const facts = [scopeFact(), fact('目录总计', `${currencyLabel}；${counts(total)}按全部匹配记录统计，不仅是当前页面展示的条目。`,
       countSummary(request.scope === 'catalog' ? '公开目录' : '当前筛选', total), '/', total.offerTotal === undefined)];
+    if (request.groupBy === 'total') return facts;
     if (request.groupBy === 'membership') {
       const mail = isGoogleMail(product?.identity);
       const kinds = query.membershipKinds ?? membershipGroupKinds(product?.identity)

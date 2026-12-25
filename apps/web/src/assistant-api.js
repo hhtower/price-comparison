@@ -148,6 +148,9 @@ export function createAssistantApi(fetcher = (...args) => fetch(...args)) {
       return { snapshot, created: value.created };
     },
     subscribeTurn,
+    async acknowledgeTurn(credentials, id) {
+      await request(turnPath(credentials, id) + '/received', { credentials, method: 'POST' });
+    },
     async cancelTurn(credentials, id, signal) {
       return checkTurn(await request(turnPath(credentials, id) + '/cancel', { credentials, signal, method: 'POST' }), credentials, id);
     },

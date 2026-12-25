@@ -33,6 +33,7 @@ function harness(outputs: unknown[], text = '我主要用来学习', needs = emp
       deadlineAt: new Date(Date.now() + ASSISTANT_LIMITS.turnDeadlineMs), needs, history, background, responseMode,
     }),
     setPhase: async () => {},
+    recordIssue: async () => {},
     reserveModelRequest: async () => { reserved += 1; },
     finishModelRequest: async () => {},
     completeTurn: async (value: { reply: AssistantReply }) => { saved = value.reply; },
@@ -498,6 +499,19 @@ test('only a boolean detail mode is accepted and it cannot authorize changes to 
   }
   assert.throws(() => parseUnderstanding({ intent: 'answer', patch: { budget: null },
     evidence: [{ field: 'budget', quote: '说明' }], question: null, options: [], detail: true }, '说明一下'), /consultation patch/u);
+});
+
+test('simple catalog totals use only planning and trusted counts on both channels', async () => {
+  for (const mode of ['assistant', 'chat'] as const) {
+    const state = harness([{ intent: 'answer', patch: {}, evidence: [], question: null, options: [],
+      requests: [{ tool: 'statistics', scope: 'catalog', groupBy: 'total' }] }], '本站有多少报价', emptyShoppingNeeds(), {
+      getCatalog: async () => ({ total: 7, offerTotal: 11, items: [], platformFacets: [] }),
+      getCoverage: async () => assert.fail('no coverage lookup for simple counts'),
+    }, [], undefined, undefined, mode);
+    await state.run();
+    assert.equal(state.calls, 1);
+    assert.match(state.saved!.text, /11/u);
+  }
 });
 
 test('completed invalid consultation returns only the queried facts without another model call', async () => {
@@ -1300,9 +1314,15 @@ test('invalid period types get one bounded plan correction and still require ind
   const fixture = shoppingFixture();
   const needs = { ...fixture.needs, product: 'Claude Pro' };
   const annual = { ...fixture.offer, name: 'Pro 年卡', price: '300.00', tags: [{ name: 'duration', value: 365 }] };
-  const badPlan = { intent: 'quote', patch: { requiredTags: [{ name: 'duration', value: '365' }] },
+  const badPlan = { intent: 'quote', patch: { requiredTags: [{ name: 'duration', value: '365天' }] },
     evidence: [{ field: 'requiredTags', quote: '年卡' }], question: null, options: [] };
   const plan = { ...badPlan, patch: { requiredTags: [{ name: 'duration', value: 365 }] } };
+  const numeric = harness([{ ...plan, patch: { requiredTags: [{ name: 'duration', value: '365' }] } },
+    { answer: { text: '查到一年的报价是300元。' } }], '年卡呢', needs,
+    { ...fixture.catalog, getReferenceOffers: async () => [annual] }, [], undefined, undefined, 'chat');
+  await numeric.run();
+  assert.equal(numeric.calls, 3);
+  assert.equal(numeric.saved!.cards[0]!.price, '300.00');
   const state = harness([badPlan, plan, { answer: { text: '查到一年的报价是300元。' } }],
     '年卡呢', needs, { ...fixture.catalog, getReferenceOffers: async () => [annual] }, [],
     undefined, undefined, 'chat');
@@ -2746,12 +2766,7 @@ test('statistics use catalog totals without inheriting the previous shopping bud
     budget: { amount: '100', currency: 'CNY', basis: 'purchase' as const } };
   const state = harness([
     { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
-      requests: [{ tool: 'statistics', scope: 'catalog' }] },
-    (input: { facts: Array<{ id: string; text: string }> }) => {
-      const facts = input.facts.filter(fact => fact.text.includes('987'));
-      assert.ok(facts.length);
-      return { answer: { factIds: facts.map(fact => fact.id) } };
-    },
+      requests: [{ tool: 'statistics', scope: 'catalog', groupBy: 'total' }] },
   ], '本站总共有多少报价？', needs, {
     getCatalog: async input => {
       assert.equal(input.priceMax, undefined);
@@ -2763,7 +2778,7 @@ test('statistics use catalog totals without inheriting the previous shopping bud
   await state.run();
   assert.deepEqual(state.saved?.needs, needs);
   assert.match(state.saved!.text, /987/u);
-  assert.equal(state.generationCalls, 2);
+  assert.equal(state.generationCalls, 1);
 });
 
 test('consultation validates answer references before committing any output', async () => {

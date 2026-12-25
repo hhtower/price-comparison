@@ -9,6 +9,7 @@ import { up as upgradeSteps, down as downgradeSteps } from '../src/database/migr
 import { up as upgradeBackground, down as downgradeBackground } from '../src/database/migrations/066_assistant_background_20261128.js';
 import { up as upgradeResponseMode, down as downgradeResponseMode } from '../src/database/migrations/069_assistant_response_mode_20261130.js';
 import { up as upgradeRecovery, down as downgradeRecovery } from '../src/database/migrations/070_assistant_recovery_budget_20261130.js';
+import { up as upgradeExecution } from '../src/database/migrations/103_assistant_execution_20261225.js';
 import { AssistantRepository } from '../src/assistant/assistant.repository.js';
 import { JobsRepository } from '../src/jobs/jobs.repository.js';
 import { AssistantService } from '../src/assistant/assistant.service.js';
@@ -33,6 +34,7 @@ before(async () => {
   await upgradeBackground(db);
   await upgradeResponseMode(db);
   await upgradeRecovery(db);
+  await upgradeExecution(db);
   repository = new AssistantRepository(db);
   jobs = new JobsRepository(db);
 });
@@ -314,6 +316,7 @@ test('complete reply and needs commit together and duplicate completion is idemp
   await repository.reserveModelRequest(claim.id.toString(), claim.claimed_by, String(claim.row.claim_token), 'mock');
   await repository.finishModelRequest(claim.id.toString(), claim.claimed_by, String(claim.row.claim_token), null);
   const finalReply = reply();
+  await repository.recordIssue(accepted.snapshot.id, claim.claimed_by, String(claim.row.claim_token), 'consultation_schema', true);
   finalReply.needs.preferences = ['lower_price'];
   const completion = { turnId: claim.id.toString(), workerId: claim.claimed_by, claimToken: String(claim.row.claim_token), expectedRevision: 0, reply: finalReply };
   await repository.completeTurn(completion);
@@ -322,6 +325,13 @@ test('complete reply and needs commit together and duplicate completion is idemp
   assert.equal(stored.revision, 1);
   assert.deepEqual(stored.needs.preferences, ['lower_price']);
   assert.deepEqual(stored.turns[0]?.reply, finalReply);
+  assert.deepEqual(stored.turns[0]?.steps?.map(event => event.step), ['queued', 'planning', 'fallback', 'succeeded']);
+  assert.doesNotMatch(JSON.stringify(stored), /consultation_schema/u);
+  assert.equal(stored.turns[0]?.received, false);
+  await assert.rejects(repository.acknowledgeTurn(session.sessionId, accepted.snapshot.id, 'wrong'));
+  await repository.acknowledgeTurn(session.sessionId, accepted.snapshot.id, session.accessToken);
+  await repository.acknowledgeTurn(session.sessionId, accepted.snapshot.id, session.accessToken);
+  assert.equal((await repository.readTurn(session.sessionId, accepted.snapshot.id, session.accessToken)).received, true);
   await assert.rejects(repository.acceptTurn(session.sessionId, session.accessToken, input()), error => Reflect.get(error as object, 'code') === 'ASSISTANT_REVISION_CONFLICT');
   await jobs.complete('assistant_turn', claim.id, claim.claimed_by);
 });
@@ -414,8 +424,10 @@ test('invalid understanding persists no reply or needs and permits an explicit r
   assert.equal(stored.turns[0]?.errorCode, 'MODEL_INVALID_RESPONSE');
   assert.equal(stored.turns[0]?.reply, null);
   assert.deepEqual(stored.needs, emptyShoppingNeeds());
-  const row = await db.selectFrom('assistant_turns').select(['request_in_flight', 'requests_started'])
+  const row = await db.selectFrom('assistant_turns').select(['request_in_flight', 'requests_started', 'execution'])
     .where('id', '=', claim.id).executeTakeFirstOrThrow();
+  assert.match(JSON.stringify(row.execution), /understanding_fields/u);
+  assert.doesNotMatch(JSON.stringify(stored), /understanding_fields/u);
   assert.equal(row.request_in_flight, false);
   assert.equal(Number(row.requests_started), 1);
   const next = await repository.acceptTurn(session.sessionId, session.accessToken, input('读论文'));

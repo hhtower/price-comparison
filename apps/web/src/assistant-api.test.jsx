@@ -18,6 +18,14 @@ function events(chunks) {
 }
 afterEach(() => vi.restoreAllMocks());
 
+test('turn acknowledgement authenticates with the session token', async () => {
+  const fetcher = vi.fn(async () => new Response(null, { status: 204 }));
+  await createAssistantApi(fetcher).acknowledgeTurn(credentials, '1');
+  expect(fetcher).toHaveBeenCalledWith(`/api/assistant/sessions/${sessionId}/turns/1/received`, expect.objectContaining({
+    method: 'POST', headers: expect.objectContaining({ Authorization: 'Bearer secret' }),
+  }));
+});
+
 test('reasoning frames update independently of snapshot versions and reject other turns', async () => {
   const onReasoning = vi.fn();
   const reasoning = text => `event: reasoning\ndata: ${JSON.stringify({ turnId: '1', text })}\n\n`;

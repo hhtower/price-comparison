@@ -40,6 +40,7 @@ function fixture(fetcher: typeof fetch, env = environment, recommend = false, on
       usages.push(usage);
     },
     setPhase: async () => {},
+    recordIssue: async () => {},
     completeTurn: async ({ reply }: { reply: AssistantReply }) => { saved = reply; committed++; },
   } as unknown as AssistantRepository;
   const job: ClaimedJob = { kind: 'assistant_turn', id: 1n, attempts: 1n, claimed_by: 'test', lease_until: new Date(Date.now() + 30_000), row: { claim_token: 'claim' } };
@@ -774,7 +775,7 @@ for (const [changes, validationReason] of [
     const state = fixture(async () => stream([response]));
     await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
     const records = state.logs.map(line => JSON.parse(line));
-    assert.equal(records.length, 1);
+    assert.equal(records.length, validationReason === 'understanding_requiredTags' ? 2 : 1);
     assert.equal(records[0].phase, 'understanding');
     assert.equal(records[0].validationReason, validationReason);
     assert.doesNotMatch(state.logs.join(''), /private-model-text|先看需求|帮我选商品/u);
