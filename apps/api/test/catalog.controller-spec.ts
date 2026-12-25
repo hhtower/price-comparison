@@ -76,7 +76,8 @@ test('catalog controller preserves detail pagination and purchase filters from U
     { search: async (query: CatalogQuery) => { actual = query; return { items: [], total: 0, platformFacets: [] }; } } as unknown as CatalogRepository,
     createCache({ ttl: 30_000 }),
   );
-  await new CatalogController(service).getCatalog({
+  const controller = new CatalogController(service);
+  await controller.getCatalog({
     standardProductId: '42', detailKind: 'shops', detailPage: '2', detailPageSize: '3',
     platform: ' OpenAI ', q: 'Plus', tag: JSON.stringify({ name: 'region', value: 'us' }),
   });
@@ -84,6 +85,11 @@ test('catalog controller preserves detail pagination and purchase filters from U
     standardProductId: '42', detailKind: 'shops', detailPage: 2, detailPageSize: 3,
     platform: 'openai', search: 'plus', tags: [{ name: 'region', value: 'us' }], limit: 20,
   });
+  const base = { standardProductId: '42', detailKind: 'offers' };
+  await controller.getCatalog({ ...base, groupByName: 'true' });
+  assert.equal(actual?.groupByName, true);
+  await controller.getCatalog({ ...base, sameNameAs: '123' });
+  assert.equal(actual?.sameNameAs, '123');
 });
 
 test('catalog controller rejects malformed and repeated detail query values before reading data', async () => {
@@ -94,6 +100,9 @@ test('catalog controller rejects malformed and repeated detail query values befo
   const controller = new CatalogController(service);
   const base = { standardProductId: '42', detailKind: 'offers' };
   for (const query of [
+    ...['0', 'bad', '9223372036854775808', ['1', '2']].map(sameNameAs => ({ ...base, sameNameAs })),
+    { ...base, detailKind: 'shops', groupByName: 'true' }, { ...base, groupByName: 'true', sameNameAs: '12' },
+    { ...base, groupByName: ['true', 'false'] }, { sameNameAs: '12' },
     ...['', ' ', '-1', '+1', '1.0', '1e1', '01', 'Infinity', 'NaN', '9007199254740992', ['0', '1'], {}, null].map(detailPage => ({ ...base, detailPage })),
     ...['', '0', '51', '2.5', ['4', '5'], {}, null].map(detailPageSize => ({ ...base, detailPageSize })),
     ...['', 'invalid', ['offers', 'shops'], {}, null].map(detailKind => ({ ...base, detailKind })),

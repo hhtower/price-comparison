@@ -78,6 +78,8 @@ export class CatalogController {
       ...catalogFilters(query),
       sort: typeof query.sort === 'string' ? query.sort : undefined,
       detailKind: query.detailKind,
+      groupByName: query.groupByName,
+      sameNameAs: query.sameNameAs,
       detailPage: query.detailPage,
       detailPageSize: query.detailPageSize,
       cursor: typeof query.cursor === 'string' ? query.cursor : undefined,

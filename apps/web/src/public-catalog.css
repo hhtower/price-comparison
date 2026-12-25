@@ -1333,6 +1333,7 @@
   background: inherit; border-radius: 12px 12px 0 0;
 }
 .shop-group-heading .quote-shop { align-self: center; min-width: 0; overflow-wrap: anywhere; }
+.shop-group-heading .quote-shop > .quote-group-name { display: block; min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .shop-group-heading .quote-shop > span:last-child { white-space: nowrap; }
 .shop-group-heading .shop-toggle { flex: none; margin: 0 0 0 auto; min-height: 34px; padding-inline: 10px; }
 .shop-group:has(.shop-group-heading) .quote-row.shop-offer { min-height: 0; padding-block: 13px; }

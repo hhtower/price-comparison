@@ -694,19 +694,21 @@ function useDetailPages(params) {
   return { url, detailQuery, visible, firstDetailItems: products(detailQuery.data?.pages[0]) };
 }
 
-function ShopQuotes({ params, entry, cardProps }) {
+function GroupQuotes({ params, entry, cardProps }) {
   const query = new URLSearchParams(params);
-  query.set('shopId', entry.key);
+  const byName = query.has('groupByName');
+  query.delete('groupByName');
+  query.set(byName ? 'sameNameAs' : 'shopId', entry.key);
   query.set('detailKind', 'offers');
   query.set('detailPage', '0');
   query.set('detailPageSize', '6');
   const { detailQuery, visible } = useDetailPages(query);
   const offers = visible.filter(offer => offerIdentity(offer) !== offerIdentity(entry.offer));
   return <div className="shop-quotes">
-    {offers.map(offer => <OfferCard {...cardProps} hideShop key={offerIdentity(offer)} offer={offer} />)}
+    {offers.map(offer => <OfferCard {...cardProps} hideShop={!byName} key={offerIdentity(offer)} offer={offer} />)}
     {detailQuery.isError ? <div role="alert" className="catalog-error">报价加载失败<button type="button" onClick={() => detailQuery.isFetchNextPageError ? detailQuery.fetchNextPage() : detailQuery.refetch()}>重试</button></div>
       : detailQuery.isPending ? <p role="status">正在加载…</p>
-      : detailQuery.hasNextPage ? <button type="button" className="text-button" disabled={detailQuery.isFetching} onClick={() => detailQuery.fetchNextPage()}>加载更多店内报价</button>
+      : detailQuery.hasNextPage ? <button type="button" className="text-button" disabled={detailQuery.isFetching} onClick={() => detailQuery.fetchNextPage()}>加载更多{byName ? '同名' : '店内'}报价</button>
       : !offers.length && <p role="status">暂无其他报价</p>}
   </div>;
 }
@@ -778,8 +780,8 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const toolbar = useRef(null);
   const [queryPinned, setQueryPinned] = useState(false);
   const shopListState = useRef(null);
-  const [expandedShops, setExpandedShops] = useState(() => new Set());
-  const focusShopToggle = useRef(null);
+  const [expandedGroups, setExpandedGroups] = useState(() => new Set());
+  const focusGroupToggle = useRef(null);
   const detailList = useRef(null);
   const restoreScroll = useRef(null);
   const scrollFrame = useRef(null);
@@ -797,7 +799,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   useEffect(() => () => cancelAnimationFrame(scrollFrame.current), []);
   const isShops = state.kind === 'shops';
   const label = isShops ? '商铺' : '报价';
-  const countUnit = isShops ? '家商铺' : '条报价';
+  const groupByName = standalone && !isShops && !state.shopId;
   function queryFor(values) {
     const params = new URLSearchParams(detail.query);
     params.set('standardProductId', detail.item.id);
@@ -824,12 +826,13 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const params = queryFor(state);
   params.set('limit', '1');
   params.set('detailKind', state.kind); params.set('detailPage', String(state.page - 1));
+  if (groupByName) params.set('groupByName', 'true');
   params.set('detailPageSize', String(state.pageSize)); params.set('offerSort', state.offerSort);
   const { url, detailQuery, visible, firstDetailItems } = useDetailPages(params);
   useEffect(() => {
     if (!standalone) return;
     const next = new URLSearchParams(url.split('?')[1]);
-    for (const name of ['standardProductId', 'limit', 'platform', 'detailPage', 'detailPageSize']) next.delete(name);
+    for (const name of ['standardProductId', 'limit', 'platform', 'detailPage', 'detailPageSize', 'groupByName']) next.delete(name);
     next.delete('page');
     if (state.page > 1) next.set('page', String(state.page));
     if (!next.get('q')) next.delete('q');
@@ -878,6 +881,8 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const loading = detailQuery.isPending;
   const error = detailQuery.isError && !detailQuery.data;
   const total = firstDetailItems[0]?.detail?.total ?? 0;
+  const quoteCount = groupByName ? firstDetailItems[0]?.productCount ?? total : total;
+  const countUnit = isShops ? '家商铺' : quoteCount > total ? '组报价' : '条报价';
   const columns = !standalone && !isShops && desktop ? 2 : 1;
   const rows = useMemo(() => Array.from({ length: Math.ceil(visible.length / columns) }, (_, index) => visible.slice(index * columns, (index + 1) * columns)), [visible, columns]);
   const loadNextPage = useCallback(() => {
@@ -893,7 +898,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
     return Math.ceil(window.scrollY + Math.min(0, bottom));
   };
   const update = patch => {
-    setExpandedShops(new Set());
+    setExpandedGroups(new Set());
     restoreScroll.current = null;
     if (standalone) window.scrollTo(0, queryScrollTop());
     else if (scrollElement) scrollElement.scrollTop = 0;
@@ -933,7 +938,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
     setFilterOpen(false);
   }
   function navigate(patch) {
-    setExpandedShops(new Set());
+    setExpandedGroups(new Set());
     restoreScroll.current = patch.scrollTop ?? null;
     if (standalone) window.scrollTo(0, patch.scrollTop ?? queryScrollTop());
     else if (scrollElement) scrollElement.scrollTop = patch.scrollTop ?? 0;
@@ -957,37 +962,38 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const quantity = Number(state.quantity || 1);
   const cardProps = { item: detail.item, minPrice, quantity, membershipKinds: state.membershipKinds, newcomer: state.newcomer, onOfferDetails, comparison, onCompare,
     factLimit: desktop ? 2 : 1, showHistory: true, row: standalone, grouped: isShops };
-  function renderEntry(entry, index) {
+  function renderEntry(row, index) {
     const rank = (state.page - 1) * state.pageSize + index + 1;
+    if (!isShops && !(row.sameNameCount > 1)) return <OfferCard {...cardProps} key={offerIdentity(row, index)} offer={row} rank={rank} />;
+    const entry = isShops ? row : { key: row.productId, name: row.name, count: row.sameNameCount, offer: row };
     if (isShops && !standalone) return <button type="button" className="catalog-shop-entry" key={entry.key} onClick={() => openShop(entry)}>
       <span className="catalog-shop-identity"><span className="offer-rank">{rank}</span><span className="catalog-shop-copy"><strong><span className="catalog-shop-name">{entry.name}</span><ShopScore offer={entry.offer} /><ShopBadge offer={entry.offer} /></strong><span>{entry.count} 条报价</span></span></span><strong className="catalog-shop-price"><OfferPrice offer={entry.offer} /> →</strong>
     </button>;
-    if (!isShops) return <OfferCard {...cardProps} key={offerIdentity(entry, index)} offer={entry} rank={rank} />;
-    const expanded = entry.count > 1 && expandedShops.has(entry.key);
-    const label = expanded ? '收起' : `另有 ${entry.count - 1} 条报价`;
+    const expanded = entry.count > 1 && expandedGroups.has(entry.key);
+    const label = expanded ? '收起' : `另有 ${entry.count - 1} 条${isShops ? '' : '同名'}报价`;
     const toggle = entry.count > 1 && <button type="button" className="shop-toggle" aria-expanded={expanded} aria-label={`${entry.name}，${label}`}
       ref={button => {
-        if (button && focusShopToggle.current === entry.key) {
+        if (button && focusGroupToggle.current === entry.key) {
           button.focus({ preventScroll: true });
-          focusShopToggle.current = null;
+          focusGroupToggle.current = null;
         }
       }}
       onClick={event => {
-        if (event.currentTarget === document.activeElement) focusShopToggle.current = entry.key;
-        const next = new Set(expandedShops);
+        if (event.currentTarget === document.activeElement) focusGroupToggle.current = entry.key;
+        const next = new Set(expandedGroups);
         if (expanded) {
           alignPinnedRow(event.currentTarget, toolbar.current, detailList.current, index);
           next.delete(entry.key);
         } else next.add(entry.key);
-        setExpandedShops(next);
+        setExpandedGroups(next);
       }}><span className="history-disclosure">{label}</span></button>;
     return <div className="shop-group" key={entry.key} role="group" aria-label={`${entry.name}的报价`}>
       {expanded && <header className="shop-group-heading">
-        <div className="quote-shop"><QuoteShopIdentity offer={entry.offer} /><span>共 {entry.count} 条报价</span></div>
+        <div className="quote-shop">{isShops ? <QuoteShopIdentity offer={entry.offer} /> : <strong className="quote-group-name" title={entry.name}>{entry.name}</strong>}<span>共 {entry.count} 条报价</span></div>
         {toggle}
       </header>}
-      <OfferCard {...cardProps} offer={entry.offer} hideShop={expanded} shopToggle={!expanded && toggle} />
-      {expanded && <ShopQuotes params={params} entry={entry} cardProps={cardProps} />}
+      <OfferCard {...cardProps} offer={entry.offer} hideShop={isShops && expanded} shopToggle={!expanded && toggle} />
+      {expanded && <GroupQuotes params={params} entry={entry} cardProps={cardProps} />}
     </div>;
   }
   if (missingPage) return <section className="product-route-state" role="alert"><h1>商品分页不存在</h1><header className="product-page-heading"><a href={productPagePath(detail.item.id, 1, fixedMembershipKind)}>返回商品首页</a><a href="/" onClick={returnToCatalog}>返回</a><span className="official-reference-slot" ref={referenceRef} /></header></section>;
@@ -1014,7 +1020,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const history = <PriceHistory compact={standalone} wide={standalone && desktop} key={`${detail.item.id}:${state.currency}`} standardProductId={detail.item.id} currency={state.currency} quantity={state.quantity} checkoutKey={state.checkoutKey}
     shopId={state.shopId} keyword={state.keyword} priceMin={state.priceMin} priceMax={state.priceMax}
     tags={state.tags} membershipKinds={state.membershipKinds} newcomer={state.newcomer} />;
-  const count = !state.shopId && <span>{loading || error ? '–' : total}</span>;
+  const count = !state.shopId && <span>{loading || error ? '–' : quoteCount}</span>;
   const views = standalone && <div className="detail-kind-tabs" role="group" aria-label="报价视图">
     <button type="button" aria-label="全部报价" title="全部报价" aria-pressed={!isShops} onClick={() => navigate({ kind: 'offers', shopId: '', shopName: '' })}>
       全部报价{!isShops && count}

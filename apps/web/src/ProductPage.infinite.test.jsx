@@ -12,7 +12,7 @@ vi.mock('react-virtuoso', () => ({ Virtuoso: ({ ref, data, itemContent, endReach
 } }));
 
 const product = { id: '42', name: 'ChatGPT Pro 100', platform: 'openai', kind: '账号与订阅' };
-function mockApi({ failNext = false } = {}) {
+function mockApi({ failNext = false, sameNames = false } = {}) {
   const calls = [];
   vi.stubGlobal('fetch', vi.fn(async (input, options) => {
     const url = new URL(input, 'http://localhost');
@@ -32,8 +32,14 @@ function mockApi({ failNext = false } = {}) {
         return { productId, shopId: shop || String(id), shop: '商铺' + (shop || id), name: (filtered ? '筛选' : '报价') + id, settlementQuantity: 1,
           price: id + 10, currency: 'CNY', priceStatus: 'verified', priceExpiresAt: '2099-01-01T00:00:00Z', tags: [] };
       });
+      if (sameNames) {
+        const grouped = url.searchParams.get('groupByName') === 'true';
+        const quotes = entries.map(offer => ({ ...offer, name: '同名套餐', productId: String(Number(offer.productId) + 1) }));
+        const values = grouped ? [{ ...quotes[0], sameNameCount: 8 }] : quotes.slice(0, 8 - page * size);
+        return Response.json({ items: [{ ...product, productCount: 8, detail: { entries: values, total: grouped ? 1 : 8 } }] });
+      }
       const values = url.searchParams.get('detailKind') === 'shops' ? entries.map(offer => ({ key: offer.shopId, name: offer.shop, count: offer.shopId === '12' ? 14 : 1, offer })) : entries;
-      return Response.json({ items: [{ ...product, offers: [], detail: { page, pageSize: size, entries: values, total } }] });
+      return Response.json({ items: [{ ...product, minPrice: '10.00', offers: [], detail: { page, pageSize: size, entries: values, total } }] });
     }
     return new Response(null, { status: 204 });
   }));
@@ -289,6 +295,29 @@ test('applying an unchanged query does not leave a scroll reset pending for the 
   await act(async () => virtual.endReached());
   await screen.findByText('报价12');
   expect(scrollTo).not.toHaveBeenCalled();
+});
+
+test('all quotes group same names by default and expand across shops without changing the view', async () => {
+  const calls = mockApi({ sameNames: true });
+  window.history.replaceState({}, '', '/products/42?offerSort=sales&priceMax=30');
+  render(<App />);
+  const toggle = await screen.findByRole('button', { name: '同名套餐，另有 7 条同名报价' });
+  expect(screen.getByRole('button', { name: '全部报价' })).toHaveTextContent('全部报价8');
+  expect(screen.getByRole('group', { name: '报价视图' }).querySelectorAll('button')).toHaveLength(2);
+  expect(screen.queryByText('商铺1')).toBeNull();
+  const before = window.location.href;
+  fireEvent.click(toggle);
+  await screen.findByText('商铺5');
+  expect(screen.getAllByText('商铺0')).toHaveLength(1);
+  fireEvent.click(screen.getByRole('button', { name: '加载更多同名报价' }));
+  await screen.findByText('商铺7');
+  expect(document.querySelectorAll('.quote-row')).toHaveLength(8);
+  const pages = calls.map(({ url }) => url.searchParams).filter(params => params.get('sameNameAs') === '1');
+  expect(pages.map(params => params.get('detailPage'))).toEqual(['0', '1']);
+  expect(pages.every(params => !params.has('groupByName') && !params.has('shopId') && params.get('offerSort') === 'sales' && params.get('priceMax') === '30')).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: '同名套餐，收起' }));
+  expect(screen.queryByText('商铺1')).toBeNull();
+  expect(window.location.href).toBe(before);
 });
 
 test('shop expansion preserves the list and scroll position and pages through distinct additional quotes', async () => {

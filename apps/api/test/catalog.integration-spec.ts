@@ -135,6 +135,37 @@ describe('catalog SQL read model', () => {
     delete process.env.PG_SCHEMA;
   });
 
+  test('all quotes group equal names across shops before pagination and expand within the filtered standard', async () => {
+    const shop = await database.insertInto('shops').values({ name: 'Another shop', platform: 'alpha', protocol: 'dujiaoka',
+      url: 'https://another-shop.invalid', enabled: true }).returning('id').executeTakeFirstOrThrow();
+    await database.updateTable('products').set({ name: 'ＷＩＤＧＥＴ   one source', shop_id: shop.id }).where('id', '=', productThree).execute();
+    await database.updateTable('offers').set({ stock_available: true }).where('idempotency_key', '=', 'three-out').execute();
+    await database.updateTable('standard_product_members').set({ standard_product_id: standardOne }).where('product_id', '=', productTwo).execute();
+    const base = { tags: [], limit: 1, standardProductId: String(standardOne), detailKind: 'offers' as const };
+    const grouped = { ...base, groupByName: true as const, detailPageSize: 1 };
+    const first = (await readPublished(grouped)).items[0]!;
+    assert.equal(first.productCount, 3);
+    assert.equal(first.detail?.total, 2);
+    const [winner] = detailOffers(first);
+    assert.equal(winner?.productId, String(productThree));
+    assert.equal(winner?.sameNameCount, 2);
+    const next = (await repository.search({ ...grouped, detailPage: 1 })).items[0]!;
+    assert.deepEqual(detailOffers(next).map(offer => offer.productId), [String(productTwo)]);
+    for (const offerSort of ['price', 'priceDesc', 'sales', 'updated'] as const) {
+      const scope = { ...base, offerSort, sameNameAs: winner!.productId };
+      const expanded = (await repository.search(scope)).items[0]!;
+      assert.equal(expanded.detail?.total, 2);
+      const all = detailOffers((await repository.search({ ...base, offerSort })).items[0]!);
+      assert.deepEqual(detailOffers(expanded), all.filter(offer => offer.productId !== String(productTwo)));
+      const rows = detailOffers((await repository.search({ ...grouped, offerSort, detailPageSize: 2 })).items[0]!);
+      assert.equal(rows.find(offer => offer.sameNameCount === 2)?.productId, detailOffers(expanded)[0]?.productId);
+    }
+    const filtered = (await repository.search({ ...grouped, priceMin: '8' })).items[0]!;
+    assert.equal(filtered.detail?.total, 1);
+    assert.equal(detailOffers(filtered)[0]?.sameNameCount, 1);
+    assert.deepEqual((await repository.search({ ...base, sameNameAs: '999999999' })).items, []);
+  });
+
   test('elapsed capture time retains quotes while explicit stock updates remove them', async context => {
     const before = await readPublished({ tags: [], limit: 20 });
     context.mock.timers.tick(7 * 86_400_000);

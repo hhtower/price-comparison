@@ -21,6 +21,8 @@ export interface CatalogQueryInput {
   readonly currency?: unknown;
   readonly offerSort?: unknown;
   readonly detailKind?: unknown;
+  readonly groupByName?: unknown;
+  readonly sameNameAs?: unknown;
   readonly detailPage?: unknown;
   readonly detailPageSize?: unknown;
   readonly platform?: string;
@@ -106,6 +108,13 @@ export function normalizeCatalogQuery(input: CatalogQueryInput, identity?: Publi
     : typeof value === 'number' ? value : typeof value === 'string' && /^(0|[1-9][0-9]*)$/u.test(value) ? Number(value) : Number.NaN;
   const detailPage = detailInteger(input.detailPage, 0);
   const detailPageSize = detailInteger(input.detailPageSize, 4);
+  const { sameNameAs } = input;
+  const groupByName = input.groupByName === true || input.groupByName === 'true';
+  if ((input.groupByName !== undefined && (!groupByName || input.detailKind !== 'offers'))
+    || (sameNameAs !== undefined && (groupByName || input.detailKind !== 'offers' || typeof sameNameAs !== 'string'
+      || !/^[1-9][0-9]{0,18}$/u.test(sameNameAs) || BigInt(sameNameAs) >= 2n ** 63n))) {
+    throw new DomainValidationError('INVALID_DETAIL_QUERY', '同名报价参数无效');
+  }
   if (hasDetail && (!standardProductId || (input.detailKind !== 'offers' && input.detailKind !== 'shops')
     || !Number.isSafeInteger(detailPage) || detailPage < 0 || !Number.isSafeInteger(detailPageSize) || detailPageSize < 1 || detailPageSize > 50
     || !Number.isSafeInteger(detailPage * detailPageSize))) {
@@ -165,6 +174,8 @@ export function normalizeCatalogQuery(input: CatalogQueryInput, identity?: Publi
     ...(currency ? { currency } : {}),
     ...(offerSort && offerSort !== 'price' ? { offerSort } : {}),
     ...(hasDetail ? { detailKind: input.detailKind as 'offers' | 'shops', detailPage, detailPageSize } : {}),
+    ...(groupByName ? { groupByName } : {}),
+    ...(sameNameAs ? { sameNameAs } : {}),
     ...(input.platform?.trim() ? { platform: normalizeCatalogPlatform(input.platform) } : {}),
     ...((mail?.text ?? parsed.text) ? { search: mail?.text ?? parsed.text } : {}),
     ...(parsed.clients.length ? { clients: parsed.clients } : {}),

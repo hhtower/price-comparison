@@ -3,6 +3,7 @@ import { Inject, Injectable, Optional, ServiceUnavailableException } from '@nest
 import { sql, type Kysely, type RawBuilder } from 'kysely';
 import { DATABASE } from '../database/database.providers.js';
 import { DomainValidationError } from '../common/errors.js';
+import { normalizedProductName } from '../products/product-name-deletion.js';
 import type { DatabaseSchema } from '../database/types.js';
 import { type ShopRatingDetails } from '../shops/shop-rating.js';
 import { CATALOG_PLATFORMS, groupCatalogPlatforms, normalizeCatalogPlatform } from '@price-comparison/catalog/platform-groups';
@@ -67,6 +68,8 @@ export interface CatalogQuery {
   readonly currency?: string;
   readonly offerSort?: CatalogOfferSort;
   readonly detailKind?: 'offers' | 'shops';
+  readonly groupByName?: true;
+  readonly sameNameAs?: string;
   readonly detailPage?: number;
   readonly detailPageSize?: number;
   readonly platform?: string;
@@ -82,6 +85,7 @@ export interface CatalogQuery {
 }
 
 export interface CatalogOffer {
+  readonly sameNameCount?: number;
   readonly membershipKind?: CatalogFeatureKind | null;
   readonly shopId: string;
   readonly productId: string;
@@ -417,7 +421,7 @@ function buildCatalogQuery(input: CatalogQuery, source: CatalogRepository['commo
   const customOfferSort = input.offerSort !== undefined && input.offerSort !== 'price';
   const scopedSearch = Boolean(input.standardProductId && input.search && (input.detailKind || input.searchOffers));
   const offerSearch = scopedSearch || input.clients?.length;
-  const pricesOnly = !optionsOnly && !offerSearch && input.quantity === undefined;
+  const pricesOnly = !optionsOnly && !offerSearch && !input.groupByName && !input.sameNameAs && input.quantity === undefined;
   const membershipFiltered = Boolean(input.newcomer || input.membershipKinds?.length || input.membershipSearch);
   const needsMembership = !optionsOnly || membershipFiltered;
   const ai = sql<boolean>`cs.is_ai_membership`;
@@ -457,6 +461,10 @@ function buildCatalogQuery(input: CatalogQuery, source: CatalogRepository['commo
     conditions.push(sql`(${sql.join(names, sql` or `)} or r.tags @> ${JSON.stringify([tag])}::jsonb)`);
   }
   if (input.shopId) conditions.push(sql`r.shop_id = ${input.shopId}::bigint`);
+  if (input.sameNameAs) conditions.push(sql`${normalizedProductName('r.product_name')} = (
+    select nullif(${normalizedProductName('anchor.product_name')}, '') from catalog_read_offers anchor
+    where anchor.product_id = ${input.sameNameAs}::bigint and anchor.standard_product_id = ${input.standardProductId}::bigint
+      and anchor.available and anchor.shop_id in (select shop_id from catalog_shops))`);
   if (input.shopQuery) conditions.push(sql`r.shop_id in (select shop_id from catalog_shops
     where search_text like lower(${`%${input.shopQuery.replace(/[\\%_]/gu, '\\$&')}%`}))`);
   if (input.priceMin !== undefined) conditions.push(sql`${price} >= ${input.priceMin}::numeric`);
@@ -469,7 +477,7 @@ function buildCatalogQuery(input: CatalogQuery, source: CatalogRepository['commo
   const detailPage = input.detailPage ?? 0;
   const detailPageSize = Math.min(Math.max(Math.trunc(input.detailPageSize ?? 4), 1), 50);
   let commonPrice = sql``;
-  if (input.detailKind && detailPage === 0 && !input.shopId && (input.quantity ?? 1) === 1) {
+  if (input.detailKind && detailPage === 0 && !input.shopId && !input.sameNameAs && (input.quantity ?? 1) === 1) {
     const cached = input.standardProductId && currency === 'CNY' && !input.tags.length && !input.checkoutKey
       && !input.search && !input.clients?.length && !input.shopQuery && !input.priceMin && !input.priceMax
       && !input.newcomer && !input.membershipSearch && (input.membershipKinds?.length ?? 0) <= 1
@@ -496,6 +504,7 @@ function buildCatalogQuery(input: CatalogQuery, source: CatalogRepository['commo
   const quoteWinnerId = needsSales ? sql`(${salesPick})[3]::bigint`
     : sql`(array_agg(e.product_id order by ${quoteOrder('e')}))[1]`;
   const detailOrder = quoteOrder('d');
+  const namePartition = sql`name_key, case when name_key = '' then product_id end`;
   const platformGroup = catalogPlatformGroup();
   const requestedPlatform = input.platform ? normalizeCatalogPlatform(input.platform) : undefined;
   const isGroup = requestedPlatform === 'other' || CATALOG_PLATFORMS.some(group => group.id === requestedPlatform);
@@ -525,7 +534,7 @@ function buildCatalogQuery(input: CatalogQuery, source: CatalogRepository['commo
   const afterCursor = !cursor ? sql`true` : sort === 'default'
     ? sql`(sort_order, standard_product_id) > (${cursor.sortOrder}, ${cursor.standardProductId})`
     : sql`(${sortValue}, sort_order, standard_product_id) > (${cursor.sortValue}::numeric, ${cursor.sortOrder}, ${cursor.standardProductId})`;
-  const unfilteredPrices = !offerSearch && !tags.length && input.quantity === undefined && input.priceMin === undefined && input.priceMax === undefined;
+  const unfilteredPrices = !offerSearch && !input.sameNameAs && !tags.length && input.quantity === undefined && input.priceMin === undefined && input.priceMax === undefined;
   const preparedTotals = unfilteredPrices && !input.detailKind && !input.membershipSearch;
   const preparedSales = needsSales && unfilteredPrices;
   const salesSummary = preparedSales && preparedTotals;
@@ -675,6 +684,7 @@ function buildCatalogQuery(input: CatalogQuery, source: CatalogRepository['commo
         ${optionsOnly ? sql`r.facet_tags` : sql`r.product_id, r.captured_at, ${kind} as membership_kind,
           ${price} as price, r.shop_id,
           ${source === 'purchase_matches' ? sql`r.checkout_price` : checkoutPrice} as checkout_price
+          ${input.groupByName ? sql`, ${normalizedProductName('r.product_name')} as name_key` : sql``}
           ${needsSales ? sql`, r.sold_count as sales_count_sort` : sql``}`}
       from ${sql.table(source)} r
       join catalog_standards cs on cs.id = r.standard_product_id
@@ -745,10 +755,13 @@ function buildCatalogQuery(input: CatalogQuery, source: CatalogRepository['commo
       select w.preview_rank, payload.*
       from (select * from ranked_shops where preview_rank <= 4) w
       cross join lateral (${selectedQuote(sql`w.product_id`)}) payload
-    )${input.detailKind ? sql`, detail_skus as materialized (
+    )${input.groupByName ? sql`, name_winners as materialized (
+      select distinct on (${namePartition}) d.*, count(*) over (partition by ${namePartition}) as name_count
+      from filtered_skus d order by ${namePartition}, ${detailOrder}
+    )` : sql``}${input.detailKind ? sql`, detail_skus as materialized (
       select detail.* from visible_page page cross join lateral (
         select d.*
-        from ${sql.table(input.detailKind === 'shops' ? 'ranked_shops' : 'filtered_skus')} d
+        from ${sql.table(input.detailKind === 'shops' ? 'ranked_shops' : input.groupByName ? 'name_winners' : 'filtered_skus')} d
         where d.standard_product_id = page.standard_product_id
         order by ${detailOrder} limit ${detailPageSize} offset ${detailPage * detailPageSize}
       ) detail
@@ -759,7 +772,7 @@ function buildCatalogQuery(input: CatalogQuery, source: CatalogRepository['commo
     ), detail_payload as (
       select d.standard_product_id, coalesce(json_agg(${input.detailKind === 'shops' ? sql`json_build_object(
         'key', d.shop_id::text, 'name', d.shop_name, 'count', d.shop_product_count, 'offer',` : sql``}
-        ${offerPayload('d')}${input.detailKind === 'shops' ? sql`)` : sql``}
+        ${offerPayload('d')}${input.detailKind === 'shops' ? sql`)` : input.groupByName ? sql`::jsonb || jsonb_build_object('sameNameCount', d.name_count)` : sql``}
         order by ${detailOrder}), '[]'::json) as entries
       from detail_entries d group by d.standard_product_id
     )` : sql``}${customOfferSort ? sql`, minimum_quotes as materialized (
@@ -876,7 +889,7 @@ function buildCatalogQuery(input: CatalogQuery, source: CatalogRepository['commo
         'shopCount', shop_count, 'productCount', product_count, 'latestCapturedAt', latest_captured_at
       )${input.detailKind ? sql` || jsonb_build_object('detail', jsonb_build_object(
         'kind', ${input.detailKind}::text, 'page', ${detailPage}::bigint, 'pageSize', ${detailPageSize}::int,
-        'total', ${input.detailKind === 'shops' ? sql`shop_count` : sql`product_count`},
+        'total', ${input.detailKind === 'shops' ? sql`shop_count` : input.groupByName ? sql`(select count(*) from name_winners)` : sql`product_count`},
         ${commonPrice}
         'entries', coalesce((select entries from detail_payload d where d.standard_product_id = catalog_items.standard_product_id), '[]'::json)
       ))` : sql``} order by sort_value, sort_order, standard_product_id), '[]'::json)
