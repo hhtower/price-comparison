@@ -3,7 +3,7 @@ import { DomainValidationError } from '../common/errors.js';
 import { isProxyEndpointFailure, transportDetails } from '../common/transport-error.js';
 import type { ProxyPool } from '../crawler/proxy-pool.js';
 import { createQualityFetch, type QualityLookup } from '../quality/quality-network.js';
-import type { HostRateLimiter } from '../crawler/rate-limiter.js';
+import type { HostRateLimiter, PrepareHostSlot } from '../crawler/rate-limiter.js';
 import { boundedResponse } from '../crawler/response-body.js';
 import { mergeDefaultHeaders, retryAfterMs } from '../crawler/fetch-client.js';
 import { platforms, FX_URL, type CrawlProduct } from './index.js';
@@ -82,12 +82,10 @@ export class ProtocolDetectionService {
       signal.throwIfAborted();
       const target = new URL(input);
       const requestSignal = init.signal ?? signal;
-      const admit = async (prepare?: () => Promise<void>) => {
-        if (!this.options.limiter) return;
-        await this.options.limiter.acquire(context.sourceUrl.host, requestSignal, prepare);
-        if (canonicalPlatformHost(target.host) !== canonicalPlatformHost(context.sourceUrl.host)) {
-          await this.options.limiter.acquire(target.host, requestSignal, prepare);
-        }
+      const hosts = [context.sourceUrl.host];
+      if (canonicalPlatformHost(target.host) !== canonicalPlatformHost(context.sourceUrl.host)) hosts.push(target.host);
+      const admit = async (prepare?: PrepareHostSlot) => {
+        for (const host of hosts) await this.options.limiter?.acquire(host, requestSignal, prepare);
       };
       for (let attempt = 0; ; attempt++) {
         if (++requests > requestBudget) throw new Error('协议探测请求超出范围');
@@ -113,6 +111,11 @@ export class ProtocolDetectionService {
             throw new Error('接口连接失败，请检查代理出口或稍后重试', { cause: error });
           }
           const checked = await boundedResponse(response, requestSignal, this.options.maxResponseBytes);
+          const retry = response.headers.get('retry-after');
+          if (response.status === 429 || response.status >= 400 && retry) {
+            merchantDenied = true;
+            await Promise.all(hosts.map(host => this.options.limiter?.pause(host, retryAfterMs(retry))));
+          }
           if (lease && response.status === 407) {
             lease.reportFailure('authentication');
             if (attempt === 0) continue;
@@ -132,7 +135,6 @@ export class ProtocolDetectionService {
       if (target.pathname === catalogPath && [401, 403, 429].includes(response.status)) {
         merchantDenied = true;
         await response.body?.cancel();
-        if (response.status === 429) await this.options.limiter?.pause(target.host, retryAfterMs(response.headers.get('retry-after')));
         throw new Error(response.status === 429 ? '商家限制采集频率，请稍后重试' : '商家拒绝采集，请确认密钥或授权');
       }
       const contentType = response.headers.get('content-type') ?? '';

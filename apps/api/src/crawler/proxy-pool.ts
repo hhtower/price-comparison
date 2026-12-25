@@ -2,6 +2,7 @@ import { ProxyAgent, type Dispatcher } from 'undici';
 import { socksDispatcher } from 'fetch-socks';
 import { sleep } from '../common/sleep.js';
 import { proxyClientFactory } from '../common/proxy-client.js';
+import type { PrepareHostSlot } from './rate-limiter.js';
 
 export type ProxyFailureKind = 'connection' | 'authentication';
 
@@ -105,7 +106,7 @@ export class ProxyPool {
     await Promise.all(this.entries.map(entry => entry.dispatcher.close()));
   }
 
-  async acquire(signal?: AbortSignal, preferredProxyUrl?: string | null, admit?: (prepare?: () => Promise<void>) => Promise<void>,
+  async acquire(signal?: AbortSignal, preferredProxyUrl?: string | null, admit?: (prepare?: PrepareHostSlot) => Promise<void>,
     acceptProxy?: (url: string) => boolean, _platformId?: string): Promise<ProxyLease> {
     signal?.throwIfAborted();
     const eligible = this.entries.filter(entry => !acceptProxy || acceptProxy(entry.proxyUrl));

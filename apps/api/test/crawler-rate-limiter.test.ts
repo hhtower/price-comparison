@@ -35,6 +35,37 @@ test('different hosts do not block each other', async () => {
   assert.deepEqual(sleepDelays, []);
 });
 
+test('prepared resources claim the canonical host budget independently and recheck after a wait', { timeout: 3000 }, async () => {
+  const sleeping = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const calls: unknown[] = [];
+  const limiter = new HostRateLimiter(new Map([['www.16688.store', 800]]), Date.now, async () => {
+    sleeping.resolve();
+    await resume.promise;
+  });
+  const prepare = (id: number) => async () => async (host: string, interval: number) => {
+    calls.push([id, host, interval]);
+    return calls.length === 1 ? 20 : 0;
+  };
+  const first = limiter.acquire('www.16688.com.cn', undefined, prepare(1));
+  await Promise.race([sleeping.promise, first.then(() => assert.fail('missing claim'))]);
+  await limiter.acquire('www.16688.store', undefined, prepare(2));
+  resume.resolve();
+  await first;
+  assert.deepEqual(calls, [1, 2, 1].map(id => [id, 'www.16688.store', 800]));
+  await assert.rejects(limiter.acquire('example.org', undefined, async () => async () => -1), /invalid.*delay/);
+});
+
+test('local host pauses apply before a prepared resource claims a slot', async () => {
+  const { limiter, clock } = harness({});
+  await limiter.pause('shop.example', 1200);
+  await limiter.acquire('shop.example', undefined, async () => async () => {
+    assert.equal(clock(), 1200);
+    return 0;
+  });
+  assert.equal(clock(), 1200);
+});
+
 test('unconfigured hosts get a conservative domain budget instead of unrestricted requests', async () => {
   const { limiter, sleepDelays } = harness({ 'wzyp.cn': 1_000 });
   await limiter.acquire('wzyp.cn');

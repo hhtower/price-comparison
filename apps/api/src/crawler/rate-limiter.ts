@@ -5,8 +5,11 @@ export interface HostRateLimitRedis {
   eval(script: string, numberOfKeys: number, ...args: string[]): Promise<unknown>;
 }
 
+type ClaimHostSlot = (host: string, intervalMs: number) => Promise<unknown>;
+export type PrepareHostSlot = () => Promise<void | ClaimHostSlot>;
+
 interface HostRateLimitStore {
-  acquire(host: string, intervalMs: number): Promise<number>;
+  acquire: ClaimHostSlot;
   pause(host: string, delayMs: number): Promise<void>;
 }
 
@@ -56,10 +59,8 @@ export function createSharedHostRateLimiter(
   wait: typeof defaultSleep = defaultSleep,
 ): HostRateLimiter {
   const store = redis ? {
-    async acquire(host: string, intervalMs: number): Promise<number> {
-      const delay = await redis.eval(CLAIM_HOST_SLOT, 1, `crawler:host-rate:v1:${host}`, String(intervalMs));
-      if (typeof delay !== 'number' || !Number.isSafeInteger(delay) || delay < 0) throw new Error('invalid shared crawler rate delay');
-      return delay;
+    acquire(host: string, intervalMs: number) {
+      return redis.eval(CLAIM_HOST_SLOT, 1, `crawler:host-rate:v1:${host}`, String(intervalMs));
     },
     async pause(host: string, delayMs: number): Promise<void> {
       await redis.eval(PAUSE_HOST, 2, `crawler:host-rate:v1:${host}`, HOST_PAUSES_KEY, String(delayMs), host);
@@ -81,10 +82,11 @@ export class HostRateLimiter {
     private readonly store?: HostRateLimitStore,
   ) {}
 
-  acquire(host: string, signal?: AbortSignal, prepare?: () => Promise<void>): Promise<void> {
+  acquire(host: string, signal?: AbortSignal, prepare?: PrepareHostSlot): Promise<void> {
     host = canonicalPlatformHost(host);
+    if (prepare) return this.wait(host, signal, prepare);
     const previous = this.tails.get(host) ?? Promise.resolve();
-    const task = this.waitFor(previous, signal).then(() => this.wait(host, signal, prepare));
+    const task = this.waitFor(previous, signal).then(() => this.wait(host, signal));
     this.tails.set(host, task.catch(() => {}));
     return task;
   }
@@ -107,15 +109,21 @@ export class HostRateLimiter {
     });
   }
 
-  private async wait(host: string, signal?: AbortSignal, prepare?: () => Promise<void>): Promise<void> {
+  private async wait(host: string, signal?: AbortSignal, prepare?: PrepareHostSlot): Promise<void> {
     for (;;) {
       signal?.throwIfAborted();
-      if (prepare) await prepare();
+      const claim = prepare && await prepare();
       signal?.throwIfAborted();
       const interval = this.minIntervalMs.get(host) ?? 1_000;
-      if (this.store) {
-        const delay = await this.store.acquire(host, interval);
+      if (claim && !this.store) {
+        const pause = (this.pausedUntil.get(host) ?? 0) - this.now();
+        if (pause > 0) { await this.sleep(pause, signal); continue; }
+      }
+      const acquire = claim || this.store?.acquire;
+      if (acquire) {
+        const delay = await acquire(host, interval);
         signal?.throwIfAborted();
+        if (typeof delay !== 'number' || !Number.isSafeInteger(delay) || delay < 0) throw new Error('invalid shared crawler rate delay');
         if (delay === 0) return;
         await this.sleep(delay, signal);
         continue;

@@ -10,6 +10,20 @@ import { getQualityRequest } from '../src/quality/quality-network.js';
 import { platforms } from '../src/platforms/index.js';
 const publicLookup = async () => [{ address: '8.8.8.8', family: 4 }];
 
+test('detection shares server backoff for non-catalog requests', async () => {
+  for (const status of [429, 503]) {
+    const pauses: unknown[] = [];
+    const limiter = createSharedHostRateLimiter(new Map(), { async eval(_script, count, ...args) {
+      if (count === 2) pauses.push(args.slice(2));
+      return 0;
+    } });
+    const detector = new ProtocolDetectionService({ limiter, lookup: publicLookup, fetchImpl: async () =>
+      new Response(null, { status, headers: { 'retry-after': '15' } }) });
+    await detector.detect('https://shop.example', 'public-products-v1');
+    assert.deepEqual(pauses, [['15000', 'shop.example']]);
+  }
+});
+
 test('detection leases a validated exit per request and never uses a direct lease', async () => {
   const pool = new ProxyPool(['http://one.example', 'http://two.example']);
   const exits: unknown[] = [];

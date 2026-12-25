@@ -1,6 +1,6 @@
 import { fetch as undiciFetch } from 'undici';
 import { randomBytes } from 'node:crypto';
-import { HostRateLimiter } from './rate-limiter.js';
+import type { HostRateLimiter, PrepareHostSlot } from './rate-limiter.js';
 import { ProxyAuthenticationError, type ProxyLease, type ProxyPool } from './proxy-pool.js';
 import { classifyResponse, isChallengeHtml } from './response-guard.js';
 import { boundedResponse } from './response-body.js';
@@ -83,12 +83,12 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions) {
         let current: ProxyLease | undefined;
         try {
           let rateWaitMs = 0;
-          const admit = async (prepare?: () => Promise<void>) => {
+          const admit = async (prepare?: PrepareHostSlot) => {
             const started = Date.now();
             let resourceMs = 0;
             const beforeClaim = prepare && (async () => {
               const start = Date.now();
-              try { await prepare(); } finally { resourceMs += Date.now() - start; }
+              try { return await prepare(); } finally { resourceMs += Date.now() - start; }
             });
             try { for (const budgetHost of budgetHosts) await options.limiter.acquire(budgetHost, requestSignal, beforeClaim); }
             finally {
@@ -205,9 +205,10 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions) {
   async function handle(response: Response, host: string, budgetHosts: readonly string[], expectsHtml: boolean): Promise<Response> {
     const headers: Record<string, string | null> = {};
     response.headers.forEach((value, key) => { headers[key.toLowerCase()] = value; });
+    const pause = () => Promise.all(budgetHosts.map(budgetHost => options.limiter.pause(budgetHost, retryAfterMs(headers['retry-after']))));
     const classification = classifyResponse(response.status, headers);
     if (classification === 'blocked') {
-      await Promise.all(budgetHosts.map(budgetHost => options.limiter.pause(budgetHost, retryAfterMs(headers['retry-after']))));
+      await pause();
       observe?.({ type: 'failure', host, reason: response.status === 429 ? 'rate_limited' : 'blocked' });
       options.metrics?.incrementCrawlerCounter(response.status === 429 ? 'response_rate_limited' : 'response_blocked');
       throw new CrawlerBlockedError(`target blocked the request (HTTP ${response.status})`);
@@ -217,11 +218,12 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions) {
       // HTML adapters opt in through Accept; schema validation remains the adapter's responsibility.
       if (expectsHtml && response.ok && headers['cf-mitigated']?.toLowerCase() !== 'challenge'
         && !isChallengeHtml(await response.clone().text())) return response;
-      await Promise.all(budgetHosts.map(budgetHost => options.limiter.pause(budgetHost, retryAfterMs(headers['retry-after']))));
+      await pause();
       observe?.({ type: 'failure', host, reason: 'blocked' });
       options.metrics?.incrementCrawlerCounter('response_blocked');
       throw new CrawlerBlockedError('unexpected html response from goods API');
     }
+    if (response.status >= 400 && headers['retry-after']) await pause();
     return response;
   }
   };
