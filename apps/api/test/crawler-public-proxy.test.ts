@@ -20,12 +20,13 @@ test('the default transport uses the configured proxy without exposing credentia
 test('storefront admission checks the same pinned, pooled or independent route as the handler', () => {
   const shop = { url: 'https://store.invalid', protocol: 'xingbao' };
   const pinned = 'http://first.invalid';
-  const checks: Array<string | undefined> = [];
-  const pool = { hasReadyEndpoint: (url?: string) => { checks.push(url); return false; } };
+  const checks: Array<[string | undefined, string | undefined]> = [];
+  const pool = { hasReadyEndpoint: (url?: string, platformId?: string) => { checks.push([url, platformId]); return false; } };
   assert.equal(crawlerProxyAdmission(pool, { publicProxyUrl: pinned })(shop), false);
   assert.equal(crawlerProxyAdmission(pool, {})(shop), false);
   assert.equal(crawlerProxyAdmission(pool, { selfHostedProxyUrl: 'http://independent.invalid' })(shop), true);
-  assert.deepEqual(checks, [pinned, undefined]);
+  assert.equal(crawlerProxyAdmission(pool, {})({ url: 'https://www.16688.com.cn/shop', protocol: null }), false);
+  assert.deepEqual(checks, [[pinned, 'xingbao'], [undefined, 'xingbao'], [undefined, '16688']]);
 });
 
 test('shop response checks see the protected response before parsing and can stop the crawl', async () => {
@@ -37,7 +38,10 @@ test('shop response checks see the protected response before parsing and can sto
   const reason = new Error('shop unavailable');
   const response = new Response('not a product');
   const handler = createCrawlerHandler(database, {} as never, {
-    fetchFactory: () => globalThis.fetch,
+    fetchFactory: (_signal, _observe, platformId) => {
+      assert.equal(platformId, shop.protocol);
+      return globalThis.fetch;
+    },
     publicFetchFactory: async () => ({ fetch: async () => response, close: async () => {}, dial: async () => ({ ok: true, ms: 0 }) }),
     checkResponse: async (protocol, url, result) => {
       assert.equal(protocol, shop.protocol);

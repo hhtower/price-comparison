@@ -105,7 +105,8 @@ export class ProxyPool {
     await Promise.all(this.entries.map(entry => entry.dispatcher.close()));
   }
 
-  async acquire(signal?: AbortSignal, preferredProxyUrl?: string | null, admit?: (prepare?: () => Promise<void>) => Promise<void>, acceptProxy?: (url: string) => boolean): Promise<ProxyLease> {
+  async acquire(signal?: AbortSignal, preferredProxyUrl?: string | null, admit?: (prepare?: () => Promise<void>) => Promise<void>,
+    acceptProxy?: (url: string) => boolean, _platformId?: string): Promise<ProxyLease> {
     signal?.throwIfAborted();
     const eligible = this.entries.filter(entry => !acceptProxy || acceptProxy(entry.proxyUrl));
     if (acceptProxy && !eligible.length) throw new Error('未配置符合出口策略的代理');
@@ -142,7 +143,7 @@ export class ProxyPool {
     return entry.capacity.available > 0 && !entry.disabled && !entry.probe && entry.cooldownUntil <= this.now();
   }
 
-  hasReadyEndpoint(proxyUrl?: string): boolean {
+  hasReadyEndpoint(proxyUrl?: string, _platformId?: string): boolean {
     return this.entries.length === 0
       || this.entries.some(entry => (!proxyUrl || entry.proxyUrl === proxyUrl) && this.ready(entry));
   }

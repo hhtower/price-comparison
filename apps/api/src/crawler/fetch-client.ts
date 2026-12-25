@@ -42,9 +42,9 @@ export interface RunFetchFactoryOptions {
 }
 
 /** Keep run affinity, but lease each request separately so only one recovery probe can run. */
-export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal: AbortSignal, observe?: (event: CrawlerRequestEvent) => void) => CrawlerFetch {
+export function createRunFetchFactory(options: RunFetchFactoryOptions) {
   const redirectHints = new Map<string, RouteHint>();
-  return (signal: AbortSignal, observe?: (event: CrawlerRequestEvent) => void): CrawlerFetch => {
+  return (signal: AbortSignal, observe?: (event: CrawlerRequestEvent) => void, platformId?: string): CrawlerFetch => {
     let preferredProxy: string | null | undefined;
     const redirectedFetch = createRedirectFetch((url, init, context) =>
       request(url, init, init.signal!, context), redirectHints, options.redirectOrigins);
@@ -105,7 +105,7 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal:
             else {
               const pinned = !!sourceDispatcher && !pooledQuality;
               current = await options.pool.acquire(requestSignal, pinned ? options.publicProxyUrl : preferredProxy, admit,
-                pinned ? proxyUrl => proxyUrl === options.publicProxyUrl : undefined);
+                pinned ? proxyUrl => proxyUrl === options.publicProxyUrl : undefined, platformId);
               preferredProxy = current.proxyUrl;
             }
           } finally {

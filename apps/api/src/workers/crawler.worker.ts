@@ -58,9 +58,9 @@ export function crawlerProxyAdmission(pool: Pick<ProxyPool, 'hasReadyEndpoint'>,
     let adapter: PlatformAdapter;
     try { adapter = platformForUrl(shop.url, shop.protocol); }
     catch { return true; } // Let the handler record invalid shop configuration without making requests.
-    if (!usesPublicTransport(shop, adapter)) return pool.hasReadyEndpoint();
+    if (!usesPublicTransport(shop, adapter)) return pool.hasReadyEndpoint(undefined, adapter.id);
     const proxy = storefrontProxy(config);
-    return proxy !== config.publicProxyUrl || pool.hasReadyEndpoint(proxy);
+    return proxy !== config.publicProxyUrl || pool.hasReadyEndpoint(proxy, adapter.id);
   };
 }
 
@@ -83,7 +83,7 @@ export interface CrawlerHandlerDeps extends StorefrontRoute {
   readonly publicFetchFactory?: typeof createQualityFetch;
   readonly shops?: Pick<ShopsRepository, 'markFetchSucceeded' | 'markFetchFailed'>;
   readonly targetIntervalMs?: number;
-  readonly fetchFactory: (signal: AbortSignal, observe?: (event: CrawlerRequestEvent) => void) => (url: any, options?: any) => Promise<Response>;
+  readonly fetchFactory: (signal: AbortSignal, observe: (event: CrawlerRequestEvent) => void, platformId: string) => (url: any, options?: any) => Promise<Response>;
 }
 
 export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products: ProductsRepository, deps: CrawlerHandlerDeps) {
@@ -96,7 +96,6 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
     const initialTotal = metrics.data.durations.total;
     const isSettlement = job.row.task_type === 'settlement';
     const shopId = BigInt(job.row.shop_id as string | bigint);
-    let fetchImpl = deps.fetchFactory(signal, metrics.observe);
     let observedShop: Shop | undefined;
     let publicClient: Awaited<ReturnType<typeof createQualityFetch>> | undefined;
     let snapshotPersisted = false;
@@ -109,6 +108,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
       observedShop = shop;
       if (!shop || !shop.enabled || shop.deleted_at) throw new Error('shop is unavailable');
       const adapter = platformForUrl(shop.url, shop.protocol);
+      let fetchImpl = deps.fetchFactory(signal, metrics.observe, adapter.id);
       if (usesPublicTransport(shop, adapter)) {
         // Custom storefronts must resolve to public addresses on every connection.
         publicClient = await (deps.publicFetchFactory ?? createQualityFetch)(undefined, {
