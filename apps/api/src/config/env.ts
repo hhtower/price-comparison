@@ -52,7 +52,7 @@ const DEFAULT_CRAWLER_HOST_MIN_INTERVAL_MS: Readonly<Record<string, number>> = {
 
 export interface CrawlerConfig {
   readonly proxies: readonly string[];
-  /** 自建独立站专用出口；缺省回退 proxies[0]。 */
+  readonly publicProxyUrl?: string;
   readonly selfHostedProxyUrl?: string;
   readonly targetIntervalMs: number;
   readonly hostMinIntervalMs: ReadonlyMap<string, number>;

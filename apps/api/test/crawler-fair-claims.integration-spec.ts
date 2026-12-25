@@ -83,7 +83,7 @@ describe('host-fair fetch claims', () => {
     let ready = false;
     const isolated = new JobsRepository(database);
     isolated.setFetchAdmission(crawlerProxyAdmission({ hasReadyEndpoint: () => ready },
-      { proxies: ['http://main.invalid'], selfHostedProxyUrl: 'http://independent.invalid' }));
+      { publicProxyUrl: 'http://main.invalid', selfHostedProxyUrl: 'http://independent.invalid' }));
     assert.deepEqual((await isolated.claimAvailable('fetch', 'independent', 10)).map(row => row.id), [pinned.id]);
     const queued = await database.selectFrom('fetch_runs').selectAll().where('id', '=', native.id).executeTakeFirstOrThrow();
     assert.equal(queued.status, 'queued');
@@ -98,7 +98,7 @@ describe('host-fair fetch claims', () => {
     await database.updateTable('shops').set({ protocol: 'xingbao' }).where('id', '=', pinned.shop_id).execute();
     const isolated = new JobsRepository(database);
     isolated.setFetchAdmission(crawlerProxyAdmission({ hasReadyEndpoint: proxy => proxy === undefined },
-      { proxies: ['http://cooling.invalid', 'http://ready.invalid'], selfHostedProxyUrl: undefined }));
+      { publicProxyUrl: 'http://cooling.invalid' }));
     assert.deepEqual((await isolated.claimAvailable('fetch', 'ready-native', 10)).map(row => row.id), [native.id]);
     assert.equal((await database.selectFrom('fetch_runs').select('attempts').where('id', '=', pinned.id)
       .executeTakeFirstOrThrow()).attempts, 0n);

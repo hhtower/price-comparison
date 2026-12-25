@@ -17,7 +17,7 @@ export class ProxyAuthenticationError extends Error {
 export interface ProxyLease {
   readonly proxyUrl: string | null;      // null = 直连
   readonly dispatcher: Dispatcher | undefined;
-  reportSuccess(): void;
+  reportSuccess(blocked?: boolean): void;
   reportFailure(kind: ProxyFailureKind): void;
   release(): void;
   isHealthy(): boolean;
@@ -101,7 +101,11 @@ export class ProxyPool {
     }));
   }
 
-  async acquire(signal?: AbortSignal, preferredProxyUrl?: string | null, admit?: () => Promise<void>, acceptProxy?: (url: string) => boolean): Promise<ProxyLease> {
+  async close(): Promise<void> {
+    await Promise.all(this.entries.map(entry => entry.dispatcher.close()));
+  }
+
+  async acquire(signal?: AbortSignal, preferredProxyUrl?: string | null, admit?: (prepare?: () => Promise<void>) => Promise<void>, acceptProxy?: (url: string) => boolean): Promise<ProxyLease> {
     signal?.throwIfAborted();
     const eligible = this.entries.filter(entry => !acceptProxy || acceptProxy(entry.proxyUrl));
     if (acceptProxy && !eligible.length) throw new Error('未配置符合出口策略的代理');

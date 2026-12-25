@@ -98,7 +98,23 @@ for (const status of [403, 407, 429, 500]) test(`pinned HTTP ${status} never rot
   assert.deepEqual(proxy.events, status === 407 ? ['failure:authentication'] : ['success']);
 });
 
-test('dynamic channel leases route quality-pinned requests through the lease and preserve the chosen target IP', async t => {
+test('each completed hop reports its own response classification before releasing the lease', async () => {
+  const events: string[] = [];
+  const run = createRunFetchFactory({
+    pool: { acquire: async () => ({ ...fakeLease('http://proxy').lease,
+      reportSuccess: (blocked: boolean) => events.push(blocked ? 'blocked' : 'ok'),
+      release: () => events.push('release'),
+    }) } as never,
+    limiter: { acquire: async () => {}, pause: async () => {} } as never,
+    lookup: async () => [{ address: '8.8.8.8', family: 4 }],
+    fetchImpl: (async () => events.length ? new Response(null, { status: 429 })
+      : new Response(null, { status: 302, headers: { location: '/next' } })) as never,
+  })(new AbortController().signal);
+  await assert.rejects(run('https://shop.example/start'), CrawlerBlockedError);
+  assert.deepEqual(events, ['ok', 'release', 'blocked', 'release']);
+});
+
+test('pool leases route quality-pinned requests through the lease and preserve the chosen target IP', async t => {
   const proxy = fakeLease('http://short-lived-proxy:8080');
   let acquisitions = 0;
   const targetAddresses: unknown[] = [];

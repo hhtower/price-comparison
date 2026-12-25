@@ -47,15 +47,20 @@ function usesPublicTransport(shop: Pick<Shop, 'url'>, adapter: PlatformAdapter):
   return !['liandong', '16688'].includes(adapter.id) || !adapter.hosts.includes(new URL(shop.url).hostname);
 }
 
-export function crawlerProxyAdmission(pool: Pick<ProxyPool, 'hasReadyEndpoint'>,
-  config: Pick<ReturnType<typeof readCrawlerConfig>, 'proxies' | 'selfHostedProxyUrl'>) {
+type StorefrontRoute = Pick<ReturnType<typeof readCrawlerConfig>, 'publicProxyUrl' | 'selfHostedProxyUrl'>;
+
+function storefrontProxy(route: StorefrontRoute) {
+  return route.selfHostedProxyUrl ?? route.publicProxyUrl;
+}
+
+export function crawlerProxyAdmission(pool: Pick<ProxyPool, 'hasReadyEndpoint'>, config: StorefrontRoute) {
   return (shop: Pick<Shop, 'url' | 'protocol'>): boolean => {
     let adapter: PlatformAdapter;
     try { adapter = platformForUrl(shop.url, shop.protocol); }
     catch { return true; } // Let the handler record invalid shop configuration without making requests.
     if (!usesPublicTransport(shop, adapter)) return pool.hasReadyEndpoint();
-    const proxy = config.selfHostedProxyUrl ?? config.proxies[0];
-    return !proxy || proxy !== config.proxies[0] || pool.hasReadyEndpoint(proxy);
+    const proxy = storefrontProxy(config);
+    return proxy !== config.publicProxyUrl || pool.hasReadyEndpoint(proxy);
   };
 }
 
@@ -73,14 +78,11 @@ export function failClosedHandler(): Promise<void> {
   return Promise.reject(new Error('worker handler is not configured'));
 }
 
-export interface CrawlerHandlerDeps {
+export interface CrawlerHandlerDeps extends StorefrontRoute {
   readonly checkResponse?: (protocol: string, target: URL, response: Response) => Promise<void>;
   readonly publicFetchFactory?: typeof createQualityFetch;
-  readonly publicProxyUrl?: string;
   readonly shops?: Pick<ShopsRepository, 'markFetchSucceeded' | 'markFetchFailed'>;
   readonly targetIntervalMs?: number;
-  /** 自建独立站出口；未配置时回退 publicProxyUrl。 */
-  readonly selfHostedProxyUrl?: string;
   readonly fetchFactory: (signal: AbortSignal, observe?: (event: CrawlerRequestEvent) => void) => (url: any, options?: any) => Promise<Response>;
 }
 
@@ -110,7 +112,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
       if (usesPublicTransport(shop, adapter)) {
         // Custom storefronts must resolve to public addresses on every connection.
         publicClient = await (deps.publicFetchFactory ?? createQualityFetch)(undefined, {
-          fetchImpl: fetchImpl as typeof fetch, signal, serverProxyUrl: deps.selfHostedProxyUrl ?? deps.publicProxyUrl,
+          fetchImpl: fetchImpl as typeof fetch, signal, serverProxyUrl: storefrontProxy(deps),
           reuseConnections: false, proxyDns: deps.selfHostedProxyUrl !== undefined,
         });
         const client = publicClient;
@@ -379,7 +381,7 @@ export async function startCrawler(checkResponse?: CrawlerHandlerDeps['checkResp
   const metrics = context.get(MetricsService);
   const logger = context.get(StructuredLogger);
   const redis = context.get<CrawlerRedisClient | undefined>(CRAWLER_METRICS_REDIS, { strict: false });
-  const { pool, fetchFactory } = createCrawlerTransport(config, redis, { metrics, logger, publicProxyUrl: config.proxies[0],
+  const { pool, fetchFactory } = createCrawlerTransport(config, redis, { metrics, logger, publicProxyUrl: config.publicProxyUrl,
     redirectOrigins: new DatabaseRedirectOrigins(context.get(DATABASE)) });
   const jobs = context.get(JobsRepository);
   jobs.setFetchAdmission(crawlerProxyAdmission(pool, config));
@@ -389,7 +391,7 @@ export async function startCrawler(checkResponse?: CrawlerHandlerDeps['checkResp
       targetIntervalMs: config.targetIntervalMs,
       checkResponse,
       fetchFactory,
-      publicProxyUrl: config.proxies[0],
+      publicProxyUrl: config.publicProxyUrl,
       selfHostedProxyUrl: config.selfHostedProxyUrl,
     }),
     logger,
@@ -410,8 +412,11 @@ export async function startCrawler(checkResponse?: CrawlerHandlerDeps['checkResp
   const shutdown = async () => {
     controller.abort();
     publisher.stop();
-    await worker.stop();
-    await context.close();
+    try { await worker.stop(); }
+    finally {
+      try { await pool.close(); }
+      finally { await context.close(); }
+    }
   };
   process.once('SIGINT', () => void shutdown());
   process.once('SIGTERM', () => void shutdown());

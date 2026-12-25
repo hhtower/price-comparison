@@ -1,19 +1,31 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createCrawlerHandler } from '../src/workers/crawler.worker.js';
+import { crawlerProxyAdmission, createCrawlerHandler } from '../src/workers/crawler.worker.js';
 import { readCrawlerConfig } from '../src/config/env.js';
 import { createCrawlerTransport } from '../src/crawler/transport.js';
 
 test('the default transport uses the configured proxy without exposing credentials', async () => {
   const config = readCrawlerConfig({ CRAWLER_PROXIES: 'http://user:secret@proxy.example' });
+  assert.equal(config.publicProxyUrl, config.proxies[0]);
   const { pool } = createCrawlerTransport(config, undefined, {});
   const lease = await pool.acquire();
   assert.equal(lease.proxyUrl, config.proxies[0]);
   lease.release();
-  await lease.dispatcher?.close();
+  await pool.close();
   assert.throws(() => readCrawlerConfig({ CRAWLER_PROXIES: 'wrong:secret' }),
     (error: Error) => error.message.includes('CRAWLER_PROXIES') && !error.message.includes('secret'));
+});
+
+test('storefront admission checks the same pinned, pooled or independent route as the handler', () => {
+  const shop = { url: 'https://store.invalid', protocol: 'xingbao' };
+  const pinned = 'http://first.invalid';
+  const checks: Array<string | undefined> = [];
+  const pool = { hasReadyEndpoint: (url?: string) => { checks.push(url); return false; } };
+  assert.equal(crawlerProxyAdmission(pool, { publicProxyUrl: pinned })(shop), false);
+  assert.equal(crawlerProxyAdmission(pool, {})(shop), false);
+  assert.equal(crawlerProxyAdmission(pool, { selfHostedProxyUrl: 'http://independent.invalid' })(shop), true);
+  assert.deepEqual(checks, [pinned, undefined]);
 });
 
 test('shop response checks see the protected response before parsing and can stop the crawl', async () => {

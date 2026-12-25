@@ -83,11 +83,16 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal:
         let current: ProxyLease | undefined;
         try {
           let rateWaitMs = 0;
-          const admit = async () => {
+          const admit = async (prepare?: () => Promise<void>) => {
             const started = Date.now();
-            try { for (const budgetHost of budgetHosts) await options.limiter.acquire(budgetHost, requestSignal); }
+            let resourceMs = 0;
+            const beforeClaim = prepare && (async () => {
+              const start = Date.now();
+              try { await prepare(); } finally { resourceMs += Date.now() - start; }
+            });
+            try { for (const budgetHost of budgetHosts) await options.limiter.acquire(budgetHost, requestSignal, beforeClaim); }
             finally {
-              const ms = Date.now() - started;
+              const ms = Math.max(0, Date.now() - started - resourceMs);
               rateWaitMs += ms;
               observe?.({ type: 'duration', host, phase: 'rate_wait', ms });
             }
@@ -182,10 +187,16 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions): (signal:
             clearTimeout(timeout);
             observe?.({ type: 'duration', host, phase: 'network', ms: Date.now() - started });
           }
-          // A complete HTTP response proves transport recovery, not source-site acceptance.
-          current?.reportSuccess();
-          if (init.redirect === 'manual' && [301, 302, 303, 307, 308].includes(checked.status)) return checked;
-          return await handle(checked, host, budgetHosts, new Headers(headers).get('accept') === 'text/html');
+          try {
+            if (init.redirect !== 'manual' || ![301, 302, 303, 307, 308].includes(checked.status)) {
+              await handle(checked, host, budgetHosts, new Headers(headers).get('accept') === 'text/html');
+            }
+          } catch (error) {
+            if (error instanceof CrawlerBlockedError) current?.reportSuccess(true);
+            throw error;
+          }
+          current?.reportSuccess(false);
+          return checked;
         } finally { current?.release(); }
       }
       throw new Error('crawler request attempts exhausted');

@@ -18,6 +18,16 @@ test('first request starts immediately, second waits the configured interval', a
   assert.deepEqual(sleepDelays, [1_000]);
 });
 
+test('resources are rechecked after waiting and before claiming a shared host slot', async () => {
+  const events: string[] = [];
+  const delays = [30000, 0];
+  const limiter = new HostRateLimiter(new Map(), Date.now, async () => { events.push('sleep'); }, {
+    acquire: async () => { events.push('claim'); return delays.shift()!; }, pause: async () => {},
+  });
+  await limiter.acquire('shop.example', undefined, async () => { events.push('ready'); });
+  assert.deepEqual(events, ['ready', 'claim', 'sleep', 'ready', 'claim']);
+});
+
 test('different hosts do not block each other', async () => {
   const { limiter, sleepDelays } = harness({ 'wzyp.cn': 1_000, 'www.16688.store': 500 });
   await limiter.acquire('wzyp.cn');

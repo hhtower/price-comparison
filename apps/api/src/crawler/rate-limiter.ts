@@ -81,10 +81,10 @@ export class HostRateLimiter {
     private readonly store?: HostRateLimitStore,
   ) {}
 
-  acquire(host: string, signal?: AbortSignal): Promise<void> {
+  acquire(host: string, signal?: AbortSignal, prepare?: () => Promise<void>): Promise<void> {
     host = canonicalPlatformHost(host);
     const previous = this.tails.get(host) ?? Promise.resolve();
-    const task = this.waitFor(previous, signal).then(() => this.wait(host, signal));
+    const task = this.waitFor(previous, signal).then(() => this.wait(host, signal, prepare));
     this.tails.set(host, task.catch(() => {}));
     return task;
   }
@@ -107,27 +107,25 @@ export class HostRateLimiter {
     });
   }
 
-  private async wait(host: string, signal?: AbortSignal): Promise<void> {
-    signal?.throwIfAborted();
-    const interval = this.minIntervalMs.get(host) ?? 1_000;
-    if (this.store) {
-      for (;;) {
+  private async wait(host: string, signal?: AbortSignal, prepare?: () => Promise<void>): Promise<void> {
+    for (;;) {
+      signal?.throwIfAborted();
+      if (prepare) await prepare();
+      signal?.throwIfAborted();
+      const interval = this.minIntervalMs.get(host) ?? 1_000;
+      if (this.store) {
         const delay = await this.store.acquire(host, interval);
         signal?.throwIfAborted();
         if (delay === 0) return;
         await this.sleep(delay, signal);
-        signal?.throwIfAborted();
+        continue;
       }
-    }
-    for (;;) {
       const last = this.lastStartAt.get(host);
       const next = Math.max(last === undefined ? 0 : last + interval, this.pausedUntil.get(host) ?? 0);
       const delay = Math.max(0, next - this.now());
       if (delay === 0) break;
       await this.sleep(delay, signal);
-      signal?.throwIfAborted();
     }
-    signal?.throwIfAborted();
     this.lastStartAt.set(host, this.now());
   }
 }
