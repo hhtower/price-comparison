@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { crawlerProxyAdmission, createCrawlerHandler } from '../src/workers/crawler.worker.js';
 import { readCrawlerConfig } from '../src/config/env.js';
 import { createCrawlerTransport } from '../src/crawler/transport.js';
+import { platformForUrl } from '../src/platforms/index.js';
 
 test('the default transport uses the configured proxy without exposing credentials', async () => {
   const config = readCrawlerConfig({ CRAWLER_PROXIES: 'http://user:secret@proxy.example' });
@@ -27,6 +28,26 @@ test('storefront admission checks the same pinned, pooled or independent route a
   assert.equal(crawlerProxyAdmission(pool, { selfHostedProxyUrl: 'http://independent.invalid' })(shop), true);
   assert.equal(crawlerProxyAdmission(pool, {})({ url: 'https://www.16688.com.cn/shop', protocol: null }), false);
   assert.deepEqual(checks, [[pinned, 'xingbao'], [undefined, 'xingbao'], [undefined, '16688']]);
+});
+
+test('Yunmao has its own admission and request identity without a second protocol', async () => {
+  const shop = { id: 1n, url: 'https://catfk.com/shop/test', protocol: 'liandong', enabled: true, deleted_at: null };
+  assert.equal(platformForUrl(shop.url).id, 'liandong');
+  const seen: (string | undefined)[] = [];
+  const admit = crawlerProxyAdmission({ hasReadyEndpoint: (_url, id) => { seen.push(id); return true; } }, {});
+  admit(shop);
+  admit({ ...shop, protocol: null });
+  admit({ ...shop, url: 'https://wzyp.cn/shop/test' });
+  admit({ ...shop, url: 'https://catfk.com.example/shop/test' });
+  const selected = { selectAll: () => selected, where: () => selected, executeTakeFirst: async () => shop, execute: async () => [] };
+  const database = { selectFrom: () => selected, updateTable: () => ({ set: () => selected }),
+    transaction: () => ({ execute: async () => {} }) } as never;
+  const handler = createCrawlerHandler(database, {} as never, {
+    fetchFactory: (_signal, _observe, id) => { seen.push(id); throw new Error('stop before network'); },
+  });
+  await assert.rejects(handler({ kind: 'fetch_run', id: 1n, attempts: 1n, claimed_by: 'test',
+    lease_until: new Date(Date.now() + 30000), row: { shop_id: 1n, claim_token: 'test' } }), /stop before network/);
+  assert.deepEqual(seen, ['yunmao', 'yunmao', 'liandong', 'liandong', 'yunmao']);
 });
 
 test('shop response checks see the protected response before parsing and can stop the crawl', async () => {

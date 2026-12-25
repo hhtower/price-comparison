@@ -133,4 +133,5 @@ export async function probe(shop, fetchImpl = globalThis.fetch) {
 }
 
 // catfk.com runs the same shopApi SaaS as wzyp.cn (verified 2026-10-05 via public categoryList/goodsList/getGoodsPrice/getUserChannel).
-export default { id, name: '联动', hosts: ['wzyp.cn', 'catfk.com'], crawl, probe, settle, purchaseQuantity };
+export default { id, name: '联动', hosts: ['wzyp.cn', 'catfk.com'], platformIdsByHost: new Map([['catfk.com', 'yunmao']]),
+  crawl, probe, settle, purchaseQuantity };

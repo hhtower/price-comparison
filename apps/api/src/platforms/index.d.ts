@@ -22,6 +22,7 @@ export interface CrawlProduct {
 }
 export interface PlatformAdapter {
   id: string; name: string; hosts: string[];
+  platformIdsByHost?: ReadonlyMap<string, string>;
   responseFormat?: 'html' | 'mixed';
   crawl(page: unknown, shop: { url: string; apiKey?: string }, fetchImpl?: typeof fetch, options?: CrawlOptions): Promise<CrawlProduct[]>;
   probe(shop: { url: string; apiKey?: string }, fetchImpl?: typeof fetch): Promise<CrawlProduct[]>;

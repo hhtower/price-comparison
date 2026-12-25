@@ -43,6 +43,10 @@ import { mergeShopObservation, needsShopObservation, summarizeProductSales, type
 
 type WorkerFactoryOptions = Omit<Partial<WorkerRuntimeOptions>, 'service' | 'kind'>;
 
+function crawlerPlatformId(shop: Pick<Shop, 'url'>, adapter: PlatformAdapter): string {
+  return adapter.platformIdsByHost?.get(new URL(shop.url).hostname.replace(/\.$/, '')) ?? adapter.id;
+}
+
 function usesPublicTransport(shop: Pick<Shop, 'url'>, adapter: PlatformAdapter): boolean {
   return !['liandong', '16688'].includes(adapter.id) || !adapter.hosts.includes(new URL(shop.url).hostname);
 }
@@ -58,9 +62,10 @@ export function crawlerProxyAdmission(pool: Pick<ProxyPool, 'hasReadyEndpoint'>,
     let adapter: PlatformAdapter;
     try { adapter = platformForUrl(shop.url, shop.protocol); }
     catch { return true; } // Let the handler record invalid shop configuration without making requests.
-    if (!usesPublicTransport(shop, adapter)) return pool.hasReadyEndpoint(undefined, adapter.id);
+    const platformId = crawlerPlatformId(shop, adapter);
+    if (!usesPublicTransport(shop, adapter)) return pool.hasReadyEndpoint(undefined, platformId);
     const proxy = storefrontProxy(config);
-    return proxy !== config.publicProxyUrl || pool.hasReadyEndpoint(proxy, adapter.id);
+    return proxy !== config.publicProxyUrl || pool.hasReadyEndpoint(proxy, platformId);
   };
 }
 
@@ -108,7 +113,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
       observedShop = shop;
       if (!shop || !shop.enabled || shop.deleted_at) throw new Error('shop is unavailable');
       const adapter = platformForUrl(shop.url, shop.protocol);
-      let fetchImpl = deps.fetchFactory(signal, metrics.observe, adapter.id);
+      let fetchImpl = deps.fetchFactory(signal, metrics.observe, crawlerPlatformId(shop, adapter));
       if (usesPublicTransport(shop, adapter)) {
         // Custom storefronts must resolve to public addresses on every connection.
         publicClient = await (deps.publicFetchFactory ?? createQualityFetch)(undefined, {
