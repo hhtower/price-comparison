@@ -19,14 +19,14 @@ import { bumpCatalogVersion, recordCandidateCatalogChanges } from '../catalog/ca
 import { DomainConflictError, DomainNotFoundError, DomainValidationError } from '../common/errors.js';
 import { jsonb, type DatabaseSchema, type JsonValue, type AiJobTable } from '../database/types.js';
 import { assertStandardizationCheckpoint, type ParsedStandardizationResponse, type StandardizationDecision } from './ai.schemas.js';
-import { buildCandidateSearchQuery, buildExtractionPayload, estimateInputSize, extractionContextKey } from './adaptive-batching.js';
+import { buildCandidateSearchQuery, buildExtractionPayload, estimateInputSize } from './adaptive-batching.js';
 import { planIndependentStandardizationBatches } from './standardization-batch-planner.js';
 import { readAiBatchLimits } from '../config/env.js';
 import { extractionProgressDelta, getJobProgress, incrementJobProgress, type ProgressSnapshot } from './ai-progress.repository.js';
 import { readLatestManualDecisions, isManualDecisionForCurrentEvidence, suppressManualDecisionTrigger, readSourceChangeReusedProducts } from '../standardization/decision-history.js';
 import { loadCatalogAliases } from '../standardization/catalog-aliases.js';
 import { memberCounts } from '../standardization/member-counts.js';
-import { canonicalizeMatchText } from '../standardization/canonical-key.js';
+import { normalizedProductName } from '../products/product-name-deletion.js';
 import { IDENTITY_POLICY_VERSION, explicitIdentityConflict, identityEvidenceByPriority } from '../standardization/identity-policy.js';
 import { API_RELAY_EXCLUSION_CODE, API_RELAY_EXCLUSION_REASON, isExcludedApiRelay } from '../standardization/catalog-exclusion.js';
 import { assertCurrentPipeline, currentExecutionPipeline, pipelineVersionSnapshot, STANDARDIZATION_POLICY_VERSION, taskResultVersions } from './pipeline-versions.js';
@@ -86,6 +86,39 @@ export interface FrozenBatchReference {
 export function productFingerprint(product: { content_fingerprint: string }): string {
   return product.content_fingerprint;
 }
+
+async function publishedNameTargets(db: Kysely<DatabaseSchema>, jobId: bigint, names: string[]) {
+  const keys = [...new Set(names.filter(Boolean))];
+  const name = normalizedProductName('p.name');
+  const rows = keys.length ? await db.selectFrom('products as p')
+    .innerJoin('shops as s', 's.id', 'p.shop_id')
+    .innerJoin('standard_product_members as m', 'm.product_id', 'p.id')
+    .innerJoin('standard_products as sp', 'sp.id', 'm.standard_product_id')
+    .select([name.as('name_key'), 'm.standard_product_id', 'm.product_id', 'm.decision_version', 'sp.name', 'sp.catalog_definition',
+      'sp.canonical_family', 'sp.canonical_product', 'sp.canonical_tier'])
+    .distinctOn([name, 'm.standard_product_id']).orderBy(name).orderBy('m.standard_product_id').orderBy('m.product_id')
+    .where('p.deleted_at', 'is', null).where('s.deleted_at', 'is', null).where('s.enabled', '=', true)
+    .where('m.publication_state', '=', 'published').where('sp.verification_state', '=', 'verified')
+    .where('sp.merged_into_id', 'is', null).where('sp.catalog_definition', 'is not', null)
+    .where(sql<boolean>`${name} = any(${keys}::text[])`)
+    .where(sql<boolean>`(p.standardization_locked or ${currentManualDecision} or not exists (
+      select 1 from ai_job_input_members pending where pending.job_id = ${jobId} and pending.product_id = p.id
+        and pending.status not in ('classified', 'unclassified', 'cancelled')
+        and pending.content_version = p.content_version and pending.fingerprint = p.content_fingerprint
+        and pending.standardization_revision = p.standardization_revision and pending.display_revision = sp.display_revision
+    ))`).execute() : [];
+  const byName = new Map<string, { candidate: CandidateDocument; sourceProductId: string; sourceDecisionVersion: string } | null>();
+  for (const row of rows) {
+    if (!row.canonical_family || !row.canonical_product || !row.canonical_tier || !row.catalog_definition) continue;
+    byName.set(row.name_key, byName.has(row.name_key) ? null : {
+      sourceProductId: String(row.product_id), sourceDecisionVersion: String(row.decision_version),
+      candidate: { id: String(row.standard_product_id), displayName: row.name, definition: row.catalog_definition,
+        family: row.canonical_family, product: row.canonical_product, tier: row.canonical_tier, aliases: [] },
+    });
+  }
+  return byName;
+}
+
 const DATABASE_BATCH_SIZE = 500;
 
 function readFrozenReference(value: JsonValue | null): FrozenBatchReference {
@@ -201,8 +234,8 @@ export class AiRepository {
     const batchSize = input.batchSize ?? Number.MAX_SAFE_INTEGER;
     if (!Number.isSafeInteger(batchSize) || batchSize < 1) throw new Error('batchSize must be positive');
     const create = async (tx: Transaction<DatabaseSchema>): Promise<CreatedJob> => {
-      // Acquire foreign key locks before fingerprint grouping changes member insertion order.
       const selectedProducts = await tx.selectFrom('products').innerJoin('shops', 'shops.id', 'products.shop_id').select([
+        normalizedProductName('products.name').as('name_key'),
         displayRevision('products').as('display_revision'),
         'products.id', 'products.name', 'products.source_name', 'products.source_description', 'products.spec', 'products.source_category', 'products.source_data', 'products.standardization_revision', 'products.content_version', 'products.content_fingerprint', 'products.standardization_locked', 'products.membership_features',
         'shops.url as shop_url', 'shops.protocol as shop_protocol', 'shops.platform as shop_platform',
@@ -243,19 +276,28 @@ export class AiRepository {
         const decision = manualDecisions.get(product.id);
         return decision?.action !== 'exclude' || !isManualDecisionForCurrentEvidence(decision, { content_version: product.content_version, content_fingerprint: productFingerprint(product) });
       });
-      const relayIds = new Set(products.filter(product => isExcludedApiRelay(identityEvidenceByPriority(buildExtractionPayload({
-        id: String(product.id), name: product.name, sourceName: product.source_name,
-        description: product.source_description || undefined, spec: product.spec,
-        category: product.source_category, sourceData: product.source_data,
-      }), 'text'), 'text')).map(product => product.id));
-      const groups = new Map<string, typeof products>();
-      for (const p of products) {
-        const payload = buildExtractionPayload({ id: p.id.toString(), name: p.name, sourceName: p.source_name,
-          description: p.source_description || undefined, spec: p.spec, category: p.source_category, sourceData: p.source_data as JsonValue });
-        const key = JSON.stringify([productFingerprint(p), extractionContextKey(payload)]);
-        const group = groups.get(key) ?? []; group.push(p); groups.set(key, group);
+      const relayIds = new Set<bigint>();
+      const groups = new Map<string | bigint, Array<{ product: typeof products[number]; payload: Record<string, JsonValue> }>>();
+      for (const product of products) {
+        const payload = buildExtractionPayload({ id: String(product.id), name: product.name, sourceName: product.source_name,
+          description: product.source_description || undefined, spec: product.spec,
+          category: product.source_category, sourceData: product.source_data });
+        if (isExcludedApiRelay(identityEvidenceByPriority(payload, 'text'), 'text')) relayIds.add(product.id);
+        const key = relayIds.has(product.id) || !product.name_key ? product.id : product.name_key;
+        const group = groups.get(key) ?? [];
+        group.push({ product, payload });
+        groups.set(key, group);
       }
-      const unique = [...groups.values()].map(members => ({ product: members[0]!, members, fingerprint: productFingerprint(members[0]!) }));
+      const unique = [...groups.values()].map(members => {
+        const { product, payload: first } = members[0]!;
+        const payload = { ...first };
+        for (const key of Object.keys(first)) {
+          if (key !== 'id' && members.some(member => !isDeepStrictEqual(member.payload[key], first[key]))) delete payload[key];
+        }
+        payload.name ??= buildExtractionPayload({ id: String(product.id), name: product.name, spec: '' }).name!;
+        payload.spec ??= '';
+        return { product, members, fingerprint: productFingerprint(product), payload };
+      });
       const excludedCount = relayIds.size;
       const needsModel = unique.some(item => !relayIds.has(item.product.id));
       const sourceEventByProduct = new Map(input.sourceEvents?.map(event => [event.productId, event.eventId]) ?? []);
@@ -271,11 +313,7 @@ export class AiRepository {
       await incrementJobProgress(tx, { jobId: job.id, ...extractionProgressDelta('initialize', products.length) });
       if (excludedCount) await incrementJobProgress(tx, { jobId: job.id, queued: -excludedCount, processed: excludedCount, succeeded: excludedCount });
       if (unique.length) {
-        const sized = unique.map(({ product: p, members, fingerprint }) => {
-          const payload = buildExtractionPayload({ id: p.id.toString(), name: p.name, sourceName: p.source_name, description: p.source_description || undefined, spec: p.spec, category: p.source_category, sourceData: p.source_data as JsonValue });
-          const size = estimateInputSize(projectSemanticEvidence(payload));
-          return { product: p, members, fingerprint, payload, ...size };
-        });
+        const sized = unique.map(item => ({ ...item, ...estimateInputSize(projectSemanticEvidence(item.payload)) }));
         await tx.updateTable('ai_jobs').set({
           input_bytes: BigInt(sized.reduce((sum, item) => sum + item.inputBytes, 0)),
           estimated_tokens: BigInt(sized.reduce((sum, item) => sum + item.estimatedTokens, 0)),
@@ -288,8 +326,7 @@ export class AiRepository {
             reason_code: relayIds.has(p.id) ? API_RELAY_EXCLUSION_CODE : null, round: 0, content_version: p.content_version,
           }))).execute();
         }
-        const inputMembers = unique.flatMap(({ product: p, members }) => members.map((member) => {
-          const payload = buildExtractionPayload({ id: member.id.toString(), name: member.name, sourceName: member.source_name, description: member.source_description || undefined, spec: member.spec, category: member.source_category, sourceData: member.source_data as JsonValue });
+        const inputMembers = unique.flatMap(({ product: p, members }) => members.map(({ product: member, payload }) => {
           return {
             job_id: job.id, input_id: p.id, product_id: member.id, standardization_revision: member.standardization_revision,
             display_revision: member.display_revision,
@@ -344,7 +381,10 @@ export class AiRepository {
         }
         const limits = readAiBatchLimits();
         const maxItems = Math.min(limits.maxItems, batchSize);
-        const modelInputs = sized.filter(item => !relayIds.has(item.product.id));
+        const pending = sized.filter(item => !relayIds.has(item.product.id));
+        const reused = await this.reusePublishedNames(tx, job.id, pending.flatMap(item => item.members.map(({ product }) =>
+          ({ product_id: product.id, name_key: product.name_key }))), 'queued');
+        const modelInputs = pending.filter(item => !reused.has(item.product.id));
         const planned = planIndependentStandardizationBatches(modelInputs.map(x => ({ productId: x.product.id, payload: x.payload, inputBytes: x.inputBytes, estimatedTokens: x.estimatedTokens })), { ...limits, maxItems });
         const plannedIds = new Set(planned.flatMap((b) => b.productIds));
         const oversized = modelInputs.filter((x) => !plannedIds.has(x.product.id));
@@ -381,13 +421,14 @@ export class AiRepository {
             }))).onConflict(conflict => conflict.columns(['job_id', 'product_id']).doNothing()).execute();
           }
           await tx.updateTable('ai_standardization_executions').set({ status: 'completed', completed_at: sql`now()` }).where('job_id', '=', job.id).where('input_id', 'in', oversizedInputIds).execute();
-          await tx.updateTable('ai_jobs').set({ unclassified: BigInt(excludedCount + oversizedProductCount), status: planned.length ? 'queued' : 'ready_with_errors', finished_at: planned.length ? null : sql`now()` }).where('id', '=', job.id).execute();
+          await tx.updateTable('ai_jobs').set({ unclassified: sql`unclassified + ${oversizedProductCount}` }).where('id', '=', job.id).execute();
           await incrementJobProgress(tx, { jobId: job.id, ...extractionProgressDelta('oversized', oversizedProductCount) });
         }
         const memberCounts = new Map(unique.map((item) => [item.product.id, item.members.length]));
         const batches: Array<{ job_id: bigint; batch_index: bigint; product_ids: ReturnType<typeof jsonb>; product_count: bigint; input_bytes: bigint; estimated_tokens: bigint; status: 'queued'; round: number; step: 'request'; request_budget_limit: number }> = planned.map((batch, index) => ({ job_id: job.id, batch_index: BigInt(index), product_ids: jsonb(batch.productIds.map(String)), product_count: BigInt(batch.productIds.reduce((count, id) => count + (memberCounts.get(id) ?? 0), 0)), input_bytes: BigInt(batch.inputBytes), estimated_tokens: BigInt(batch.estimatedTokens), status: 'queued', round: 0, step: 'request', request_budget_limit: 2 }));
         const inserted: Array<{ id: bigint; product_ids: JsonValue }> = [];
         for (const chunk of chunks(batches)) inserted.push(...await tx.insertInto('ai_job_batches').values(chunk).returning(['id', 'product_ids']).execute());
+        if (!planned.length) await finalizeAiJob(tx, job.id);
         let currentJob = await tx.selectFrom('ai_jobs').selectAll().where('id', '=', job.id).executeTakeFirstOrThrow();
         return { ...currentJob, inputs: unique.map((x) => ({ productId: x.product.id, fingerprint: x.fingerprint })), batches: inserted.map((b) => ({ id: b.id, productIds: (b.product_ids as unknown as string[]).map(BigInt) })) };
       }
@@ -535,14 +576,11 @@ export class AiRepository {
     }
 
     const ids = (batch.product_ids as unknown as string[]).map(BigInt);
-    // Re-read active members after queueing. A representative can be deleted
-    // after job creation while another member of the same frozen group remains
-    // usable; only the latter may provide evidence to the model.
     const inputRows = ids.length ? await this.database.selectFrom('ai_job_inputs as i')
       .innerJoin('ai_job_input_members as m', join => join.onRef('m.job_id', '=', 'i.job_id').onRef('m.input_id', '=', 'i.input_id'))
       .innerJoin('products as p', 'p.id', 'm.product_id')
       .innerJoin('shops as s', 's.id', 'p.shop_id')
-      .select(['i.input_id', 'm.payload as payload', 'i.input_bytes', 'i.estimated_tokens'])
+      .select(['i.input_id', 'i.payload', 'i.input_bytes', 'i.estimated_tokens'])
       .where('i.job_id', '=', batch.job_id)
       .where('i.input_id', 'in', ids)
       .where('p.deleted_at', 'is', null)
@@ -558,10 +596,11 @@ export class AiRepository {
     const candidateIds = new Set<string>();
     const plannedInputs = inputs.map(input => {
       const result = catalog.index.search(buildCandidateSearchQuery(input.payload));
-      for (const candidate of result.candidates) candidateIds.add(candidate.id);
+      const candidateStandardProductIds = result.candidates.map(candidate => candidate.id);
+      for (const id of candidateStandardProductIds) candidateIds.add(id);
       return {
         id: input.input_id.toString(),
-        candidateStandardProductIds: result.candidates.map(candidate => candidate.id),
+        candidateStandardProductIds,
         stats: { scanned: result.stats.scanned, compared: result.stats.compared, truncated: result.stats.truncated },
       };
     });
@@ -686,10 +725,10 @@ export class AiRepository {
         }
       }
       const currentReference = readFrozenReference(batch.reference_snapshot);
-      const activeMembers = inputIds.length ? await tx.selectFrom('ai_job_input_members as m')
+      const available = inputIds.length ? await tx.selectFrom('ai_job_input_members as m')
         .innerJoin('products as p', 'p.id', 'm.product_id')
         .innerJoin('shops as s', 's.id', 'p.shop_id')
-        .select(['m.input_id', 'm.product_id'])
+        .select(['m.input_id', 'm.product_id', normalizedProductName('p.name').as('name_key')])
         .where('m.job_id', '=', located.job_id).where('m.input_id', 'in', inputIds)
         .where(sql<boolean>`m.reason_code is distinct from 'offer_unavailable'`)
         .where(q => isAttributeJobType(job.job_type) ? q('m.output', 'is', null) : q.val(true))
@@ -702,6 +741,9 @@ export class AiRepository {
           .where('p.standardization_locked', '=', false).where(sql<boolean>`not ${currentManualDecision}`)
           .where('m.status', 'not in', ['classified', 'unclassified', 'cancelled']))
         .execute() : [];
+      const reused = !isAttributeJobType(job.job_type) && currentReference.reviewStage === 'generate' && !batch.request_budget_used
+        ? await this.reusePublishedNames(tx, located.job_id, available, 'running') : new Set<bigint>();
+      const activeMembers = available.filter(member => !reused.has(member.input_id));
       const activeInputIds = [...new Set(activeMembers.map(member => member.input_id.toString()))].map(BigInt);
       const activeProductCount = activeMembers.length;
       const referenceInputSet = new Set(currentReference.inputs.map(input => input.id));
@@ -710,7 +752,7 @@ export class AiRepository {
         || activeProductCount !== Number(batch.product_count)
         || activeInputIds.some(id => !referenceInputSet.has(id.toString()));
       if (!activeInputIds.length || referenceNeedsRefresh) {
-        const inactiveInputIds = inputIds.filter(id => !activeInputSet.has(id.toString()));
+        const inactiveInputIds = inputIds.filter(id => !activeInputSet.has(id.toString()) && !reused.has(id));
         const inactiveMembers = inputIds.length ? await tx.selectFrom('ai_job_input_members')
           .select(['input_id', 'product_id', 'content_version', 'fingerprint', 'standardization_revision'])
           .where('job_id', '=', located.job_id)
@@ -1002,7 +1044,7 @@ export class AiRepository {
       .innerJoin('ai_job_input_members as m', join => join.onRef('m.job_id', '=', 'i.job_id').onRef('m.input_id', '=', 'i.input_id'))
       .innerJoin('products as p', 'p.id', 'm.product_id')
       .innerJoin('shops as s', 's.id', 'p.shop_id')
-      .select(['i.input_id', 'i.fingerprint', 'm.payload as payload'])
+      .select(['i.input_id', 'i.fingerprint', 'i.payload'])
       .where('i.job_id', '=', batch.job_id).where('i.input_id', 'in', ids)
       .where(sql<boolean>`m.reason_code is distinct from 'offer_unavailable'`)
       .where(eb => includeInactive ? eb.val(true) : eb.and([eb('p.deleted_at', 'is', null), eb('s.deleted_at', 'is', null), eb('s.enabled', '=', true)]))
@@ -1392,124 +1434,168 @@ export class AiRepository {
         || isReviewableStandardizationDecision(item) && item.review.approved !== true)) {
         throw new Error('standardization publication requires reviewed decisions');
       }
-      const candidatesByInput = new Map(reference.inputs.map(input => [input.id, new Set(input.candidateStandardProductIds)]));
-      const decisions = new Map(document.items.map(item => [item.id, item]));
       const productIds = (unit.product_ids as unknown as string[]).map(BigInt);
-      const members = await tx.selectFrom('ai_job_input_members').selectAll().where('job_id', '=', job.id).where('product_id', 'in', productIds).orderBy('product_id').forUpdate().execute();
-      const productQuery = tx.selectFrom('products as p')
-        .innerJoin('shops as s', 's.id', 'p.shop_id')
-        .select(['p.id as id', 'p.content_version as content_version', 'p.content_fingerprint', 'p.standardization_revision', 'p.standardization_locked', 'p.name', 'p.spec', 'p.source_category', 'p.source_data', 'p.membership_features'])
-        .select(['s.url as shop_url', 's.protocol as shop_protocol', 's.platform as shop_platform'])
-        .where('p.id', 'in', productIds).where('p.deleted_at', 'is', null).where('s.enabled', '=', true).where('s.deleted_at', 'is', null)
-        .orderBy('p.id');
-      // Preserve the shared name-before-product lock order for catalog writes.
-      const names = [...new Set((await productQuery.execute()).map(product => canonicalizeMatchText(product.name)))].sort();
-      if (names.length) await sql`select pg_advisory_xact_lock(hashtextextended(name, 0))
-        from (select unnest(array[${sql.join(names)}]::text[]) as name order by name) names`.execute(tx);
-      const currentProducts = await productQuery.forUpdate('p').execute();
-      const current = new Map(currentProducts.map(product => [product.id.toString(), product]));
-      const previousMemberships = productIds.length ? await tx.selectFrom('standard_product_members as m')
-        .innerJoin('standard_products as sp', 'sp.id', 'm.standard_product_id')
-        .select(['m.product_id', 'm.standard_product_id', 'sp.display_revision'])
-        .where('m.product_id', 'in', productIds).orderBy('sp.id').forShare('sp').execute() : [];
-      const displayRevisions = new Map(previousMemberships.map(row => [row.product_id, row.display_revision]));
-      const manualDecisions = await readLatestManualDecisions(tx, productIds);
-      const affectedStandardProductIds = new Set(previousMemberships.map(member => member.standard_product_id));
-      let visibleChange = false;
-      await suppressManualDecisionTrigger(tx, productIds);
-      for (const member of members) {
-        // A locally reopened publication unit may also contain successful members.
-        if (['classified', 'unclassified', 'cancelled'].includes(member.status)) continue;
-        const decision = decisions.get(member.input_id.toString());
-        if (!decision) throw new Error('standardization publication is missing an input decision');
-        let publishedDecision = decision;
-        const product = current.get(member.product_id.toString());
-        let status: 'classified' | 'unclassified' = decision.status;
-        let reasonCode = decision.reasonCode;
-        let reason = decision.reason;
-        let standardProductId: bigint | null = null;
-        let publicationFailure: string | undefined;
-        const sourceChanged = !product || product.content_version !== member.content_version
-          || (displayRevisions.get(member.product_id) ?? 0n) !== member.display_revision
-          || product.standardization_revision !== member.standardization_revision || productFingerprint(product) !== member.fingerprint;
-        const choice = decision.identity;
-        const proposedIdentity = choice?.kind === 'existing' ? reference.candidates.find(candidate => candidate.id === choice.standardProductId) : undefined;
-        if (sourceChanged) {
-          status = 'unclassified'; reasonCode = 'source_changed'; reason = '商品资料、人工归类或商铺状态已变化';
-        } else if (product.standardization_locked
-          || isManualDecisionForCurrentEvidence(manualDecisions.get(member.product_id), { content_version: product.content_version, content_fingerprint: productFingerprint(product) })) {
-          status = 'unclassified'; reasonCode = 'manual_decision_preserved'; reason = '保留持续锁定或当前证据版本的人工决定';
-        } else if (status === 'classified' && decision.identity) {
-          const conflict = proposedIdentity && explicitIdentityConflict(proposedIdentity, member.payload as Record<string, JsonValue>, 'text');
-          if (conflict) {
-            status = 'unclassified'; reasonCode = 'identity_conflict'; reason = conflict;
-            publicationFailure = 'explicit_identity_conflict';
-          } else {
-            standardProductId = await this.resolvePublishedIdentity(tx, decision,
-              candidatesByInput.get(member.input_id.toString()) ?? new Set(), proposedIdentity);
-            if (standardProductId === null) {
-              status = 'unclassified'; reasonCode = 'publication_blocked'; reason = '标准商品身份不可发布';
-              publicationFailure = 'candidate_unavailable';
-            }
-          }
-        }
-
-        if (status === 'unclassified' && decision.status === 'classified') {
-          publishedDecision = { id: decision.id, status, ruleIds: [], evidence: [], reasonCode, reason,
-            ...(decision.review ? { review: decision.review } : {}),
-            diagnostic: { stage: reasonCode === 'identity_conflict' ? 'identity' : 'publication', code: publicationFailure ?? reasonCode ?? 'publication_blocked',
-              ...(proposedIdentity ? { proposedIdentity: { family: proposedIdentity.family, product: proposedIdentity.product, tier: proposedIdentity.tier } } : {}),
-              ...(choice?.kind === 'existing' ? { standardProductId: choice.standardProductId } : {}),
-            } };
-        }
-
-        if (status === 'classified' && standardProductId !== null) {
-          affectedStandardProductIds.add(standardProductId);
-          await tx.deleteFrom('standard_product_members').where('product_id', '=', member.product_id).execute();
-          await tx.insertInto('standard_product_members').values({ standard_product_id: standardProductId, product_id: member.product_id,
-            publication_state: 'published',
-            assignment_source: 'ai', decision_version: job.id }).execute();
-          visibleChange = true;
-        }
-        const unmatched = status === 'unclassified' && (reasonCode === 'candidate_unavailable' || reasonCode === 'insufficient_source')
-          && decision.review?.approved === true;
-        if (unmatched) {
-          const removed = await tx.deleteFrom('standard_product_members')
-            .where('product_id', '=', member.product_id).executeTakeFirst();
-          visibleChange ||= removed.numDeletedRows > 0n;
-        }
-        const displayEvidence = decision.review?.approved === false ? decision.review.evidence : decision.evidence;
-        await tx.insertInto('ai_standardization_results').values({
-          job_id: job.id, product_id: member.product_id, batch_id: batchId, input_id: member.input_id,
-          content_version: member.content_version, fingerprint: member.fingerprint, status,
-          standard_product_id: status === 'classified' ? standardProductId : null,
-          tags: jsonb([]), evidence: jsonb(displayEvidence as unknown as JsonValue),
-          reason_code: status === 'classified' ? null : reasonCode ?? 'invalid_response', reason,
-          decision: jsonb(publishedDecision as unknown as JsonValue), current_assignment_preserved: status === 'unclassified' && !unmatched, published_at: sql`now()`,
-        }).onConflict(conflict => conflict.columns(['job_id', 'product_id']).doUpdateSet({
-          batch_id: batchId, input_id: member.input_id, content_version: member.content_version, fingerprint: member.fingerprint, status,
-          standard_product_id: status === 'classified' ? standardProductId : null,
-          tags: jsonb([]), evidence: jsonb(displayEvidence as unknown as JsonValue),
-          reason_code: status === 'classified' ? null : reasonCode ?? 'invalid_response', reason,
-          decision: jsonb(publishedDecision as unknown as JsonValue), current_assignment_preserved: status === 'unclassified' && !unmatched, published_at: sql`now()`,
-        })).execute();
-        await tx.updateTable('ai_job_input_members').set({ status, reason_code: status === 'classified' ? null : reasonCode ?? 'invalid_response', output: jsonb(publishedDecision as unknown as JsonValue) }).where('job_id', '=', job.id).where('product_id', '=', member.product_id).execute();
-        await tx.updateTable('ai_standardization_executions').set({ status: 'completed', completed_at: sql`now()` }).where('job_id', '=', job.id).where('product_id', '=', member.product_id).execute();
-      }
-      if (visibleChange) {
-        await bumpCatalogVersion(tx);
-        await recordCandidateCatalogChanges(tx, [...affectedStandardProductIds], IDENTITY_POLICY_VERSION);
-      }
+      await this.publishIdentities(tx, job.id, productIds, { batchId, reference, document });
       await tx.updateTable('ai_publication_units').set({ status: 'succeeded', completed_at: sql`now()`, error: null }).where('id', '=', unitId).execute();
       await tx.updateTable('ai_job_batches').set({ publication_cursor: sql`publication_cursor + 1` }).where('id', '=', batchId).execute();
       await incrementJobProgress(tx, { jobId: job.id });
     });
   }
 
-  private async resolvePublishedIdentity(tx: Transaction<DatabaseSchema>, decision: StandardizationDecision, allowedExistingIds: ReadonlySet<string>, frozenIdentity: CandidateDocument | undefined): Promise<bigint | null> {
-    if (decision.identity?.kind !== 'existing' || !allowedExistingIds.has(decision.identity.standardProductId) || !frozenIdentity?.definition) return null;
+  private async reusePublishedNames(tx: Transaction<DatabaseSchema>, jobId: bigint,
+    members: Array<{ product_id: bigint; name_key: string }>, stage: 'queued' | 'running') {
+    const targets = await publishedNameTargets(tx, jobId, members.map(member => member.name_key));
+    const names = [...targets.keys()].filter(name => targets.get(name));
+    if (!names.length) return new Set<bigint>();
+    const locked = await sql<{ name: string }>`select name from unnest(${names}::text[]) as names(name)
+      where pg_try_advisory_xact_lock(hashtextextended(name, 0))`.execute(tx);
+    const lockedNames = new Set(locked.rows.map(row => row.name));
+    const productIds = members.filter(member => lockedNames.has(member.name_key)).map(member => member.product_id);
+    const result = await this.publishIdentities(tx, jobId, productIds);
+    if (result.processed) {
+      await tx.updateTable('ai_job_inputs').set({ status: 'succeeded' }).where('job_id', '=', jobId)
+        .where(sql<boolean>`input_id = any(${[...result.inputs].map(String)}::bigint[])`).execute();
+      await tx.updateTable('ai_jobs').set({ classified: sql`classified + ${result.classified}`, processed: sql`processed + ${result.processed}`,
+        unclassified: sql`unclassified + ${result.processed - result.classified}` }).where('id', '=', jobId).execute();
+      await incrementJobProgress(tx, { jobId, ...extractionProgressDelta(stage === 'queued' ? 'cached' : 'succeeded', result.processed) });
+    }
+    return result.inputs;
+  }
+
+  private async publishIdentities(tx: Transaction<DatabaseSchema>, jobId: bigint, productIds: bigint[],
+    review?: { batchId: bigint; reference: FrozenBatchReference; document: ParsedStandardizationResponse }) {
+    const result = { inputs: new Set<bigint>(), processed: 0, classified: 0 };
+    if (!productIds.length) return result;
+    const batchId = review?.batchId ?? null;
+    const candidatesByInput = new Map(review?.reference.inputs.map(input => [input.id, new Set(input.candidateStandardProductIds)]));
+    const decisions = new Map(review?.document.items.map(item => [item.id, item]));
+    const members = await tx.selectFrom('ai_job_input_members').selectAll().where('job_id', '=', jobId).where('product_id', 'in', productIds).orderBy('product_id').forUpdate().execute();
+    const productQuery = tx.selectFrom('products as p')
+      .innerJoin('shops as s', 's.id', 'p.shop_id')
+      .select(['p.id', 'p.content_version', 'p.content_fingerprint', 'p.standardization_revision', 'p.standardization_locked',
+        normalizedProductName('p.name').as('name_key')])
+      .where('p.id', 'in', productIds).where('p.deleted_at', 'is', null).where('s.enabled', '=', true).where('s.deleted_at', 'is', null)
+      .orderBy('p.id');
+    // Preserve the shared name-before-product lock order for catalog writes.
+    const names = [...new Set((await productQuery.execute()).map(product => product.name_key))];
+    if (names.length) await sql`select pg_advisory_xact_lock(hashtextextended(name, 0))
+      from (select unnest(${names}::text[]) as name order by name) names`.execute(tx);
+    const currentProducts = await productQuery.forNoKeyUpdate('p').execute();
+    const nameTargets = await publishedNameTargets(tx, jobId, names);
+    const current = new Map(currentProducts.map(product => [product.id, product]));
+    const previousMemberships = await tx.selectFrom('standard_product_members as m')
+      .innerJoin('standard_products as sp', 'sp.id', 'm.standard_product_id')
+      .select(['m.product_id', 'm.standard_product_id', 'sp.display_revision'])
+      .where('m.product_id', 'in', productIds).orderBy('sp.id').forShare('sp').execute();
+    const displayRevisions = new Map(previousMemberships.map(row => [row.product_id, row.display_revision]));
+    const manualDecisions = await readLatestManualDecisions(tx, productIds);
+    const affectedStandardProductIds = new Set(previousMemberships.map(member => member.standard_product_id));
+    let visibleChange = false;
+    await suppressManualDecisionTrigger(tx, productIds);
+    for (const member of members) {
+      // A locally reopened publication unit may also contain successful members.
+      if (['classified', 'unclassified', 'cancelled'].includes(member.status)) continue;
+      const product = current.get(member.product_id);
+      const peer = product && nameTargets.get(product.name_key);
+      const reviewed = decisions.get(String(member.input_id));
+      if (review && !reviewed) throw new Error('standardization publication is missing an input decision');
+      if (!peer && !reviewed) continue;
+      const reuse = peer && reviewed?.identity?.standardProductId !== peer.candidate.id;
+      const decision: StandardizationDecision = reuse ? {
+        id: String(member.input_id), status: 'classified', identity: { kind: 'existing', standardProductId: peer.candidate.id },
+        ruleIds: ['identity.same_name'], evidence: [{ path: 'name', quote: String((member.payload as Record<string, JsonValue>).name) }],
+        reasonCode: null, reason: '复用同名商品已发布的标准商品归属',
+      } : reviewed!;
+      let publishedDecision = reuse ? { ...decision, sourceProductId: peer.sourceProductId, sourceDecisionVersion: peer.sourceDecisionVersion } : decision;
+      let status: 'classified' | 'unclassified' = decision.status;
+      let reasonCode = decision.reasonCode;
+      let reason = decision.reason;
+      let standardProductId: bigint | null = null;
+      let publicationFailure: string | undefined;
+      const sourceChanged = !product || product.content_version !== member.content_version
+        || (displayRevisions.get(member.product_id) ?? 0n) !== member.display_revision
+        || product.standardization_revision !== member.standardization_revision || productFingerprint(product) !== member.fingerprint;
+      const choice = decision.identity;
+      const proposedIdentity = reuse ? peer.candidate : choice && candidatesByInput.get(decision.id)?.has(choice.standardProductId)
+        ? review?.reference.candidates.find(candidate => candidate.id === choice.standardProductId) : undefined;
+      if (sourceChanged) {
+        status = 'unclassified'; reasonCode = 'source_changed'; reason = '商品资料、人工归类或商铺状态已变化';
+      } else if (product.standardization_locked
+        || isManualDecisionForCurrentEvidence(manualDecisions.get(member.product_id), { content_version: product.content_version, content_fingerprint: productFingerprint(product) })) {
+        status = 'unclassified'; reasonCode = 'manual_decision_preserved'; reason = '保留持续锁定或当前证据版本的人工决定';
+      } else if (status === 'classified' && decision.identity) {
+        const conflict = proposedIdentity && explicitIdentityConflict(proposedIdentity, member.payload as Record<string, JsonValue>, 'text');
+        if (conflict) {
+          status = 'unclassified'; reasonCode = 'identity_conflict'; reason = conflict;
+          publicationFailure = 'explicit_identity_conflict';
+        } else if (peer === null) {
+          status = 'unclassified'; reasonCode = 'identity_conflict'; reason = '同名商品已有不同的标准商品归属，需人工复核';
+          publicationFailure = 'same_name_identity_conflict';
+        } else {
+          standardProductId = await this.resolvePublishedIdentity(tx, proposedIdentity);
+          if (standardProductId === null) {
+            status = 'unclassified'; reasonCode = 'publication_blocked'; reason = '标准商品身份不可发布';
+            publicationFailure = 'candidate_unavailable';
+          }
+        }
+      }
+
+      if (status === 'unclassified' && decision.status === 'classified') {
+        publishedDecision = { id: decision.id, status, ruleIds: [], evidence: [], reasonCode, reason,
+          ...(decision.review ? { review: decision.review } : {}),
+          diagnostic: { stage: reasonCode === 'identity_conflict' ? 'identity' : 'publication', code: publicationFailure ?? reasonCode ?? 'publication_blocked',
+            ...(proposedIdentity ? { proposedIdentity: { family: proposedIdentity.family, product: proposedIdentity.product, tier: proposedIdentity.tier } } : {}),
+            ...(choice?.kind === 'existing' ? { standardProductId: choice.standardProductId } : {}),
+          } };
+      }
+
+      if (status === 'classified' && standardProductId !== null) {
+        result.classified++;
+        affectedStandardProductIds.add(standardProductId);
+        await tx.deleteFrom('standard_product_members').where('product_id', '=', member.product_id).execute();
+        await tx.insertInto('standard_product_members').values({ standard_product_id: standardProductId, product_id: member.product_id,
+          publication_state: 'published',
+          assignment_source: 'ai', decision_version: jobId }).execute();
+        visibleChange = true;
+      }
+      const unmatched = status === 'unclassified' && (reasonCode === 'candidate_unavailable' || reasonCode === 'insufficient_source')
+        && decision.review?.approved === true;
+      if (unmatched) {
+        const removed = await tx.deleteFrom('standard_product_members')
+          .where('product_id', '=', member.product_id).executeTakeFirst();
+        visibleChange ||= removed.numDeletedRows > 0n;
+      }
+      result.inputs.add(member.input_id);
+      result.processed++;
+      const displayEvidence = decision.review?.approved === false ? decision.review.evidence : decision.evidence;
+      await tx.insertInto('ai_standardization_results').values({
+        job_id: jobId, product_id: member.product_id, batch_id: batchId, input_id: member.input_id,
+        content_version: member.content_version, fingerprint: member.fingerprint, status,
+        standard_product_id: status === 'classified' ? standardProductId : null,
+        tags: jsonb([]), evidence: jsonb(displayEvidence as unknown as JsonValue),
+        reason_code: status === 'classified' ? null : reasonCode ?? 'invalid_response', reason,
+        decision: jsonb(publishedDecision as unknown as JsonValue), current_assignment_preserved: status === 'unclassified' && !unmatched, published_at: sql`now()`,
+      }).onConflict(conflict => conflict.columns(['job_id', 'product_id']).doUpdateSet({
+        batch_id: batchId, input_id: member.input_id, content_version: member.content_version, fingerprint: member.fingerprint, status,
+        standard_product_id: status === 'classified' ? standardProductId : null,
+        tags: jsonb([]), evidence: jsonb(displayEvidence as unknown as JsonValue),
+        reason_code: status === 'classified' ? null : reasonCode ?? 'invalid_response', reason,
+        decision: jsonb(publishedDecision as unknown as JsonValue), current_assignment_preserved: status === 'unclassified' && !unmatched, published_at: sql`now()`,
+      })).execute();
+      await tx.updateTable('ai_job_input_members').set({ status, reason_code: status === 'classified' ? null : reasonCode ?? 'invalid_response', output: jsonb(publishedDecision as unknown as JsonValue) }).where('job_id', '=', jobId).where('product_id', '=', member.product_id).execute();
+      await tx.updateTable('ai_standardization_executions').set({ status: 'completed', completed_at: sql`now()` }).where('job_id', '=', jobId).where('product_id', '=', member.product_id).execute();
+    }
+    if (visibleChange) {
+      await bumpCatalogVersion(tx);
+      await recordCandidateCatalogChanges(tx, [...affectedStandardProductIds], IDENTITY_POLICY_VERSION);
+    }
+    return result;
+  }
+
+  private async resolvePublishedIdentity(tx: Transaction<DatabaseSchema>, frozenIdentity: CandidateDocument | undefined): Promise<bigint | null> {
+    if (!frozenIdentity?.definition) return null;
     const row = await tx.selectFrom('standard_products').select(['id', 'verification_state'])
-      .where('id', '=', BigInt(decision.identity.standardProductId)).where('merged_into_id', 'is', null)
+      .where('id', '=', BigInt(frozenIdentity.id)).where('merged_into_id', 'is', null)
       .where('canonical_family', '=', frozenIdentity.family).where('canonical_product', '=', frozenIdentity.product).where('canonical_tier', '=', frozenIdentity.tier)
       .where('catalog_definition', '=', frozenIdentity.definition)
       .where('name', '=', frozenIdentity.displayName!)

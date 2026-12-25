@@ -260,7 +260,7 @@ describe('AI identity standardization publication', () => {
     await database.updateTable('ai_jobs').set({ status: 'cancelled' }).where('id', '=', prepared.job.id).execute();
   });
 
-  test('publication preserves the frozen reviewed target despite a larger same-name group', async () => {
+  test('conflicting published identities block propagation without a majority vote', async () => {
     const shop = await addShop(); const name = '微软邮箱长效 Outlook Hotmail OAuth2 双令牌';
     const majorityId = await seedStandard('Microsoft Outlook', 'microsoft', 'outlook', 'standard');
     const minorityId = await seedStandard('Outlook account', 'email', 'outlook_account', 'standard');
@@ -271,9 +271,10 @@ describe('AI identity standardization publication', () => {
     const source = await addProduct(shop.id, name);
     const prepared = await createPreparedJob([source.id], false, [majorityId, minorityId]);
     await saveAndPublish(prepared, { items: [classified(source.id, minorityId, name)], missingIds: [] });
-    assert.equal((await database.selectFrom('standard_product_members').select('standard_product_id').where('product_id', '=', source.id).executeTakeFirstOrThrow()).standard_product_id, minorityId);
+    assert.equal(await database.selectFrom('standard_product_members').select('standard_product_id').where('product_id', '=', source.id).executeTakeFirst(), undefined);
     const result = await database.selectFrom('ai_standardization_results').selectAll().where('job_id', '=', prepared.job.id).executeTakeFirstOrThrow();
-    assert.equal(result.standard_product_id, minorityId);
+    assert.equal(result.standard_product_id, null);
+    assert.equal(result.reason_code, 'identity_conflict');
     assert.equal((result.decision as unknown as StandardizationDecision).review?.approved, true);
     assert.deepEqual((result.decision as unknown as StandardizationDecision).ruleIds, []);
   });
@@ -427,7 +428,44 @@ describe('AI identity standardization publication', () => {
     assert.deepEqual(await database.selectFrom('standard_products').select('id').execute(), before);
   });
 
-  test('same-name majority cannot replace one frozen reviewed target across products', async () => {
+  test('same-name listings share only common evidence and one reviewed identity across shops', async () => {
+    const name = 'ChatGPT Plus 跨店同名';
+    const first = await addProduct((await addShop()).id, name, '30天', { evidence: '买家提供账号' });
+    const second = await addProduct((await addShop()).id, name, '90天', { evidence: '卖家提供账号' });
+    const prepared = await createPreparedJob([first.id, second.id]);
+    assert.equal(prepared.job.inputs.length, 1);
+    const request = await prepared.repository.getBatchRequest(prepared.batchId);
+    assert.deepEqual(request.inputs.map(input => input.payload), [{ id: String(first.id), name, spec: '', category: '' }]);
+    await saveAndPublish(prepared, { items: [classified(first.id, plusId, name)], missingIds: [] });
+    const results = await database.selectFrom('ai_standardization_results').select(['standard_product_id', 'fingerprint'])
+      .where('job_id', '=', prepared.job.id).orderBy('product_id').execute();
+    assert.deepEqual(results, [first, second].map(product => ({ standard_product_id: plusId, fingerprint: product.content_fingerprint })));
+    const members = await database.selectFrom('ai_job_input_members').select('payload').where('job_id', '=', prepared.job.id).orderBy('product_id').execute();
+    assert.deepEqual(members.map(row => (row.payload as Record<string, JsonValue>).spec), ['30天', '90天']);
+    await database.transaction().execute(tx => finalizeAiJob(tx, prepared.job.id));
+    const features = await database.selectFrom('ai_job_inputs as i').innerJoin('ai_jobs as j', 'j.id', 'i.job_id')
+      .select('i.input_id').where('j.parent_identity_job_id', '=', prepared.job.id).where('j.job_type', '=', 'membership_features').execute();
+    assert.equal(features.length, 2);
+  });
+
+  test('reviewing the whole name group can correct divergent AI assignments', async () => {
+    const shop = await addShop();
+    const first = await addProduct(shop.id, 'ChatGPT Plus 同名纠正');
+    const second = await addProduct(shop.id, 'ＣＨＡＴＧＰＴ   plus 同名纠正');
+    const wrong = await seedStandard('Earlier assignment', 'earlier', 'account', 'standard');
+    await database.insertInto('standard_product_members').values([
+      { product_id: first.id, standard_product_id: plusId, assignment_source: 'ai' },
+      { product_id: second.id, standard_product_id: wrong, assignment_source: 'ai' },
+    ]).execute();
+    const prepared = await createPreparedJob([first.id, second.id]);
+    assert.equal(prepared.job.inputs.length, 1);
+    await saveAndPublish(prepared, { items: [classified(first.id)], missingIds: [] });
+    const results = await database.selectFrom('ai_standardization_results').select('standard_product_id')
+      .where('job_id', '=', prepared.job.id).execute();
+    assert.deepEqual(results.map(row => row.standard_product_id), [plusId, plusId]);
+  });
+
+  test('mixed jobs send only previously unseen names to the model', async () => {
     const shop = await addShop(); const name = '独立测试邮箱长效 OAuth2 账号';
     const majorityId = await seedStandard('Netease mail', 'netease', '163_mail', 'standard');
     const selectedId = await seedStandard('Another mail account', 'another_vendor', 'mail_account', 'standard');
@@ -437,12 +475,34 @@ describe('AI identity standardization publication', () => {
     }
     const source = await addProduct(shop.id, name), unrelated = await addProduct(shop.id, name + ' 第二品牌');
     const prepared = await createPreparedJob([source.id, unrelated.id], false, [majorityId, selectedId]);
-    await saveAndPublish(prepared, { items: [source, unrelated].map(product => classified(product.id, selectedId, name)), missingIds: [] });
-    const members = await database.selectFrom('standard_product_members').select('standard_product_id').where('product_id', 'in', [source.id, unrelated.id]).execute();
-    assert.equal(members.length, 2); assert.ok(members.every(member => member.standard_product_id === selectedId));
+    assert.deepEqual(prepared.job.batches[0]!.productIds, [unrelated.id]);
+    assert.equal(prepared.job.classified, 1n);
+    await saveAndPublish(prepared, { items: [classified(unrelated.id, selectedId, name)], missingIds: [] });
+    const members = await database.selectFrom('standard_product_members').select('standard_product_id')
+      .where('product_id', 'in', [source.id, unrelated.id]).orderBy('product_id').execute();
+    assert.deepEqual(members.map(row => row.standard_product_id), [majorityId, selectedId]);
   });
 
-  test('concurrent same-name publications retain their distinct frozen existing IDs', async () => {
+  test('a waiting batch rechecks same-name assignments before spending its request budget', async () => {
+    const name = 'ChatGPT Plus 排队同名';
+    const first = await addProduct((await addShop()).id, name, '30天');
+    const second = await addProduct((await addShop()).id, name, '90天');
+    const repo = new AiRepository(database);
+    const waiting = await repo.createJob({ model: 'mock', productIds: [second.id] });
+    const batchId = waiting.batches[0]!.id;
+    await claim(batchId, 'request', 1n, 'waiting');
+    await repo.prepareBatch(batchId);
+    const prepared = await createPreparedJob([first.id]);
+    await saveAndPublish(prepared, { items: [classified(first.id)], missingIds: [] });
+    assert.equal(await repo.reserveBatchRequest(batchId, { workerId: 'integration', attempt: 1n, token: 'waiting' }), 'skipped');
+    const batch = await database.selectFrom('ai_job_batches').selectAll().where('id', '=', batchId).executeTakeFirstOrThrow();
+    assert.equal(batch.request_budget_used, 0);
+    assert.equal(batch.status, 'succeeded');
+    const result = await database.selectFrom('ai_standardization_results').selectAll().where('job_id', '=', waiting.id).executeTakeFirstOrThrow();
+    assert.equal(result.standard_product_id, plusId);
+  });
+
+  test('concurrent same-name publications never publish two distinct frozen IDs', async () => {
     const shop = await addShop(); const name = '并发测试 Example 邮箱账户完整名称';
     const first = await addProduct(shop.id, name), second = await addProduct(shop.id, name);
     const targets = [await seedStandard('Example mail zero', 'example', 'mail_0', 'standard'),
@@ -454,8 +514,14 @@ describe('AI identity standardization publication', () => {
     }
     const before = await database.selectFrom('standard_products').select('id').orderBy('id').execute();
     await Promise.all(prepared.map(task => task.repository.publishBatch(task.batchId, { workerId: 'integration', attempt: 2n, token: 'publish-claim' })));
-    assert.deepEqual(await database.selectFrom('standard_product_members').select(['product_id', 'standard_product_id']).where('product_id', 'in', [first.id, second.id]).orderBy('product_id').execute(),
-      [{ product_id: first.id, standard_product_id: targets[0] }, { product_id: second.id, standard_product_id: targets[1] }]);
+    const results = await database.selectFrom('ai_standardization_results').select(['product_id', 'standard_product_id', 'reason_code'])
+      .where('job_id', 'in', prepared.map(task => task.job.id)).orderBy('product_id').execute();
+    assert.equal(results.length, 2);
+    assert.ok(results.every(row => row.reason_code === null));
+    const members = await database.selectFrom('standard_product_members').select(['product_id', 'standard_product_id']).where('product_id', 'in', [first.id, second.id]).execute();
+    assert.equal(members.length, 2);
+    assert.ok(targets.includes(members[0]!.standard_product_id));
+    assert.equal(members[0]!.standard_product_id, members[1]!.standard_product_id);
     assert.deepEqual(await database.selectFrom('standard_products').select('id').orderBy('id').execute(), before);
   });
 

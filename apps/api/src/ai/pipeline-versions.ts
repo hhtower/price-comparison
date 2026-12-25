@@ -15,7 +15,7 @@ import { REVIEW_WORKFLOW_VERSION } from './review-workflow.js';
 import { policyVersion } from '../standardization/matching-policy.js';
 
 export const EVIDENCE_PROJECTION_VERSION = 'evidence-task-projections-20261123-v4';
-export const CANDIDATE_RETRIEVAL_VERSION = `title-priority-retrieval-${policyVersion}`;
+export const CANDIDATE_RETRIEVAL_VERSION = `same-name-retrieval-${policyVersion}`;
 export const EVIDENCE_VALIDATION_VERSION = 'title-priority-identity-boundary-20261201-v3';
 export const TAG_VALIDATION_VERSION = 'tag-explicit-warranty-20261117-v5';
 export const STANDARDIZATION_POLICY_VERSION = `standardization-evidence-review-${policyVersion}`;

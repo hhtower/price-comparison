@@ -70,7 +70,7 @@ test('exact names and merchant declarations all enter model generation without p
   assert.deepEqual(await db.selectFrom('ai_standardization_results').selectAll().where('job_id', '=', job.id).execute(), []);
 });
 
-test('a current human decision never classifies another product without a model review', async () => {
+test('a published manual identity supplies the same name without copying manual protection', async () => {
   const f = await fixture(['ChatGPT Plus 成品号【手工审核样例】', 'ChatGPT Plus 成品号【手工审核样例】']);
   await db.transaction().execute(async tx => {
     await recordManualDecisions(tx, [f.products[0]!.id], {
@@ -82,12 +82,14 @@ test('a current human decision never classifies another product without a model 
   });
   const peer = f.products[1]!;
   const job = await f.repo.createJob({ model: 'mock', productIds: [peer.id] });
-  assert.equal(job.classified, 0n);
-  assert.ok(job.batches.length > 0);
-  assert.deepEqual(await db.selectFrom('standard_product_members').selectAll().where('product_id', '=', peer.id).execute(), []);
+  assert.equal(job.classified, 1n);
+  assert.deepEqual(job.batches, []);
+  assert.deepEqual(await db.selectFrom('standard_product_members').select(['standard_product_id', 'assignment_source'])
+    .where('product_id', '=', peer.id).execute(), [{ standard_product_id: f.target.id, assignment_source: 'ai' }]);
+  assert.equal(await db.selectFrom('product_standardization_decisions').select('id').where('product_id', '=', peer.id).executeTakeFirst(), undefined);
 });
 
-test('new products need independent generation and review even when another identical title was approved', async () => {
+test('a later job reuses the published identity without another model request or invented review', async () => {
   const f = await fixture(['ChatGPT Plus', 'ChatGPT Plus']);
   const product = f.products[0]!;
   const job = await f.repo.createJob({ model: 'mock', productIds: [product.id], jobType: 'incremental' });
@@ -120,10 +122,40 @@ test('new products need independent generation and review even when another iden
   const result = await db.selectFrom('ai_standardization_results').selectAll().where('job_id', '=', job.id).executeTakeFirstOrThrow();
   assert.equal(result.status, 'classified');
   assert.equal((result.decision as { review: { approved: boolean } }).review.approved, true);
-  const peerJob = await f.repo.createJob({ model: 'mock', productIds: [f.products[1]!.id] });
-  assert.equal(peerJob.classified, 0n);
-  assert.ok(peerJob.batches.length > 0);
-  assert.deepEqual(await db.selectFrom('standard_product_members').selectAll().where('product_id', '=', f.products[1]!.id).execute(), []);
+  const peerJob = await f.repo.createJob({ model: 'mock', productIds: [f.products[1]!.id], jobType: 'incremental' });
+  assert.equal(peerJob.classified, 1n);
+  assert.equal(peerJob.processed, 1n);
+  assert.equal(peerJob.status, 'succeeded');
+  assert.deepEqual(peerJob.batches, []);
+  const reused = await db.selectFrom('ai_standardization_results').selectAll().where('job_id', '=', peerJob.id).executeTakeFirstOrThrow();
+  assert.equal(reused.standard_product_id, f.target.id);
+  assert.equal(reused.batch_id, null);
+  const audit = reused.decision as Record<string, JsonValue>;
+  assert.equal(audit.review, undefined);
+  assert.equal(audit.sourceProductId, String(product.id));
+  assert.equal(audit.sourceDecisionVersion, String(job.id));
+  assert.ok(await db.selectFrom('ai_jobs').select('id').where('parent_identity_job_id', '=', peerJob.id)
+    .where('job_type', '=', 'membership_features').executeTakeFirst());
+});
+
+test('same-name reuse respects protected members and ignores disabled sources', async () => {
+  const name = 'ChatGPT Plus 同名保护';
+  const source = await fixture([name]);
+  const peers = await fixture([name, name, name]);
+  const [locked, isolated, fresh] = peers.products;
+  await db.insertInto('standard_product_members').values({ product_id: source.products[0]!.id,
+    standard_product_id: source.target.id, assignment_source: 'ai', publication_state: 'published' }).execute();
+  await db.updateTable('products').set({ standardization_locked: true }).where('id', '=', locked!.id).execute();
+  await db.transaction().execute(tx => recordManualDecisions(tx, [isolated!.id], {
+    action: 'quarantine', standardProductId: null, reason: 'Preserve this manual decision',
+  }));
+  const job = await peers.repo.createJob({ model: 'mock', productIds: [locked!.id, isolated!.id] });
+  const results = await db.selectFrom('ai_standardization_results').select('reason_code').where('job_id', '=', job.id).execute();
+  assert.deepEqual(results.map(row => row.reason_code), ['manual_decision_preserved', 'manual_decision_preserved']);
+  await db.updateTable('shops').set({ enabled: false }).where('id', '=', source.products[0]!.shop_id).execute();
+  const next = await peers.repo.createJob({ model: 'mock', productIds: [fresh!.id] });
+  assert.equal(next.classified, 0n);
+  assert.equal(next.batches.length, 1);
 });
 
 test('membership declarations remain on the model path', async () => {
