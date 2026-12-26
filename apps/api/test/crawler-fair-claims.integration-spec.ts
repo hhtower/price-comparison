@@ -76,6 +76,18 @@ describe('host-fair fetch claims', () => {
     assert.equal(claims.filter(claim => newer.some(row => row.id === claim.id)).length, 2);
   });
 
+  test('route capacity includes running tasks and never raises the configured host limit', async () => {
+    await burst('https://wzyp.cn', 5);
+    let capacity = 1;
+    const isolated = new JobsRepository(database);
+    isolated.setFetchAdmission(crawlerProxyAdmission({ hasReadyEndpoint: () => true,
+      taskLimit: platform => platform === 'liandong' ? capacity : 0 }, {}));
+    assert.equal((await isolated.claimAvailable('fetch', 'first', 5)).length, 1);
+    assert.equal((await isolated.claimAvailable('fetch', 'second', 5)).length, 0);
+    capacity = 10;
+    assert.equal((await isolated.claimAvailable('fetch', 'second', 5)).length, 1);
+  });
+
   test('proxy admission leaves unavailable routes queued while independent storefronts continue', async () => {
     const native = await task(await shop('https://wzyp.cn'));
     const pinned = await task(await shop('https://store.invalid'));

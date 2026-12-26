@@ -57,13 +57,18 @@ function storefrontProxy(route: StorefrontRoute) {
   return route.selfHostedProxyUrl ?? route.publicProxyUrl;
 }
 
-export function crawlerProxyAdmission(pool: Pick<ProxyPool, 'hasReadyEndpoint'>, config: StorefrontRoute) {
-  return (shop: Pick<Shop, 'url' | 'protocol'>): boolean => {
+export function crawlerProxyAdmission(pool: Pick<ProxyPool, 'hasReadyEndpoint'> & {
+  taskLimit?(platformId: string, host: string): number | undefined;
+}, config: StorefrontRoute) {
+  return (shop: Pick<Shop, 'url' | 'protocol'>): boolean | number => {
     let adapter: PlatformAdapter;
     try { adapter = platformForUrl(shop.url, shop.protocol); }
     catch { return true; } // Let the handler record invalid shop configuration without making requests.
     const platformId = crawlerPlatformId(shop, adapter);
-    if (!usesPublicTransport(shop, adapter)) return pool.hasReadyEndpoint(undefined, platformId);
+    if (!usesPublicTransport(shop, adapter)) {
+      if (!pool.hasReadyEndpoint(undefined, platformId)) return false;
+      return pool.taskLimit?.(platformId, new URL(shop.url).host) ?? true;
+    }
     const proxy = storefrontProxy(config);
     return proxy !== config.publicProxyUrl || pool.hasReadyEndpoint(proxy, platformId);
   };

@@ -195,7 +195,7 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions) {
             if (error instanceof CrawlerBlockedError) current?.reportSuccess(true);
             throw error;
           }
-          current?.reportSuccess(false);
+          current?.reportSuccess(false, checked.status);
           return checked;
         } finally { current?.release(); }
       }

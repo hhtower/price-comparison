@@ -18,7 +18,7 @@ import { readBlockedCrawlerHosts } from '../crawler/rate-limiter.js';
 import { CRAWLER_METRICS_REDIS, type CrawlerRedisClient } from '../crawler/crawler-redis.module.js';
 import type { Shop } from '../shops/shops.repository.js';
 
-type FetchAdmission = (shop: Pick<Shop, 'url' | 'protocol'>) => boolean;
+type FetchAdmission = (shop: Pick<Shop, 'url' | 'protocol'>) => boolean | number;
 
 export const QUEUE_TABLES = {
   fetch_run: 'fetch_runs',
@@ -77,9 +77,13 @@ async function fairFetchClaimIds(transaction: Transaction<DatabaseSchema>, limit
     from heads h join fetch_runs q on q.id = h.id join shops s on s.id = q.shop_id
     order by q.available_at, q.id
     for update of q skip locked
-  `.execute(transaction)).rows.filter(admit).map(row => {
+  `.execute(transaction)).rows.flatMap(row => {
+    const admission = admit(row);
+    const capacity = admission === true ? hostConcurrency : Number(admission);
+    if (!Number.isSafeInteger(capacity) || capacity < 1) return [];
     const deadline = typeof row.settlement_due_at === 'string' ? Date.parse(row.settlement_due_at) : NaN;
-    return { ...row, host: fetchHost(row.url), deadline: Number.isFinite(deadline) ? deadline : row.available_at.getTime() };
+    return [{ ...row, host: fetchHost(row.url), limit: Math.min(capacity, hostConcurrency),
+      deadline: Number.isFinite(deadline) ? deadline : row.available_at.getTime() }];
   });
   const paused = candidates.filter(row => pausedHosts.has(row.host));
   if (paused.length) {
@@ -99,10 +103,11 @@ async function fairFetchClaimIds(transaction: Transaction<DatabaseSchema>, limit
     occupiedShops.add(row.shop_id);
   }
   const selected: bigint[] = [];
-  const listSlots = Math.ceil(hostConcurrency / 2);
-  const typePressure = (candidate: typeof candidates[number]) =>
-    (typeLoad.get(typeKey(candidate.host, candidate.task_type)) ?? 0)
-      / (candidate.task_type === 'list' ? listSlots : Math.max(1, hostConcurrency - listSlots));
+  const typePressure = (candidate: typeof candidates[number]) => {
+    const listSlots = Math.ceil(candidate.limit / 2);
+    return (typeLoad.get(typeKey(candidate.host, candidate.task_type)) ?? 0)
+      / (candidate.task_type === 'list' ? listSlots : Math.max(1, candidate.limit - listSlots));
+  };
   const earlier = (candidate: typeof candidates[number], best: typeof candidates[number]): boolean => {
     if (candidate.task_type === 'settlement' && best.task_type === 'settlement' && candidate.deadline !== best.deadline) {
       return candidate.deadline < best.deadline;
@@ -121,7 +126,7 @@ async function fairFetchClaimIds(transaction: Transaction<DatabaseSchema>, limit
     for (const candidate of candidates) {
       if (occupiedShops.has(candidate.shop_id) || pausedHosts.has(candidate.host)) continue;
       const load = hostLoad.get(candidate.host) ?? 0;
-      if (load >= hostConcurrency) continue;
+      if (load >= candidate.limit) continue;
       const bestLoad = best ? hostLoad.get(best.host) ?? 0 : Infinity;
       if (!best || load < bestLoad || load === bestLoad
         && (typePressure(candidate) < typePressure(best)

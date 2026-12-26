@@ -18,7 +18,7 @@ export class ProxyAuthenticationError extends Error {
 export interface ProxyLease {
   readonly proxyUrl: string | null;      // null = 直连
   readonly dispatcher: Dispatcher | undefined;
-  reportSuccess(blocked?: boolean): void;
+  reportSuccess(blocked?: boolean, status?: number): void;
   reportFailure(kind: ProxyFailureKind): void;
   release(): void;
   isHealthy(): boolean;
