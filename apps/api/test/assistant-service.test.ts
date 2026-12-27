@@ -670,6 +670,18 @@ test('invalid recommendation selection falls back to admitted quotes without kee
   assert.equal(JSON.parse(state.logs[0]!).recovered, true);
 });
 
+test('an explicit web shortlist only renders admitted offers without requesting prose or review', async () => {
+  const fixture = shoppingFixture();
+  const plan = { intent: 'recommend', detail: false, patch: {}, evidence: [], question: null, options: [] };
+  const state = harness([plan], '列一下符合条件的报价', fixture.needs, fixture.catalog);
+  await state.run();
+  assert.equal(state.saved!.kind, 'recommendation');
+  assert.equal(state.saved!.cards[0]!.productId, fixture.offer.productId);
+  assert.ok(state.saved!.text.includes(state.saved!.cards[0]!.price));
+  assert.equal(state.calls, 1);
+  assert.deepEqual(state.logs, []);
+});
+
 test('ordinary recommendations preserve a natural answer grounded in the selected quote without an extra call', async () => {
   const fixture = shoppingFixture();
   const text = '这条30元的代充可以先看，使用期一个月，需要已验证的手机号。';
@@ -1316,8 +1328,9 @@ test('invalid period types get one bounded plan correction before rendering the 
   assert.match(state.prompts[1]!, /标签类型校验/u);
   for (const corrected of [badPlan, { ...plan, evidence: [{ field: 'requiredTags', quote: '编造原文' }] }]) {
     const invalid = harness([badPlan, corrected], '年卡呢', needs, {}, [], undefined, undefined, 'chat');
-    if (corrected === badPlan) await assert.rejects(invalid.run(), /MODEL_INVALID_RESPONSE/u);
-    else { await invalid.run(); assert.deepEqual(invalid.saved?.needs, needs); }
+    await invalid.run();
+    assert.equal(invalid.saved?.kind, 'question');
+    assert.deepEqual(invalid.saved?.needs, needs);
     assert.equal(invalid.calls, 2, 'A failed correction cannot request a second correction');
     assert.ok(!invalid.saved?.cards.length);
   }

@@ -65,7 +65,7 @@ ${chat ? `answerScope是可选的单个对象，不是数组，只帮助解释�
 用户只问本轮明说的某个店名是什么时，用answer且patch={}、requests省略，加{"kind":"shop_identity","name":"本轮原文中的完整店名"}。询问店铺信誉、资质、售后或如何购买时不用这个范围。其他问题省略answerScope或设null，不猜测其他kind。` : ''}
 ${chat
   ? 'detail默认false，只有用户明确要求详细说明、完整条件或完整计算过程时才设true。普通解释、比较和追问也保持false，不因为“是什么”就展开长说明。'
-  : 'detail默认false；单纯查询数值、日期或状态用已有短答。需要解释、比较、分析结果，或用户明确询问详细说明、计算方法、统计口径、完整条件时设true。'}knowledge是摘要，需要完整知识时请求knowledge；后续回答阶段提供相应依据。
+  : '单纯查询数值、日期或状态用已有短答。recommend必须给出detail：用户只要找商品、列出推荐或按条件筛选报价时设false，程序会展示符合条件的报价和购买条件。用户要你帮忙选择、给出理由、解释、比较、分析或同时问其他问题时设true。其他意图需要详细说明、计算方法、统计口径或完整条件时也设true。'}knowledge是摘要，需要完整知识时请求knowledge；后续回答阶段提供相应依据。
 结构示例：{"intent":"recommend","patch":{},"evidence":[],"question":null,"options":[]}
 intent只能是：
 - quote：只询问价格或另一周期的报价。商品/平台保留为接下来的话题，其余patch仅用于本次查询，不修改已有预算和购买要求；不能把助手举例当成用户已确认的硬要求。
@@ -635,6 +635,9 @@ export class AssistantService {
           const example = candidates.find(candidate => candidate.offer.tags.some(tag => tag.name === 'duration' && tag.value === 30))
             ?? candidates[0]!;
           reply = { ...this.reply('explanation', '', needs), ...quoteSummary([example], chat), cards: [this.card(example, 0, [])] };
+        } else if (!chat && understanding.intent === 'recommend' && understanding.detail === false && !hasConsultation) {
+          reply = { ...this.reply('recommendation', '', needs), ...quoteSummary(candidates, false),
+            cards: candidates.map((candidate, index) => this.card(candidate, index, [])) };
         } else {
           phase = 'explaining';
           await this.repository.setPhase(id, job.claimed_by, claim, 'explaining');
@@ -692,11 +695,14 @@ export class AssistantService {
       signal.throwIfAborted();
       const reason = error instanceof Error && error.message === 'MODEL_INVALID_RESPONSE' && Reflect.get(error, 'validationReason');
       if (typeof reason === 'string' && (reason.startsWith('consultation_review_')
-        || ['understanding_evidence_quote', 'understanding_requests', 'tool_requests', 'repeated_question'].includes(reason))) {
+          || ['understanding_evidence_quote', 'understanding_requiredTags', 'understanding_tag_value',
+            'understanding_requests', 'tool_requests', 'repeated_question'].includes(reason))) {
         await reportValidation(error, true);
         const question = reason.startsWith('consultation_review_')
           ? '我没能核实这次回答。你最想确认的是哪一项？可以只问价格、期限或购买条件。'
-          : '我没弄清这次要查什么。请说明商品和要调整的条件，其他要求我会保留。';
+          : reason === 'understanding_requiredTags' || reason === 'understanding_tag_value'
+            ? '我没能确认这次的筛选条件。请分开说明期限、规格或保障要求，之前的条件会保留。'
+            : '我没弄清这次要查什么。请说明商品和要调整的条件，其他要求我会保留。';
         return await complete(this.reply('question', question, persistedNeeds(context.needs).needs));
       }
       await reportValidation(error);

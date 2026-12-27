@@ -792,7 +792,7 @@ for (const [changes, validationReason] of [
   test(`understanding diagnostics identify ${validationReason} without exposing model output`, async () => {
     const response = JSON.stringify({ ...JSON.parse(recommendation), ...changes });
     const state = fixture(async () => stream([response]));
-    const clarifies = validationReason === 'understanding_evidence_quote';
+    const clarifies = validationReason === 'understanding_evidence_quote' || validationReason === 'understanding_requiredTags';
     if (clarifies) { await state.run(); assert.equal(state.saved?.kind, 'question'); }
     else await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
     const records = state.logs.map(line => JSON.parse(line));
@@ -800,6 +800,7 @@ for (const [changes, validationReason] of [
     assert.equal(records[0].phase, 'understanding');
     assert.equal(records[0].validationReason, validationReason);
     assert.doesNotMatch(state.logs.join(''), /private-model-text|先看需求|帮我选商品/u);
+    assert.doesNotMatch(JSON.stringify(state.saved ?? {}), /private-model-text/u);
     assert.equal(state.committed, Number(clarifies));
     const attempts = validationReason === 'understanding_requiredTags' ? 2 : 1;
     assert.equal(state.requests, attempts);

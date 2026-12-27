@@ -8,7 +8,7 @@ import { MEMBERSHIP_POLICY_VERSION, membershipGroupingVersion, type MembershipKi
 
 /** Runs only in the catalog worker; readers never prepare missing results. */
 export async function publishNextCatalogChange(database: Kysely<DatabaseSchema>, now = Date.now(),
-  standardProductId?: bigint): Promise<boolean> {
+  standardProductId?: bigint, oldestFirst = false): Promise<boolean> {
   return database.transaction().setIsolationLevel('repeatable read').execute(async tx => {
     const lock = await sql<{ acquired: boolean }>`select pg_try_advisory_xact_lock(
       hashtext(current_schema()), hashtext('catalog-projection')) as acquired`.execute(tx);
@@ -17,7 +17,7 @@ export async function publishNextCatalogChange(database: Kysely<DatabaseSchema>,
     let change = (await sql<{ shop_id: bigint | null; standard_product_id: bigint | null }>`
       select shop_id, standard_product_id from catalog_projection_changes
       ${standardProductId === undefined ? sql`` : sql`where standard_product_id = ${standardProductId}`}
-      order by (shop_id is not null), id limit 1`.execute(tx)).rows[0];
+      order by ${oldestFirst ? sql`` : sql`(shop_id is not null),`} id limit 1`.execute(tx)).rows[0];
     if (!change || change.standard_product_id === null) {
       const missing = (await sql<{ standard_product_id: bigint }>`select standard_product_id
         from catalog_read_shop_totals where (membership_policy_version is distinct from ${membershipGroupingVersion()}

@@ -7,12 +7,20 @@ import { createPostgresPool } from '../database/database.providers.js';
 import type { DatabaseSchema } from '../database/types.js';
 import { publishNextCatalogChange } from '../catalog/catalog-projection.js';
 
-export async function runCatalogWorker(publish: () => Promise<boolean>, signal: AbortSignal,
+export async function runCatalogWorker(publish: (oldestFirst: boolean) => Promise<boolean>, signal: AbortSignal,
   logger: Pick<Console, 'error'> = console): Promise<void> {
+  let published = 0;
   while (!signal.aborted) {
     let delay = 1000;
-    try { if (await publish()) continue; }
-    catch { logger.error('catalog.projection_failed'); delay = 5000; }
+    try {
+      if (await publish(published % 4 === 3)) {
+        published++;
+        continue;
+      }
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === '40001') delay = 100;
+      else { logger.error('catalog.projection_failed'); delay = 5000; }
+    }
     await setTimeout(delay, undefined, { signal }).catch(error => { if (!signal.aborted) throw error; });
   }
 }
@@ -23,7 +31,7 @@ async function main() {
   const stop = () => controller.abort();
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
-  try { await runCatalogWorker(() => publishNextCatalogChange(database), controller.signal); }
+  try { await runCatalogWorker(oldestFirst => publishNextCatalogChange(database, Date.now(), undefined, oldestFirst), controller.signal); }
   finally { await database.destroy(); }
 }
 
