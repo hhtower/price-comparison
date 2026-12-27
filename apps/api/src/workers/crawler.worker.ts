@@ -13,7 +13,7 @@ import { MetricsService } from '../observability/metrics.js';
 import { StructuredLogger } from '../observability/request-context.js';
 import { platformForUrl, FX_URL, latestCnyPerUsd } from '../platforms/index.js';
 import type { PlatformAdapter, SettlementResult } from '../platforms/index.js';
-import { isEstimatedSettlement, purchaseEvidence } from '../platforms/settlement.js';
+import { purchaseEvidence } from '../platforms/settlement.js';
 import { buildRatingManifest } from '../platforms/source-evidence.js';
 import { ProductsRepository } from '../products/products.repository.js';
 import { lockProductRowNames, softDeleteProductNames } from '../products/product-name-deletion.js';
@@ -34,11 +34,10 @@ import { ShopsRepository, type Shop } from '../shops/shops.repository.js';
 import { decryptCrawlKey } from '../shops/crawl-key.js';
 import { createQualityFetch } from '../quality/quality-network.js';
 import { defaultQuotePolicy } from '../catalog/quote-policy.js';
-import { needsSettlementRefresh } from '../crawler/settlement-cache.js';
+import { settlementTasks, type SettlementTasks } from '../crawler/settlement-tasks.js';
 import { CrawlRunMetrics } from '../crawler/run-metrics.js';
 import type { CrawlerRequestEvent } from '../crawler/fetch-client.js';
-import { crawlClaim, runSettlementRetry, settlementReport, settlementError as describeSettlementError, type SettlementPolicy } from '../crawler/settlement-retry.js';
-import { enqueueDueSettlements, refreshQueuedSettlements } from '../crawler/settlement-scheduler.js';
+import { crawlClaim, settlementReport, settlementError as describeSettlementError } from '../crawler/crawl-report.js';
 import { DatabaseRedirectOrigins } from '../crawler/redirect-origins.js';
 import { mergeShopObservation, needsShopObservation, summarizeProductSales, type ShopObservation } from '../shops/shop-rating.js';
 
@@ -90,7 +89,7 @@ export function failClosedHandler(): Promise<void> {
 }
 
 export interface CrawlerHandlerDeps extends StorefrontRoute {
-  readonly settlementPolicy?: SettlementPolicy;
+  readonly settlements?: SettlementTasks;
   readonly checkResponse?: (protocol: string, target: URL, response: Response) => Promise<void>;
   readonly publicFetchFactory?: typeof createQualityFetch;
   readonly shops?: Pick<ShopsRepository, 'markFetchSucceeded' | 'markFetchFailed'>;
@@ -99,6 +98,7 @@ export interface CrawlerHandlerDeps extends StorefrontRoute {
 }
 
 export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products: ProductsRepository, deps: CrawlerHandlerDeps) {
+  const settlements = deps.settlements ?? settlementTasks;
   const shops = deps.shops ?? new ShopsRepository(database);
   return async (job: ClaimedJob, signal: AbortSignal = new AbortController().signal): Promise<void> => {
     signal.throwIfAborted();
@@ -107,6 +107,13 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
       job.row.task_type === 'settlement' && job.row.source_fetch_run_id != null);
     const initialTotal = metrics.data.durations.total;
     const isSettlement = job.row.task_type === 'settlement';
+    if (isSettlement && !settlements) {
+      const cancelled = await database.updateTable('fetch_runs').set({
+        status: 'cancelled', finished_at: sql`now()`, claimed_by: null, claim_token: null, lease_until: null,
+      }).where(crawlClaim(job)).executeTakeFirst();
+      if (cancelled.numUpdatedRows !== 1n) throw new Error('crawler lease expired before cancellation');
+      return;
+    }
     const shopId = BigInt(job.row.shop_id as string | bigint);
     let observedShop: Shop | undefined;
     let publicClient: Awaited<ReturnType<typeof createQualityFetch>> | undefined;
@@ -138,22 +145,14 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
           return response;
         };
       }
-      if (isSettlement) {
-        const failure = await runSettlementRetry(database, job, shop, adapter, fetchImpl as typeof fetch, signal, metrics, startedAt, deps.settlementPolicy);
+      if (isSettlement && settlements) {
+        const failure = await settlements.run(database, job, shop, adapter, fetchImpl as typeof fetch, signal, metrics, startedAt);
         snapshotPersisted = true;
         if (failure) throw new Error(failure);
         return;
       }
-      const previousProducts = await database.selectFrom('products as p')
-        .leftJoin('offers as o', 'o.product_id', 'p.id')
-        .distinctOn('p.external_id')
-        .select(['p.external_id', 'p.name', 'p.spec', 'p.source_category', 'p.source_data',
-          'o.price', 'o.is_stale', 'o.settlement_price', 'o.settlement_verified_at', 'o.settlement_payment_method', 'o.settlement_kind',
-          'o.settlement_quantity', 'o.settlement_total_amount'])
-        .where('p.shop_id', '=', shopId).where('p.deleted_at', 'is', null)
-        .orderBy('p.external_id').orderBy('o.captured_at', 'desc').orderBy('o.id', 'desc').execute();
-      const previousById = new Map(previousProducts.map(product => [product.external_id, product]));
       const { ttlMs, now } = defaultQuotePolicy();
+      const offerPolicy = await settlements?.prepare(database, shopId, adapter, now, ttlMs);
       const outcomes = new Map<string, SettlementResult>();
       let shopObservation: ShopObservation | undefined;
       let partialList = false;
@@ -219,18 +218,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
           settlementKind: item.settlement?.kind ?? 'verified',
           settlementQuantity: item.settlement?.quantity ?? null,
           settlementTotalAmount: item.settlement?.totalAmount ?? null,
-          settlementRefreshAt: adapter.canVerifySettlement === false ? null
-            : item.settlement && !isEstimatedSettlement(item.settlement) ? new Date(Date.parse(item.settlement.verifiedAt) + ttlMs)
-              : ['deferred', 'recently_verified', 'not_selected'].includes(outcomes.get(String(item.externalId))?.reason ?? '')
-              ? needsSettlementRefresh(item, previousById.get(String(item.externalId)), now(), ttlMs,
-                adapter.purchaseQuantity?.(item) ?? 1) ? new Date()
-                : new Date(previousById.get(String(item.externalId))!.settlement_verified_at!.getTime() + ttlMs)
-              : null,
-          preserveSettlement: !item.sourceCurrency && adapter.canVerifySettlement !== false
-            && previousById.get(String(item.externalId))?.settlement_quantity
-              === (adapter.purchaseQuantity ? adapter.purchaseQuantity(item) : 1)
-            && (isEstimatedSettlement(item.settlement) || outcomes.get(String(item.externalId))?.status === 'failed'
-              || ['recently_verified', 'not_selected', 'deferred'].includes(outcomes.get(String(item.externalId))?.reason ?? '')),
+          ...(offerPolicy?.(item, outcomes) ?? { settlementRefreshAt: null, preserveSettlement: false }),
         }));
         await insertOffersInTransaction(transaction, shopId, offersInput, partialList);
         // Only a successful complete snapshot can retire missing listings; stock does not affect presence.
@@ -259,7 +247,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
           }))).returning(['id', 'product_id', 'fingerprint']).execute();
           await transaction.insertInto('standardization_outbox').values(events.map(event => ({ product_id: event.product_id, event_id: event.id, fingerprint: event.fingerprint, status: 'queued' }))).onConflict(c => c.doNothing()).execute();
         }
-        await refreshQueuedSettlements(transaction, shop, undefined, undefined, deps.settlementPolicy);
+        await settlements?.refresh(transaction, shop);
         if (listError) {
           await shops.markFetchFailed(shopId, listError.message, undefined, undefined, transaction);
           metrics.data.listFailed++;
@@ -395,7 +383,7 @@ export async function startCrawler(checkResponse?: CrawlerHandlerDeps['checkResp
   const redis = context.get<CrawlerRedisClient | undefined>(CRAWLER_METRICS_REDIS, { strict: false });
   const transport = createCrawlerTransport(config, redis, { metrics, logger, publicProxyUrl: config.publicProxyUrl,
     redirectOrigins: new DatabaseRedirectOrigins(context.get(DATABASE)) });
-  const { pool, fetchFactory, settlementPolicy, fetchPolicy, enqueueLists, enqueueSettlements } = transport;
+  const { pool, fetchFactory, settlements = settlementTasks, fetchPolicy, enqueueLists } = transport;
   const jobs = context.get(JobsRepository);
   jobs.setFetchAdmission(crawlerProxyAdmission(pool, config), fetchPolicy);
   const worker = createCrawlerWorker(jobs, {
@@ -404,7 +392,7 @@ export async function startCrawler(checkResponse?: CrawlerHandlerDeps['checkResp
       shops: context.get(ShopsRepository),
       targetIntervalMs: config.targetIntervalMs,
       checkResponse,
-      settlementPolicy,
+      settlements,
       fetchFactory,
       publicProxyUrl: config.publicProxyUrl,
       selfHostedProxyUrl: config.selfHostedProxyUrl,
@@ -414,7 +402,7 @@ export async function startCrawler(checkResponse?: CrawlerHandlerDeps['checkResp
     concurrency: config.concurrency,
   });
   const scheduler = new FetchSchedulerWorker(context.get(ShopsRepository), `fetch-scheduler-${worker.workerId}`, logger,
-    () => enqueueDueSettlements(context.get(DATABASE), undefined, undefined, undefined, settlementPolicy, enqueueSettlements),
+    settlements && (() => settlements.enqueue(context.get(DATABASE))),
     enqueueLists && (limit => enqueueLists(context.get(DATABASE), limit)));
   const publisher = startCrawlerMetricsPublisher({
     metrics,

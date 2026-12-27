@@ -14,6 +14,7 @@ import { readAiStandardizationFeatures } from '../ai/ai-standardization-features
 import { claimAssistantTurns, completeAssistantTurn, failAssistantTurn, heartbeatAssistantTurn } from './assistant-queue.js';
 import { protocolRepairFeedback } from '../ai/protocol-repair.js';
 import { canonicalPlatformHost } from '../platforms/platform-host.js';
+import { fetchFields, selectFetchTasks } from '../crawler/fetch-selection.js';
 import { readBlockedCrawlerHosts } from '../crawler/rate-limiter.js';
 import { CRAWLER_METRICS_REDIS, type CrawlerRedisClient } from '../crawler/crawler-redis.module.js';
 import type { Shop } from '../shops/shops.repository.js';
@@ -21,7 +22,6 @@ import type { Shop } from '../shops/shops.repository.js';
 type FetchAdmission = (shop: Pick<Shop, 'url' | 'protocol'>) => boolean | number;
 export interface FetchPolicy {
   prepare?(db: Kysely<DatabaseSchema>): Promise<void>;
-  share?(task: { shop_id: bigint; host: string; task_type: string; deadline: number; last_success_at: Date | null }, base: number): number;
 }
 
 export const QUEUE_TABLES = {
@@ -50,7 +50,7 @@ export interface FailOptions {
   readonly claimToken?: string;
 }
 
-async function fairFetchClaimIds(transaction: Transaction<DatabaseSchema>, limit: number,
+async function fetchClaimIds(transaction: Transaction<DatabaseSchema>, limit: number,
   pausedHosts: ReadonlyMap<string, number>, admit: FetchAdmission, policy?: FetchPolicy): Promise<bigint[]> {
   const { hostConcurrency } = readCrawlerConfig();
   // Separate statement: READ COMMITTED must refresh its snapshot after the lock wait.
@@ -62,8 +62,7 @@ async function fairFetchClaimIds(transaction: Transaction<DatabaseSchema>, limit
     where q.status = 'running' and q.lease_until > now()
   `.execute(transaction)).rows;
   const candidates = (await sql<{
-    id: bigint; shop_id: bigint; task_type: string; url: string; protocol: string | null;
-    last_success_at: Date | null; available_at: Date; settlement_due_at: string | null;
+    id: bigint; shop_id: bigint; url: string; protocol: string | null;
   }>`
     with heads as (
       select distinct on (q.shop_id, q.task_type) q.id
@@ -76,8 +75,7 @@ async function fairFetchClaimIds(transaction: Transaction<DatabaseSchema>, limit
         )
       order by q.shop_id, q.task_type, q.available_at, q.id
     )
-    select q.id, q.shop_id, q.task_type, s.url, s.protocol, s.last_success_at, q.available_at,
-      q.settlement_payload->'products'->0->>'dueAt' as settlement_due_at
+    select ${fetchFields}
     from heads h join fetch_runs q on q.id = h.id join shops s on s.id = q.shop_id
     order by q.available_at, q.id
     for update of q skip locked
@@ -85,13 +83,7 @@ async function fairFetchClaimIds(transaction: Transaction<DatabaseSchema>, limit
     const admission = admit(row);
     const capacity = admission === true ? hostConcurrency : Number(admission);
     if (!Number.isSafeInteger(capacity) || capacity < 1) return [];
-    const deadline = typeof row.settlement_due_at === 'string' ? Date.parse(row.settlement_due_at) : NaN;
-    const task = { ...row, host: fetchHost(row.url), limit: Math.min(capacity, hostConcurrency),
-      deadline: Number.isFinite(deadline) ? deadline : row.available_at.getTime() };
-    const base = row.task_type === 'list' ? Math.ceil(task.limit / 2) : Math.max(1, Math.floor(task.limit / 2));
-    const share = policy?.share?.(task, base) ?? base;
-    if (!Number.isFinite(share) || share <= 0) throw new Error('invalid task share');
-    return [{ ...task, share }];
+    return [{ ...row, host: fetchHost(row.url), limit: Math.min(capacity, hostConcurrency) }];
   });
   const paused = candidates.filter(row => pausedHosts.has(row.host));
   if (paused.length) {
@@ -99,54 +91,8 @@ async function fairFetchClaimIds(transaction: Transaction<DatabaseSchema>, limit
       from (values ${sql.join(paused.map(row => sql`(${row.id}::bigint, ${new Date(pausedHosts.get(row.host)!)}::timestamptz)`))})
         as pause(id, until_at) where q.id = pause.id`.execute(transaction);
   }
-  const hostLoad = new Map<string, number>();
-  const typeLoad = new Map<string, number>();
-  const typeKey = (host: string, type: string) => `${host}:${type}`;
-  const occupiedShops = new Set<bigint>();
-  for (const row of running) {
-    const host = fetchHost(row.url);
-    hostLoad.set(host, (hostLoad.get(host) ?? 0) + 1);
-    const key = typeKey(host, row.task_type);
-    typeLoad.set(key, (typeLoad.get(key) ?? 0) + 1);
-    occupiedShops.add(row.shop_id);
-  }
-  const selected: bigint[] = [];
-  const typePressure = (candidate: typeof candidates[number]) =>
-    (typeLoad.get(typeKey(candidate.host, candidate.task_type)) ?? 0) / candidate.share;
-  const earlier = (candidate: typeof candidates[number], best: typeof candidates[number]): boolean => {
-    if (candidate.task_type === 'settlement' && best.task_type === 'settlement' && candidate.deadline !== best.deadline) {
-      return candidate.deadline < best.deadline;
-    }
-    if (candidate.task_type === 'list' && best.task_type === 'list') {
-      const fresh = candidate.last_success_at?.getTime() ?? -Infinity;
-      const previous = best.last_success_at?.getTime() ?? -Infinity;
-      if (fresh !== previous) return fresh < previous;
-    }
-    const at = candidate.available_at.getTime(), before = best.available_at.getTime();
-    return at < before || at === before && candidate.id < best.id;
-  };
-  // Re-rank after every admission so neither an old host burst nor one task type fills the batch.
-  while (selected.length < limit) {
-    let best: typeof candidates[number] | undefined;
-    for (const candidate of candidates) {
-      if (occupiedShops.has(candidate.shop_id) || pausedHosts.has(candidate.host)) continue;
-      const load = hostLoad.get(candidate.host) ?? 0;
-      if (load >= candidate.limit) continue;
-      const bestLoad = best ? hostLoad.get(best.host) ?? 0 : Infinity;
-      if (!best || load < bestLoad || load === bestLoad
-        && (typePressure(candidate) < typePressure(best)
-          || typePressure(candidate) === typePressure(best) && earlier(candidate, best))) {
-        best = candidate;
-      }
-    }
-    if (!best) break;
-    selected.push(best.id);
-    occupiedShops.add(best.shop_id);
-    hostLoad.set(best.host, (hostLoad.get(best.host) ?? 0) + 1);
-    const key = typeKey(best.host, best.task_type);
-    typeLoad.set(key, (typeLoad.get(key) ?? 0) + 1);
-  }
-  return selected;
+  return selectFetchTasks(candidates.filter(row => !pausedHosts.has(row.host)),
+    running.map(row => ({ ...row, host: fetchHost(row.url) })), limit, policy);
 }
 
 function fetchHost(url: string): string {
@@ -232,7 +178,7 @@ export class JobsRepository {
     const pausedHosts = queue === 'fetch' ? await readBlockedCrawlerHosts(this.crawlerRedis) : new Map<string, number>();
     const claimTransaction = this.database.transaction();
     return (queue === 'fetch' ? claimTransaction.setIsolationLevel('read committed') : claimTransaction).execute(async (transaction) => {
-      const fetchIds = queue === 'fetch' ? await fairFetchClaimIds(transaction, limit, pausedHosts, this.fetchAdmission, this.fetchPolicy) : [];
+      const fetchIds = queue === 'fetch' ? await fetchClaimIds(transaction, limit, pausedHosts, this.fetchAdmission, this.fetchPolicy) : [];
       if (queue === 'fetch' && fetchIds.length === 0) return [];
       const claimableJobIds = queue === 'ai_standardization'
         ? (await sql<{ id: bigint }>`

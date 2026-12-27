@@ -6,7 +6,7 @@ import { createQualityFetch, type QualityLookup } from '../quality/quality-netwo
 import type { HostRateLimiter, PrepareHostSlot } from '../crawler/rate-limiter.js';
 import { boundedResponse } from '../crawler/response-body.js';
 import { mergeDefaultHeaders, retryAfterMs } from '../crawler/fetch-client.js';
-import { platforms, FX_URL, type CrawlProduct } from './index.js';
+import { platforms, probePlatforms, FX_URL, type CrawlProduct } from './index.js';
 import { createRedirectFetch, type RedirectOriginStore } from '../crawler/redirect-fetch.js';
 import { canonicalPlatformHost, retryProbe } from './platform-host.js';
 import { validateCrawlKey } from '../shops/crawl-key.js';
@@ -147,9 +147,7 @@ export class ProtocolDetectionService {
       return response;
     };
     try {
-      const candidates = platforms.filter(item => protocol === undefined || item.id === protocol)
-        .sort((a, b) => Number(b.hosts.includes(url.hostname)) - Number(a.hosts.includes(url.hostname)));
-      for (const adapter of candidates) {
+      const status = await probePlatforms(url, protocol, async adapter => {
         try {
           expectsHtml = adapter.responseFormat === 'html';
           mixedFormat = adapter.responseFormat === 'mixed';
@@ -158,6 +156,7 @@ export class ProtocolDetectionService {
           const products = await adapter.probe({ url: url.href, ...(apiKey ? { apiKey } : {}) }, fetchImpl);
           result.candidates.push({ protocol: adapter.id, name: adapter.name, products });
           result.attempts.push({ protocol: adapter.id, status: 'matched' });
+          return 'matched';
         } catch (error) {
           externalSignal?.throwIfAborted();
           const message = error instanceof Error ? error.message : '';
@@ -166,16 +165,16 @@ export class ProtocolDetectionService {
             : ['接口响应超过大小限制', '接口请求失败', '接口连接失败，请检查代理出口或稍后重试',
               '商家限制采集频率，请稍后重试', '商家拒绝采集，请确认密钥或授权'].includes(message)
               ? message : '接口返回内容不符合协议';
-          result.attempts.push({ protocol: adapter.id, status: error instanceof NotThisProtocol ? 'unknown' : 'failed', reason });
-          if (merchantDenied) break;
+          const outcome = error instanceof NotThisProtocol ? 'unknown' : 'failed';
+          result.attempts.push({ protocol: adapter.id, status: outcome, reason });
+          return merchantDenied ? 'denied' : outcome;
         }
-      }
-      if (result.candidates.length > 1) result.status = 'ambiguous';
-      else if (result.candidates.length === 1) {
-        result.status = 'matched';
+      });
+      result.status = status === 'denied' ? 'failed' : status;
+      if (result.status === 'matched') {
         result.protocol = result.candidates[0]!.protocol;
         result.products = result.candidates[0]!.products;
-      } else if (result.attempts.some(item => item.status === 'failed')) result.status = 'failed';
+      }
       return { result, retryEgress: !merchantDenied };
     } finally {
       clearTimeout(timeout);

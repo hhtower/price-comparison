@@ -23,7 +23,6 @@ export interface CrawlProduct {
 export interface PlatformAdapter {
   id: string; name: string; hosts: string[];
   usesExchangeRate?: boolean;
-  maxSettlementProducts?: number;
   platformIdsByHost?: ReadonlyMap<string, string>;
   responseFormat?: 'html' | 'mixed';
   crawl(page: unknown, shop: { url: string; apiKey?: string }, fetchImpl?: typeof fetch, options?: CrawlOptions): Promise<CrawlProduct[]>;
@@ -49,14 +48,9 @@ export interface ShopObservation {
 export interface CrawlOptions {
   /** Opt-in metadata for the shop; missing/invalid fields are null, failed observations are omitted. */
   onShopObservation?: (observation: ShopObservation) => void | Promise<void>;
-  maxSettlementProducts?: number;
   signal?: AbortSignal;
   settlementProductIds?: ReadonlySet<string>;
   excludedListingIds?: (listings: readonly CrawlProduct[]) => Promise<ReadonlySet<string>>;
-  needsSettlement?: (product: CrawlProduct, quantity: number) => boolean;
-  /** Admit one complete product verification; may defer the remaining batch before work begins. */
-  beforeSettlement?: () => void;
-  forEachSettlement?: (products: CrawlProduct[], verify: (product: CrawlProduct) => Promise<void>) => Promise<void>;
   onSettlementResult?: (result: SettlementResult) => void;
   onListComplete?: () => void;
   /** Opt in to updating observed products without retiring absent products or offers. */
@@ -68,5 +62,8 @@ export interface CrawlOptions {
 }
 export function platformForUrl(value: string, protocol?: string | null): PlatformAdapter;
 export const platforms: PlatformAdapter[];
+type ProbeStatus = 'matched' | 'unknown' | 'failed' | 'denied';
+export function probePlatforms(url: URL, protocol: string | undefined,
+  probe: (adapter: PlatformAdapter) => Promise<ProbeStatus>): Promise<ProbeStatus | 'ambiguous'>;
 export const FX_URL: string;
 export function latestCnyPerUsd(db: { selectFrom: Function }): Promise<string | undefined>;

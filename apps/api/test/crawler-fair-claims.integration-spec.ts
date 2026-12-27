@@ -7,7 +7,7 @@ import { migrateToLatest } from '../scripts/migrate.js';
 import { jsonb, type DatabaseSchema } from '../src/database/types.js';
 import { JobsRepository } from '../src/jobs/jobs.repository.js';
 
-describe('host-fair fetch claims', () => {
+describe('FIFO fetch claims', () => {
   let database: Kysely<DatabaseSchema>;
   let admin: Pool;
   let pool: Pool;
@@ -75,12 +75,12 @@ describe('host-fair fetch claims', () => {
     assert.equal(claims.filter(claim => newer.some(row => row.id === claim.id)).length, 2);
   });
 
-  test('one head per host is admitted before a second slot on an older host', async () => {
-    await burst('https://a.invalid', 10);
-    const newer = await burst('https://b.invalid', 2, 'list', 30_000);
-    const claims = await repository.claimAvailable('fetch', 'fair-worker', 2);
-    assert.equal(claims.length, 2);
-    assert.equal(claims.filter(claim => newer.some(row => row.id === claim.id)).length, 1);
+  test('ready tasks are admitted in FIFO order up to the host limit', async () => {
+    const first = await burst('https://a.invalid', 3);
+    const later = await burst('https://b.invalid', 1, 'list', 30_000);
+    const claims = await repository.claimAvailable('fetch', 'fifo', 2);
+    assert.deepEqual(claims.map(job => job.id).sort(), first.slice(0, 2).map(row => row.id).sort());
+    assert.deepEqual((await repository.claimAvailable('fetch', 'next', 2)).map(job => job.id), [later[0]!.id]);
   });
 
   test('independent concurrent claimers share normalized host caps', async () => {
@@ -116,55 +116,6 @@ describe('host-fair fetch claims', () => {
     assert.equal((await repository.claimNext('fetch_run', 'worker-c', 5000))?.id, settlement.id);
   });
 
-  test('list and settlement heads share admission within a batch', async () => {
-    await burst('https://types.invalid', 8);
-    const settlements = await burst('https://types.invalid', 4, 'settlement', 30_000);
-    const claims = await repository.claimAvailable('fetch', 'types-worker', 2);
-    assert.equal(claims.length, 2);
-    assert.equal(claims.filter(claim => settlements.some(row => row.id === claim.id)).length, 1);
-  });
-
-  test('settlement claims spend the first slot on the earliest deadline rather than the oldest enqueue', async () => {
-    process.env.CRAWLER_HOST_CONCURRENCY = '1';
-    const earlyQueue = await task(await shop('https://deadline.invalid'), 'settlement', 600_000);
-    const overdue = await task(await shop('https://deadline.invalid'), 'settlement', 60_000);
-    const at = Date.now();
-    for (const [row, dueAt] of [[earlyQueue, at + 240_000], [overdue, at - 600_000]] as const) {
-      await database.updateTable('fetch_runs').set({ settlement_payload: jsonb({
-        products: [{ productId: '1', dueAt: new Date(dueAt).toISOString() }],
-      }) }).where('id', '=', row.id).execute();
-    }
-    assert.equal((await repository.claimNext('fetch_run', 'deadline-first', 30_000))?.id, overdue.id);
-  });
-
-  test('legacy or invalid settlement deadlines retain FIFO fallback and never block claims', async () => {
-    process.env.CRAWLER_HOST_CONCURRENCY = '1';
-    const old = await task(await shop('https://legacy-deadline.invalid'), 'settlement', 600_000);
-    const next = await task(await shop('https://legacy-deadline.invalid'), 'settlement', 60_000);
-    await database.updateTable('fetch_runs').set({ settlement_payload: jsonb({ products: [{ dueAt: 'invalid' }] }) })
-      .where('id', '=', next.id).execute();
-    assert.equal((await repository.claimNext('fetch_run', 'legacy-first', 30_000))?.id, old.id);
-  });
-
-  test('type admission accounts for running work across successive claims', async () => {
-    await burst('https://types.invalid', 8);
-    const settlements = await burst('https://types.invalid', 4, 'settlement', 30_000);
-    const first = await repository.claimNext('fetch_run', 'list-worker', 5000);
-    assert.equal(first?.row.task_type, 'list');
-    const second = await repository.claimNext('fetch_run', 'settlement-worker', 5000);
-    assert.ok(settlements.some(row => row.id === second?.id));
-  });
-
-  test('type fairness can select a newer type head from the same pending shop', async () => {
-    const active = await task(await shop('https://types.invalid'));
-    await repository.claimNext('fetch_run', 'list-worker', 5000);
-    const id = await shop('https://types.invalid');
-    await task(id);
-    const settlement = await task(id, 'settlement', 30_000);
-    assert.equal((await repository.claimNext('fetch_run', 'next-worker', 5000))?.id, settlement.id);
-    assert.notEqual(active.id, settlement.id);
-  });
-
   test('expired and null leases recover with fencing, attempts and lease failure counters', async () => {
     const expired = await task(await shop('https://recover.invalid'));
     const legacy = await task(await shop('https://recover.invalid'));
@@ -193,87 +144,6 @@ describe('host-fair fetch claims', () => {
     const due = await burst('https://due.invalid', 4);
     const claims = await repository.claimAvailable('fetch', 'bounded-worker', 30);
     assert.deepEqual(claims.map(claim => claim.id), [due[0]!.id]);
-  });
-
-  test('admission prepares once and rejects invalid shares before claiming', async () => {
-    const jobs = new JobsRepository(database);
-    await burst('https://example.invalid', 2);
-    let calls = 0;
-    jobs.setFetchAdmission(() => true, {
-      prepare: async db => { assert.equal(db, database); calls++; },
-      share: () => { assert.equal(calls, 1); return NaN; },
-    });
-    await assert.rejects(jobs.claimAvailable('fetch', 'batch', 2), /invalid task share/);
-    assert.equal((await repository.claimAvailable('fetch', 'batch', 2)).length, 2);
-  });
-
-  test('each busy domain shares four slots equally between lists and settlement', async () => {
-    process.env.CRAWLER_HOST_CONCURRENCY = '4';
-    await burst('https://weighted.invalid', 8, 'list');
-    await burst('https://weighted.invalid', 8, 'settlement');
-    const claims = await repository.claimAvailable('fetch', 'weighted-worker', 4);
-    assert.equal(claims.filter(row => row.row.task_type === 'list').length, 2);
-    assert.equal(claims.filter(row => row.row.task_type === 'settlement').length, 2);
-  });
-
-  test('task shares are domain-local even when another domain is using borrowed settlement slots', async () => {
-    process.env.CRAWLER_HOST_CONCURRENCY = '4';
-    await burst('https://other-type.invalid', 4, 'settlement');
-    assert.equal((await repository.claimAvailable('fetch', 'other-type-worker', 4)).length, 4);
-    await burst('https://own-share.invalid', 8, 'list');
-    await burst('https://own-share.invalid', 8, 'settlement');
-    const claims = await repository.claimAvailable('fetch', 'own-share-worker', 4);
-    assert.equal(claims.filter(row => row.row.task_type === 'list').length, 2);
-    assert.equal(claims.filter(row => row.row.task_type === 'settlement').length, 2);
-  });
-
-  test('eight slots per large platform admit sixteen tasks with balanced verification and no same-shop overlap', async () => {
-    process.env.CRAWLER_HOST_CONCURRENCY = '8';
-    const groups: Set<bigint>[] = [];
-    for (const host of ['https://shop.example', 'https://second.example']) {
-      for (const type of ['list', 'settlement'] as const) {
-        groups.push(new Set((await burst(host, 12, type)).map(row => row.id)));
-      }
-    }
-    const claims = await repository.claimAvailable('fetch', 'capacity-worker', 30);
-    assert.equal(claims.length, 16);
-    assert.equal(new Set(claims.map(row => String(row.row.shop_id))).size, 16);
-    for (const group of groups) assert.equal(claims.filter(row => group.has(row.id)).length, 4);
-    assert.equal((await repository.claimAvailable('fetch', 'overflow-worker', 30)).length, 0);
-    const released = claims.find(row => row.row.task_type === 'settlement')!;
-    await repository.complete('fetch_run', released.id, released.claimed_by, String(released.row.claim_token));
-    assert.equal((await repository.claimAvailable('fetch', 'refill-worker', 30)).length, 1);
-  });
-
-  for (const type of ['list', 'settlement'] as const) test(`unused ${type === 'list' ? 'settlement' : 'list'} slots can be borrowed then returned`, async () => {
-    process.env.CRAWLER_HOST_CONCURRENCY = '4';
-    await burst('https://borrow.invalid', 8, type);
-    const running = await repository.claimAvailable('fetch', 'borrow-worker', 4);
-    assert.equal(running.length, 4);
-    assert.ok(running.every(row => row.row.task_type === type));
-    const opposite = await task(await shop('https://borrow.invalid'), type === 'list' ? 'settlement' : 'list', 30_000);
-    const released = running[0]!;
-    await repository.complete('fetch_run', released.id, released.claimed_by, String(released.row.claim_token));
-    assert.equal((await repository.claimNext('fetch_run', 'returned-slot-worker', 30_000))?.id, opposite.id);
-  });
-
-  test('single-slot domains serve an older settlement before newer list work', async () => {
-    process.env.CRAWLER_HOST_CONCURRENCY = '1';
-    const settlement = await task(await shop('https://single-slot.invalid'), 'settlement', 120_000);
-    await burst('https://single-slot.invalid', 6, 'list', 60_000);
-    assert.equal((await repository.claimNext('fetch_run', 'single-slot-worker', 30_000))?.id, settlement.id);
-  });
-
-  test('ready lists prioritize the least recently refreshed shop over enqueue order', async () => {
-    process.env.CRAWLER_HOST_CONCURRENCY = '1';
-    const recent = await shop('https://freshness.invalid');
-    const stale = await shop('https://freshness.invalid');
-    await database.updateTable('shops').set({ last_success_at: new Date(Date.now() - 60_000) }).where('id', '=', recent).execute();
-    await database.updateTable('shops').set({ last_success_at: new Date(Date.now() - 86_400_000) }).where('id', '=', stale).execute();
-    await task(recent, 'list', 120_000);
-    const expected = await task(stale, 'list', 60_000);
-    const claims = await repository.claimAvailable('fetch', 'fresh-worker', 1);
-    assert.deepEqual(claims.map(row => row.id), [expected.id]);
   });
 
   test('paused domains remain queued without taking a lease while other domains advance', async () => {

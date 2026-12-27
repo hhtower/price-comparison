@@ -45,6 +45,35 @@ describe('shop protocol approval and complete snapshots', () => {
   const seedSubmission = (input: { name: string; url: string; platform: string }) => database.insertInto('shop_submissions')
     .values({ ...input, status: 'pending', reviewed_at: null, reviewer: null, shop_id: null }).returningAll().executeTakeFirstOrThrow();
 
+  test('unbound and unsupported sources never occupy scheduled or manual refresh slots', async () => {
+    const rows = await database.insertInto('shops').values([null, 'unsupported', 'catalog-json-v1'].map((protocol, index) => ({
+      name: 'Shop', platform: 'test', protocol, url: `https://shop-${index}.example/`, enabled: true, next_fetch_at: new Date(index),
+    }))).returning('id').execute();
+    const due = await shops.claimDueShops('scheduler', 1);
+    assert.deepEqual(due.map(row => row.id), [rows[2]!.id]);
+    for (const shop of rows.slice(0, 2)) {
+      assert.equal(await shops.enqueueFetchRun(shop.id, 'scheduler'), null);
+      await assert.rejects(shops.enqueueRefresh([shop.id, rows[2]!.id]), { code: 'SHOP_NOT_REFRESHABLE' });
+    }
+    await database.updateTable('shops').set({ protocol: null }).where('id', '=', rows[2]!.id).execute();
+    assert.equal(await shops.enqueueFetchRun(rows[2]!.id, 'scheduler'), null);
+    assert.deepEqual(await database.selectFrom('fetch_runs').select('id').execute(), []);
+  });
+
+  test('obsolete verification tasks are cancelled under the current lease without fetching', async () => {
+    const shop = await shops.upsert({ name: 'Shop', platform: 'test', protocol: 'catalog-json-v1', url: 'https://shop.example/', enabled: true });
+    await database.insertInto('fetch_runs').values({ shop_id: shop.id, started_at: new Date(), task_type: 'settlement', status: 'queued' }).execute();
+    const jobs = new JobsRepository(database);
+    const job = await jobs.claimNext('fetch_run', 'catalog-test', 120000);
+    assert.ok(job);
+    const handler = createCrawlerHandler(database, new ProductsRepository(database), { fetchFactory: () => assert.fail('unexpected request') });
+    await assert.rejects(handler({ ...job, row: { ...job.row, claim_token: 'stale' } }), /lease expired/);
+    await handler(job);
+    await jobs.complete('fetch_run', job.id, job.claimed_by, String(job.row.claim_token));
+    const row = await database.selectFrom('fetch_runs').select(['status', 'claim_token']).where('id', '=', job.id).executeTakeFirstOrThrow();
+    assert.deepEqual(row, { status: 'cancelled', claim_token: null });
+  });
+
   test('pending pages never load or approve the complete submission and shop collections', async () => {
     await sql`insert into shops(platform, url, name, rating_manifest)
       select 'audit', 'https://audit-shop-' || n || '.example/', 'Shop ' || n,

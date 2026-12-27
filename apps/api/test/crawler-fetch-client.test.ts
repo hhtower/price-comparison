@@ -489,7 +489,7 @@ test('requests released from proxy cooldown reserve host slots immediately befor
   const gate = new Promise<void>(resolve => { release = resolve; });
   const waiting = new Promise<void>(resolve => { bothWaiting = resolve; });
   const pool = new ProxyPool(['http://a'], {
-    now: () => clock, cooldownBaseMs: 100, dispatcherFactory: () => ({}) as never,
+    now: () => clock, cooldownMs: 100, dispatcherFactory: () => ({}) as never,
     sleep: async () => { if (++waiters === 2) bothWaiting(); await gate; },
   });
   (await pool.acquire()).reportFailure('connection');
@@ -533,7 +533,7 @@ test('a proxy cooled during host admission is replaced before transmission', asy
 test('429 pauses only the origin and leaves its proxy usable for another host', async () => {
   let clock = 0;
   const proxyWaits: number[] = [];
-  const pool = new ProxyPool(['http://a'], { now: () => clock, cooldownBaseMs: 500,
+  const pool = new ProxyPool(['http://a'], { now: () => clock, cooldownMs: 500,
     sleep: async ms => { proxyWaits.push(ms); clock += ms; }, dispatcherFactory: () => ({}) as never });
   const limiter = new HostRateLimiter(new Map(), () => clock, async ms => { clock += ms; });
   const counters: Record<string, number> = {};

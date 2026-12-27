@@ -17,76 +17,18 @@ function clockPool() {
   return { pool, waits, advance: (ms: number) => { now += ms; } };
 }
 
-test('connection recovery uses short capped delays and counts each failed generation once', async () => {
-  const { pool, waits } = clockPool();
-  const peers = await Promise.all([pool.acquire(), pool.acquire(), pool.acquire()]);
-  peers.forEach(lease => lease.reportFailure('connection'));
-  peers[0]!.reportFailure('connection');
-  for (let i = 0; i < 6; i++) (await pool.acquire()).reportFailure('connection');
-  const recovered = await pool.acquire();
-  assert.deepEqual(waits, [5000, 10000, 20000, 40000, 60000, 60000, 60000]);
-  recovered.reportSuccess();
-  (await pool.acquire()).reportFailure('connection');
-  (await pool.acquire()).reportSuccess();
-  assert.equal(waits.at(-1), 5000);
-});
-
-test('only one recovery lease is admitted; success releases peers and outage time is not multiplied', async () => {
-  const { pool, advance } = clockPool();
-  const peers = await Promise.all([pool.acquire(), pool.acquire(), pool.acquire()]);
-  peers[0]!.reportFailure('connection');
-  const probe = await pool.acquire();
-  let admitted = false;
-  const pending = pool.acquire(AbortSignal.timeout(1000)).then(lease => { admitted = true; return lease; });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(admitted, false);
+test('duplicate failure reports do not extend a fixed cooldown', async () => {
+  const { pool, waits, advance } = clockPool();
+  const [first, second] = await Promise.all([pool.acquire(), pool.acquire()]);
+  first.reportFailure('connection');
   advance(200);
-  assert.equal(pool.snapshot().proxy_unavailable_ms, 5200);
-  probe.reportSuccess();
-  (await pending).release();
-  advance(1000);
-  assert.equal(pool.snapshot().proxy_unavailable_ms, 5200);
+  second.reportFailure('connection');
+  assert.equal(pool.snapshot().proxy_unavailable_ms, 200);
+  (await pool.acquire()).reportSuccess();
+  assert.deepEqual(waits, [4800]);
   assert.equal(pool.snapshot().proxy_cooldown_count, 1);
-  assert.equal(pool.snapshot().proxy_recovery_probe, 1);
-  assert.equal(pool.snapshot().proxy_recovery_success, 1);
-});
-
-test('cancelled recovery owner releases the probe without a new failure', async () => {
-  const { pool, waits } = clockPool();
-  (await pool.acquire()).reportFailure('connection');
-  const controller = new AbortController();
-  const probe = await pool.acquire(controller.signal);
-  const next = pool.acquire(AbortSignal.timeout(1000));
-  controller.abort(new Error('cancelled'));
-  probe.reportFailure('connection');
-  (await next).reportSuccess();
-  assert.deepEqual(waits, [5000]);
-  assert.equal(pool.snapshot().proxy_recovery_failure, 0);
-});
-
-test('cancelling a waiter does not take ownership away from the recovery probe', async () => {
-  const { pool } = clockPool();
-  (await pool.acquire()).reportFailure('connection');
-  const probe = await pool.acquire();
-  const controller = new AbortController();
-  const waiting = pool.acquire(controller.signal);
-  const reason = new Error('cancel waiting');
-  controller.abort(reason);
-  await assert.rejects(waiting, error => error === reason);
-  assert.equal(probe.isHealthy(), true);
-  probe.reportSuccess();
-  (await pool.acquire()).release();
-});
-
-test('a failed probe wakes waiters into the next cooldown', async () => {
-  const { pool, waits } = clockPool();
-  (await pool.acquire()).reportFailure('connection');
-  const probe = await pool.acquire();
-  const next = pool.acquire(AbortSignal.timeout(1000));
-  probe.reportFailure('connection');
-  (await next).reportSuccess();
-  assert.deepEqual(waits, [5000, 10000]);
-  assert.equal(pool.snapshot().proxy_recovery_failure, 1);
+  advance(1000);
+  assert.equal(pool.snapshot().proxy_unavailable_ms, 5000);
 });
 
 test('one cooling entry does not count as a whole-pool outage when another is healthy', async () => {
@@ -145,7 +87,7 @@ test('CONNECT 429 is a proxy failure, not a source-domain pause', async () => {
   await factory(new AbortController().signal)('https://shop.test/list');
   assert.deepEqual(waits, [5000]);
   assert.deepEqual(pauses, []);
-  assert.equal(pool.snapshot().proxy_recovery_success, 1);
+  assert.equal(pool.hasReadyEndpoint(), true);
 });
 
 test('transport logs contain safe cause codes and stage, not arbitrary error messages', async () => {
@@ -167,7 +109,7 @@ test('transport logs contain safe cause codes and stage, not arbitrary error mes
   assert.doesNotMatch(text, /secret-password|private/);
 });
 
-test('a cancelled admission cannot strand a half-open entry', async () => {
+test('a cancelled admission cannot strand a lease', async () => {
   const { pool } = clockPool();
   (await pool.acquire()).reportFailure('connection');
   const controller = new AbortController();
@@ -178,7 +120,7 @@ test('a cancelled admission cannot strand a half-open entry', async () => {
   (await pool.acquire(AbortSignal.timeout(1000))).reportSuccess();
 });
 
-test('a non-network body rejection releases a probe for the next task', async () => {
+test('a non-network body rejection releases a lease for the next task', async () => {
   const { pool, waits } = clockPool();
   (await pool.acquire()).reportFailure('connection');
   const factory = createRunFetchFactory({ pool, limiter: new HostRateLimiter(new Map()), maxResponseBytes: 1,
@@ -227,7 +169,7 @@ test('request leases preserve run affinity but independent runs rotate', async (
   assert.deepEqual(seen, [dispatchers.get('http://a'), dispatchers.get('http://a'), dispatchers.get('http://b')]);
 });
 
-test('a timed-out recovery request releases the probe and does not retry the request locally', async () => {
+test('a timed-out recovery request releases the lease and does not retry the request locally', async () => {
   const { pool } = clockPool();
   (await pool.acquire()).reportFailure('connection');
   let calls = 0;
@@ -241,7 +183,7 @@ test('a timed-out recovery request releases the probe and does not retry the req
   (await pool.acquire(AbortSignal.timeout(1000))).reportSuccess();
 });
 
-test('a host waiting for admission cannot monopolize the recovery probe', async () => {
+test('a host waiting for admission cannot monopolize a ready endpoint', async () => {
   const { pool } = clockPool();
   (await pool.acquire()).reportFailure('connection');
   let entered!: () => void, release!: () => void;

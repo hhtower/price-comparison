@@ -16,4 +16,5 @@ export function platformForUrl(value, protocol) {
 }
 
 export { platforms };
+export { probePlatforms } from './registry.js';
 export { FX_URL, latestCnyPerUsd } from './exchange-rate.js';

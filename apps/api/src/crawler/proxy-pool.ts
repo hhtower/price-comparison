@@ -34,14 +34,10 @@ export interface ProxyPoolOptions {
   readonly now?: () => number;
   readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   readonly dispatcherFactory?: (proxyUrl: string) => Dispatcher;
-  readonly cooldownBaseMs?: number;   // Override connection (5s) base.
-  readonly cooldownMaxMs?: number;    // Override connection (60s) cap.
+  readonly cooldownMs?: number;
   readonly capacity?: ReadonlyMap<string, Capacity>;
   readonly onEvent?: (event: { type: string; label?: string; endpoint: string; delayMs?: number }) => void;
 }
-
-const DEFAULT_COOLDOWN_BASE_MS = 5_000;
-const DEFAULT_COOLDOWN_MAX_MS = 60_000;
 
 export const isSocksProxy = (value: string | undefined): boolean => value?.startsWith('socks5://') ?? false;
 
@@ -50,9 +46,7 @@ interface PoolEntry {
   readonly proxyUrl: string;
   readonly dispatcher: Dispatcher;
   cooldownUntil: number;
-  consecutiveFailures: number;
   version: number;
-  probe: symbol | undefined;
   disabled: boolean;
 }
 
@@ -72,7 +66,6 @@ export function createDispatcher(proxyUrl: string, { reuseConnections = true }: 
   }, { ...connectionOptions, connect: { allowH2: reuseConnections } });
 }
 
-/** Per-request leases, run affinity, and one half-open request per recovering endpoint. */
 export class ProxyPool {
   private readonly entries: PoolEntry[];
   private readonly directLease: ProxyLease = {
@@ -84,12 +77,10 @@ export class ProxyPool {
   };
   private cursor = -1; // 初始 -1：首个 acquire 从 entries[0] 开始轮转
   private readonly waiters = new Set<() => void>();
-  private unavailableSince: number | undefined;
+  private unavailableSince = 0;
+  private unavailableUntil = 0;
   private unavailableMs = 0;
-  private readonly counters = {
-    proxy_cooldown_count: 0, proxy_recovery_probe: 0, proxy_recovery_success: 0,
-    proxy_recovery_failure: 0, proxy_auth_failure: 0,
-  };
+  private readonly counters = { proxy_cooldown_count: 0, proxy_auth_failure: 0 };
 
   constructor(
     proxyUrls: readonly string[],
@@ -99,7 +90,7 @@ export class ProxyPool {
     const factory = options.dispatcherFactory ?? (url => createDispatcher(url, { reuseConnections: false }));
     this.entries = proxyUrls.map(url => ({
       proxyUrl: url, dispatcher: factory(url), capacity: options.capacity?.get(url) ?? { available: Infinity },
-      cooldownUntil: 0, consecutiveFailures: 0, version: 0, probe: undefined, disabled: false,
+      cooldownUntil: 0, version: 0, disabled: false,
     }));
   }
 
@@ -135,14 +126,14 @@ export class ProxyPool {
         return this.leaseFor(entry, signal);
       }
       if (eligible.every(entry => entry.disabled)) throw new ProxyAuthenticationError();
-      const wakeAt = Math.min(...eligible.filter(entry => !entry.disabled && !entry.probe && entry.capacity.available > 0)
+      const wakeAt = Math.min(...eligible.filter(entry => !entry.disabled && entry.capacity.available > 0)
         .map(entry => entry.cooldownUntil));
       await this.waitForChange(Number.isFinite(wakeAt) ? Math.max(1, wakeAt - this.now()) : undefined, signal);
     }
   }
 
   private ready(entry: PoolEntry): boolean {
-    return entry.capacity.available > 0 && !entry.disabled && !entry.probe && entry.cooldownUntil <= this.now();
+    return entry.capacity.available > 0 && !entry.disabled && entry.cooldownUntil <= this.now();
   }
 
   hasReadyEndpoint(proxyUrl?: string, _platformId?: string): boolean {
@@ -151,74 +142,53 @@ export class ProxyPool {
   }
 
   snapshot(): Readonly<Record<string, number>> {
-    return { ...this.counters, proxy_unavailable_ms: this.unavailableMs
-      + (this.unavailableSince === undefined ? 0 : Math.max(0, this.now() - this.unavailableSince)) };
+    const current = Math.max(0, Math.min(this.unavailableUntil, this.now()) - this.unavailableSince);
+    return { ...this.counters, proxy_unavailable_ms: this.unavailableMs + current };
   }
 
   private leaseFor(entry: PoolEntry, signal?: AbortSignal): ProxyLease {
     entry.capacity.available--;
     const version = entry.version;
-    const probe = entry.consecutiveFailures > 0 ? Symbol('recovery') : undefined;
     let released = false;
-    if (probe) {
-      entry.probe = probe;
-      this.counters.proxy_recovery_probe++;
-      this.emit(entry, 'recovery_probe');
-    }
     const release = () => {
       if (released) return;
       released = true;
       signal?.removeEventListener('abort', release);
       entry.capacity.available++;
-      if (probe && entry.probe === probe) entry.probe = undefined;
-      this.changed();
+      for (const wake of [...this.waiters]) wake();
     };
     signal?.addEventListener('abort', release, { once: true });
     return {
       proxyUrl: entry.proxyUrl,
       dispatcher: entry.dispatcher,
-      reportSuccess: () => {
-        if (released || entry.version !== version) return release();
-        if (probe) {
-          this.counters.proxy_recovery_success++;
-          this.emit(entry, 'recovery_success');
-        }
-        entry.consecutiveFailures = 0;
-        entry.cooldownUntil = 0;
-        release();
-      },
+      reportSuccess: release,
       reportFailure: (kind) => {
         if (released || entry.version !== version) return release();
         entry.version += 1;
-        entry.consecutiveFailures += 1;
-        if (probe) this.counters.proxy_recovery_failure++;
         if (kind === 'authentication') {
           entry.disabled = true;
           this.counters.proxy_auth_failure++;
           this.emit(entry, 'authentication_failed');
         } else {
-          const base = this.options.cooldownBaseMs ?? DEFAULT_COOLDOWN_BASE_MS;
-          const max = this.options.cooldownMaxMs ?? DEFAULT_COOLDOWN_MAX_MS;
-          const delayMs = Math.min(max, base * 2 ** Math.min(30, entry.consecutiveFailures - 1));
+          const delayMs = this.options.cooldownMs ?? 5_000;
           entry.cooldownUntil = this.now() + delayMs;
           this.counters.proxy_cooldown_count++;
-          this.emit(entry, probe ? 'recovery_failed' : 'cooldown', delayMs);
+          this.emit(entry, 'cooldown', delayMs);
+        }
+        const until = Math.min(...this.entries.filter(item => !item.disabled).map(item => item.cooldownUntil));
+        const now = this.now();
+        if (until > now) {
+          if (now >= this.unavailableUntil) {
+            this.unavailableMs += this.unavailableUntil - this.unavailableSince;
+            this.unavailableSince = now;
+          }
+          this.unavailableUntil = until;
         }
         release();
       },
       release,
       isHealthy: () => !released && !entry.disabled && entry.version === version && entry.cooldownUntil <= this.now(),
     };
-  }
-
-  private changed(): void {
-    const unavailable = this.entries.length > 0 && this.entries.every(entry => entry.disabled || entry.consecutiveFailures > 0);
-    if (unavailable && this.unavailableSince === undefined) this.unavailableSince = this.now();
-    if (!unavailable && this.unavailableSince !== undefined) {
-      this.unavailableMs += Math.max(0, this.now() - this.unavailableSince);
-      this.unavailableSince = undefined;
-    }
-    for (const wake of [...this.waiters]) wake();
   }
 
   private emit(entry: PoolEntry, type: string, delayMs?: number): void {

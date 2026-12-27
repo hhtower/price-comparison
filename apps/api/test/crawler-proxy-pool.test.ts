@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ProxyPool } from '../src/crawler/proxy-pool.js';
 
-function harness(urls: string[], cooldownBaseMs = 50, cooldownMaxMs = 400) {
+function harness(urls: string[], cooldownMs = 50) {
   let clock = 0;
   const sleeps: number[] = [];
   const dispatchers = new Map(urls.map(u => [u, { dispatcher: u }]));
   const pool = new ProxyPool(urls, {
     now: () => clock,
     sleep: async (ms) => { sleeps.push(ms); clock += ms; },
-    cooldownBaseMs, cooldownMaxMs,
+    cooldownMs,
     dispatcherFactory: url => dispatchers.get(url) as never,
   });
   return { pool, sleeps, clock: () => clock };
@@ -54,30 +54,11 @@ test('failed connection cools down and rotation skips it', async () => {
   assert.equal((await pool.acquire()).proxyUrl, 'http://b'); // a 仍冷却
 });
 
-test('cooldown escalates on repeated failures and success resets it', async () => {
+test('each failed connection uses the same cooldown', async () => {
   const { pool, sleeps } = harness(['http://a']);
-  const first = await pool.acquire();
-  first.reportFailure('connection');          // 50ms 冷却（注入的 base）
-  const second = await pool.acquire();     // 等待解冻
-  assert.deepEqual(sleeps, [50]);
-  second.reportFailure('connection');         // 翻倍 → 100ms
-  const third = await pool.acquire();
-  assert.deepEqual(sleeps, [50, 100]);
-  third.reportSuccess();
-  const fourth = await pool.acquire();     // 立即，无新 sleep
-  assert.deepEqual(sleeps, [50, 100]);
-  fourth.reportFailure('connection');
-  await pool.acquire();
-  assert.deepEqual(sleeps, [50, 100, 50]); // 成功已重置 → 回到 base
-});
-
-test('cooldown escalation is capped', async () => {
-  const { pool } = harness(['http://a'], 50, 80);
-  for (let round = 0; round < 4; round += 1) (await pool.acquire()).reportFailure('connection');
-  const lease = await pool.acquire();
-  lease.reportFailure('connection');
-  const wait = await pool.acquire();   // 冷却 80ms 封顶而非 400ms
-  assert.ok(wait.proxyUrl === 'http://a');
+  for (let attempt = 0; attempt < 3; attempt++) (await pool.acquire()).reportFailure('connection');
+  (await pool.acquire()).release();
+  assert.deepEqual(sleeps, [50, 50, 50]);
 });
 
 test('acquire waits for the earliest cooldown when all entries are cooling', async () => {
@@ -91,7 +72,7 @@ test('acquire waits for the earliest cooldown when all entries are cooling', asy
 
 test('default cooldown wait stops on cancellation and preserves the abort reason', async () => {
   const pool = new ProxyPool(['http://proxy.invalid'], {
-    cooldownBaseMs: 50, dispatcherFactory: () => ({}) as never,
+    cooldownMs: 50, dispatcherFactory: () => ({}) as never,
   });
   (await pool.acquire()).reportFailure('connection');
   const controller = new AbortController();
@@ -152,7 +133,7 @@ test('readiness includes direct mode and healthy entries without reserving a lea
   assert.equal(pool.hasReadyEndpoint(), false);
 });
 
-test('readiness excludes cooldown, active recovery probes and disabled endpoints', async () => {
+test('readiness excludes cooling and disabled endpoints', async () => {
   let now = 0;
   const pool = new ProxyPool(['http://a'], { now: () => now, dispatcherFactory: () => ({}) as never });
   (await pool.acquire()).reportFailure('connection');
@@ -160,34 +141,11 @@ test('readiness excludes cooldown, active recovery probes and disabled endpoints
   assert.equal(pool.hasReadyEndpoint(), false);
   now = 5_000;
   assert.equal(pool.hasReadyEndpoint(), true);
-  const probe = await pool.acquire();
-  assert.equal(pool.hasReadyEndpoint(), false);
-  probe.release();
-  assert.equal(pool.hasReadyEndpoint(), true);
-  const controller = new AbortController();
-  await pool.acquire(controller.signal);
-  assert.equal(pool.hasReadyEndpoint(), false);
-  controller.abort();
-  assert.equal(pool.hasReadyEndpoint(), true);
-  (await pool.acquire()).reportSuccess();
-  assert.equal(pool.hasReadyEndpoint(), true);
+  const leases = await Promise.all([pool.acquire(), pool.acquire()]);
+  for (const lease of leases) lease.release();
   (await pool.acquire()).reportFailure('authentication');
   now = 1_000_000;
   assert.equal(pool.hasReadyEndpoint(), false);
+  assert.equal(pool.snapshot().proxy_unavailable_ms, now);
   await assert.rejects(pool.acquire(), { name: 'ProxyAuthenticationError' });
-});
-
-test('connection cooldown doubles from five seconds to sixty seconds and resets on success', async () => {
-  let now = 0;
-  const delays: number[] = [];
-  const pool = new ProxyPool(['http://a'], {
-    now: () => now, dispatcherFactory: () => ({}) as never,
-    sleep: async ms => { delays.push(ms); now += ms; },
-  });
-  for (let index = 0; index < 6; index++) (await pool.acquire()).reportFailure('connection');
-  (await pool.acquire()).reportSuccess();
-  assert.deepEqual(delays, [5_000, 10_000, 20_000, 40_000, 60_000, 60_000]);
-  (await pool.acquire()).reportFailure('connection');
-  (await pool.acquire()).release();
-  assert.equal(delays.at(-1), 5_000);
 });

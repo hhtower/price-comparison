@@ -5,6 +5,7 @@ import type { DatabaseSchema, ShopTable } from '../database/types.js';
 import { DomainConflictError, DomainNotFoundError } from '../common/errors.js';
 import { bumpCatalogVersion } from '../catalog/catalog-version.repository.js';
 import { isUnavailableShopError } from '../platforms/platform-host.js';
+import { refreshSource } from './refresh-source.js';
 import { encryptCrawlKey } from './crawl-key.js';
 
 export type Shop = Selectable<ShopTable>;
@@ -118,13 +119,15 @@ export class ShopsRepository {
         .selectFrom('shops')
         .select('id')
         .where('id', 'in', uniqueIds)
+        .where(refreshSource)
         .where('enabled', '=', true)
         .where('deleted_at', 'is', null)
+        .orderBy('id').forShare()
         .execute();
       if (shops.length !== uniqueIds.length) {
         throw new DomainNotFoundError(
           'SHOP_NOT_REFRESHABLE',
-          '部分商铺不存在、已停用或已删除',
+          '部分商铺不可用或未绑定有效的采集协议',
         );
       }
       const startedAt = new Date();
@@ -149,7 +152,7 @@ export class ShopsRepository {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('limit must be positive');
     const result = await sql<ShopScheduleClaim>`
       with due as (
-        select id from shops where enabled = true and deleted_at is null
+        select id from shops where enabled = true and deleted_at is null and ${refreshSource}
           and next_fetch_at <= now() and (scheduler_lease_until is null or scheduler_lease_until <= now())
         order by next_fetch_at asc, id asc for update skip locked limit ${limit}
       )
@@ -163,7 +166,7 @@ export class ShopsRepository {
     return this.database.transaction().execute(async tx => {
       await sql`select pg_advisory_xact_lock(${shopId})`.execute(tx);
       const shop = await tx.selectFrom('shops').select('id').where('id', '=', shopId)
-        .where('enabled', '=', true).where('deleted_at', 'is', null).forNoKeyUpdate().executeTakeFirst();
+        .where(refreshSource).where('enabled', '=', true).where('deleted_at', 'is', null).forNoKeyUpdate().executeTakeFirst();
       if (!shop) return null;
       const active = await tx.selectFrom('fetch_runs').select('id').where('shop_id', '=', shopId).where('task_type', '=', 'list').where('status', 'in', ['queued', 'running']).executeTakeFirst();
       if (active) return null;

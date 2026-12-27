@@ -18,3 +18,7 @@ export const platforms = [{
     return listings;
   },
 }];
+
+export function probePlatforms(_url, _protocol, probe) {
+  return probe(platforms[0]);
+}

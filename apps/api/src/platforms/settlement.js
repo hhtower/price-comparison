@@ -18,10 +18,6 @@ export function verifiedSettlement(totalAmount, paymentMethod, quantity = 1) {
     verifiedAt: new Date().toISOString(), paymentMethod: paymentMethod.trim(), kind: 'verified' };
 }
 
-export function isEstimatedSettlement(quote) {
-  return quote?.kind === 'estimated';
-}
-
 export function markEstimatedSettlement(quote) {
   return quote ? { ...quote, kind: 'estimated' } : quote;
 }
@@ -32,18 +28,4 @@ export function purchaseEvidence(adapter, product) {
   const minimum = hasMinimum(adapter.id) && adapter.purchaseQuantity?.(product);
   if (Number.isInteger(minimum) && minimum > 1 && minimum <= 2147483647) evidence.merchantMinimum = minimum;
   return evidence;
-}
-
-export class SettlementUnavailableError extends Error {
-  constructor(reason) {
-    super(reason);
-    this.reason = reason;
-  }
-}
-
-export class SettlementDeferredError extends Error {
-  constructor() {
-    super('settlement execution budget exhausted');
-    this.name = 'SettlementDeferredError';
-  }
 }

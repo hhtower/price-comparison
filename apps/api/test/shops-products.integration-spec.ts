@@ -546,14 +546,17 @@ describe('shop, product, and offer repositories', () => {
 
   test('bulk refresh persists one queued fetch run per active shop', async () => {
     const service = testingModule.get(ShopsService, { strict: false });
-    const first = await service.upsert({
+    const shops = testingModule.get(ShopsRepository);
+    const first = await shops.upsert({
       platform: 'market-a',
+      protocol: 'catalog-json-v1',
       url: 'https://refresh-1.invalid',
       name: 'One',
       enabled: true,
     });
-    const second = await service.upsert({
+    const second = await shops.upsert({
       platform: 'market-a',
+      protocol: 'catalog-json-v1',
       url: 'https://refresh-2.invalid',
       name: 'Two',
       enabled: true,
