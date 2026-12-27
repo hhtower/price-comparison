@@ -11,7 +11,8 @@ import type { ClaimedJob } from '../jobs/jobs.repository.js';
 import { WorkerRuntime, type WorkerRuntimeOptions, type WorkerRuntimeService } from './worker-runtime.js';
 import { MetricsService } from '../observability/metrics.js';
 import { StructuredLogger } from '../observability/request-context.js';
-import { platformForUrl, FX_URL, latestCnyPerUsd } from '../platforms/index.js';
+import { FX_URL, latestCnyPerUsd } from '../platforms/index.js';
+import { refreshAdapter } from '../shops/refresh-source.js';
 import type { PlatformAdapter, SettlementResult } from '../platforms/index.js';
 import { purchaseEvidence } from '../platforms/settlement.js';
 import { buildRatingManifest } from '../platforms/source-evidence.js';
@@ -37,7 +38,7 @@ import { defaultQuotePolicy } from '../catalog/quote-policy.js';
 import { settlementTasks, type SettlementTasks } from '../crawler/settlement-tasks.js';
 import { CrawlRunMetrics } from '../crawler/run-metrics.js';
 import type { CrawlerRequestEvent } from '../crawler/fetch-client.js';
-import { crawlClaim, settlementReport, settlementError as describeSettlementError } from '../crawler/crawl-report.js';
+import { cancelledFetch, crawlClaim, settlementReport, settlementError as describeSettlementError } from '../crawler/crawl-report.js';
 import { DatabaseRedirectOrigins } from '../crawler/redirect-origins.js';
 import { mergeShopObservation, needsShopObservation, summarizeProductSales, type ShopObservation } from '../shops/shop-rating.js';
 
@@ -60,10 +61,8 @@ function storefrontProxy(route: StorefrontRoute) {
 export function crawlerProxyAdmission(pool: Pick<ProxyPool, 'hasReadyEndpoint'> & {
   taskLimit?(platformId: string, host: string): number | undefined;
 }, config: StorefrontRoute) {
-  return (shop: Pick<Shop, 'url' | 'protocol'>): boolean | number => {
-    let adapter: PlatformAdapter;
-    try { adapter = platformForUrl(shop.url, shop.protocol); }
-    catch { return true; } // Let the handler record invalid shop configuration without making requests.
+  return (shop: Pick<Shop, 'url' | 'protocol'>, adapter = refreshAdapter(shop)): boolean | number => {
+    if (!adapter) return false;
     const platformId = crawlerPlatformId(shop, adapter);
     if (!usesPublicTransport(shop, adapter)) {
       if (!pool.hasReadyEndpoint(undefined, platformId)) return false;
@@ -107,13 +106,11 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
       job.row.task_type === 'settlement' && job.row.source_fetch_run_id != null);
     const initialTotal = metrics.data.durations.total;
     const isSettlement = job.row.task_type === 'settlement';
-    if (isSettlement && !settlements) {
-      const cancelled = await database.updateTable('fetch_runs').set({
-        status: 'cancelled', finished_at: sql`now()`, claimed_by: null, claim_token: null, lease_until: null,
-      }).where(crawlClaim(job)).executeTakeFirst();
+    const cancel = async () => {
+      const cancelled = await database.updateTable('fetch_runs').set(cancelledFetch).where(crawlClaim(job)).executeTakeFirst();
       if (cancelled.numUpdatedRows !== 1n) throw new Error('crawler lease expired before cancellation');
-      return;
-    }
+    };
+    if (isSettlement && !settlements) return cancel();
     const shopId = BigInt(job.row.shop_id as string | bigint);
     let observedShop: Shop | undefined;
     let publicClient: Awaited<ReturnType<typeof createQualityFetch>> | undefined;
@@ -126,7 +123,8 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
       const shop = await database.selectFrom('shops').selectAll().where('id', '=', shopId).executeTakeFirst();
       observedShop = shop;
       if (!shop || !shop.enabled || shop.deleted_at) throw new Error('shop is unavailable');
-      const adapter = platformForUrl(shop.url, shop.protocol);
+      const adapter = refreshAdapter(shop);
+      if (!adapter) return cancel();
       let fetchImpl = deps.fetchFactory(signal, metrics.observe, crawlerPlatformId(shop, adapter));
       if (usesPublicTransport(shop, adapter)) {
         // Custom storefronts must resolve to public addresses on every connection.

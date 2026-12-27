@@ -14,12 +14,15 @@ import { readAiStandardizationFeatures } from '../ai/ai-standardization-features
 import { claimAssistantTurns, completeAssistantTurn, failAssistantTurn, heartbeatAssistantTurn } from './assistant-queue.js';
 import { protocolRepairFeedback } from '../ai/protocol-repair.js';
 import { canonicalPlatformHost } from '../platforms/platform-host.js';
+import type { PlatformAdapter } from '../platforms/index.js';
+import { cancelledFetch } from '../crawler/crawl-report.js';
 import { fetchFields, selectFetchTasks } from '../crawler/fetch-selection.js';
 import { readBlockedCrawlerHosts } from '../crawler/rate-limiter.js';
 import { CRAWLER_METRICS_REDIS, type CrawlerRedisClient } from '../crawler/crawler-redis.module.js';
 import type { Shop } from '../shops/shops.repository.js';
+import { refreshAdapter } from '../shops/refresh-source.js';
 
-type FetchAdmission = (shop: Pick<Shop, 'url' | 'protocol'>) => boolean | number;
+type FetchAdmission = (shop: Pick<Shop, 'url' | 'protocol'>, adapter: PlatformAdapter) => boolean | number;
 export interface FetchPolicy {
   prepare?(db: Kysely<DatabaseSchema>): Promise<void>;
 }
@@ -61,6 +64,7 @@ async function fetchClaimIds(transaction: Transaction<DatabaseSchema>, limit: nu
     from fetch_runs q join shops s on s.id = q.shop_id
     where q.status = 'running' and q.lease_until > now()
   `.execute(transaction)).rows;
+  const obsolete: bigint[] = [];
   const candidates = (await sql<{
     id: bigint; shop_id: bigint; url: string; protocol: string | null;
   }>`
@@ -80,11 +84,27 @@ async function fetchClaimIds(transaction: Transaction<DatabaseSchema>, limit: nu
     order by q.available_at, q.id
     for update of q skip locked
   `.execute(transaction)).rows.flatMap(row => {
-    const admission = admit(row);
+    const adapter = refreshAdapter(row);
+    if (!adapter) {
+      obsolete.push(row.id);
+      return [];
+    }
+    const admission = admit(row, adapter);
     const capacity = admission === true ? hostConcurrency : Number(admission);
     if (!Number.isSafeInteger(capacity) || capacity < 1) return [];
     return [{ ...row, host: fetchHost(row.url), limit: Math.min(capacity, hostConcurrency) }];
   });
+  if (obsolete.length) {
+    const locked = await sql<{ id: bigint; url: string; protocol: string | null }>`
+      select q.id, s.url, s.protocol from fetch_runs q join shops s on s.id = q.shop_id
+      where q.id = any(${obsolete}::bigint[])
+        and (q.status = 'queued' or (q.status = 'running' and (q.lease_until is null or q.lease_until <= now())))
+      for share of s skip locked
+    `.execute(transaction);
+    const ids = locked.rows.filter(row => !refreshAdapter(row)).map(row => row.id);
+    if (ids.length) await transaction.updateTable('fetch_runs').set(cancelledFetch)
+      .where(sql<boolean>`id = any(${ids}::bigint[])`).execute();
+  }
   const paused = candidates.filter(row => pausedHosts.has(row.host));
   if (paused.length) {
     await sql`update fetch_runs q set available_at = greatest(q.available_at, pause.until_at)
@@ -97,7 +117,6 @@ async function fetchClaimIds(transaction: Transaction<DatabaseSchema>, limit: nu
 
 function fetchHost(url: string): string {
   try { return canonicalPlatformHost(new URL(url).host); }
-  // Legacy malformed URLs still reach the handler's validation without breaking the whole queue.
   catch { return ''; }
 }
 

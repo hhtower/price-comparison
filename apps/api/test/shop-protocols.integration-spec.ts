@@ -60,6 +60,52 @@ describe('shop protocol approval and complete snapshots', () => {
     assert.deepEqual(await database.selectFrom('fetch_runs').select('id').execute(), []);
   });
 
+  test('obsolete list heads are cancelled before admission without touching live leases or shop health', async () => {
+    const sources = await database.insertInto('shops').values(['retired', null, null, 'catalog-json-v1'].map((protocol, index) => ({
+      name: 'Shop', platform: 'test', protocol, url: `https://timeout-${index}.example/`, enabled: true,
+    }))).returning('id').execute();
+    const runs = await database.insertInto('fetch_runs').values(sources.map(({ id }, index) => ({
+      shop_id: id, started_at: new Date(), available_at: new Date(index), status: 'queued' as const,
+    }))).returning('id').execute();
+    for (const index of [1, 2]) await database.updateTable('fetch_runs').set({
+      status: 'running', attempts: 1n, claimed_by: 'previous', claim_token: 'old',
+      lease_until: index === 1 ? new Date(0) : new Date(Date.now() + 60000),
+    }).where('id', '=', runs[index]!.id).execute();
+    const jobs = new JobsRepository(database);
+    const admitted: string[] = [];
+    jobs.setFetchAdmission(shop => { admitted.push(shop.url); return true; });
+    assert.equal((await jobs.claimNext('fetch_run', 'current', 60000))?.id, runs[3]!.id);
+    assert.deepEqual(admitted, ['https://timeout-3.example/']);
+    const rows = await database.selectFrom('fetch_runs').selectAll().orderBy('id').execute();
+    assert.deepEqual(rows.map(row => [row.status, row.attempts]), [
+      ['cancelled', 0n], ['cancelled', 1n], ['running', 1n], ['running', 1n],
+    ]);
+    for (const row of rows.slice(0, 2)) {
+      assert.ok(row.finished_at);
+      assert.deepEqual([row.claimed_by, row.claim_token, row.lease_until, row.error], [null, null, null, null]);
+    }
+    assert.equal(rows[2]!.claim_token, 'old');
+    assert.equal(await jobs.claimNext('fetch_run', 'next', 60000), null);
+    const health = await database.selectFrom('shops').select(['last_error', 'fetch_backoff_level']).execute();
+    assert.ok(health.every(shop => shop.last_error === null && shop.fetch_backoff_level === 0));
+  });
+
+  test('a list source unbound after claim is cancelled only by the current lease', async () => {
+    const shop = await shops.upsert({ name: 'Shop', platform: 'test', protocol: 'catalog-json-v1', url: 'https://timeout.example/', enabled: true });
+    await shops.enqueueRefresh([shop.id]);
+    const jobs = new JobsRepository(database);
+    const job = await jobs.claimNext('fetch_run', 'catalog-test', 120000);
+    assert.ok(job);
+    const unbound = await database.updateTable('shops').set({ protocol: null }).where('id', '=', shop.id).returningAll().executeTakeFirstOrThrow();
+    const handler = createCrawlerHandler(database, new ProductsRepository(database), { fetchFactory: () => assert.fail('unexpected request') });
+    await assert.rejects(handler({ ...job, row: { ...job.row, claim_token: 'stale' } }), /lease expired/);
+    await handler(job);
+    await jobs.complete('fetch_run', job.id, job.claimed_by, String(job.row.claim_token));
+    const row = await database.selectFrom('fetch_runs').select(['status', 'claim_token', 'error']).where('id', '=', job.id).executeTakeFirstOrThrow();
+    assert.deepEqual(row, { status: 'cancelled', claim_token: null, error: null });
+    assert.deepEqual(await shops.findById(shop.id), unbound);
+  });
+
   test('obsolete verification tasks are cancelled under the current lease without fetching', async () => {
     const shop = await shops.upsert({ name: 'Shop', platform: 'test', protocol: 'catalog-json-v1', url: 'https://shop.example/', enabled: true });
     await database.insertInto('fetch_runs').values({ shop_id: shop.id, started_at: new Date(), task_type: 'settlement', status: 'queued' }).execute();

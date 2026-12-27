@@ -90,7 +90,7 @@ describe('durable job queue leases', () => {
   });
 
   test('expired leases can be reclaimed and stale owners cannot overwrite them', async () => {
-    const shop = await database.insertInto('shops').values({ platform: 'lease', url: `https://lease-${Date.now()}.invalid`, name: 'lease' }).returning('id').executeTakeFirstOrThrow();
+    const shop = await database.insertInto('shops').values({ platform: 'lease', protocol: 'catalog-json-v1', url: `https://lease-${Date.now()}.invalid`, name: 'lease' }).returning('id').executeTakeFirstOrThrow();
     const task = await database.insertInto('fetch_runs').values({ shop_id: shop.id, started_at: new Date(), status: 'queued' }).returning('id').executeTakeFirstOrThrow();
     const first = await repository.claimNext('fetch_run', 'crashed-worker', 1);
     assert.ok(first);
@@ -151,7 +151,7 @@ describe('durable job queue leases', () => {
   test('same-worker fetch reclaim fences every transition and heartbeat by token', async () => {
     await database.updateTable('fetch_runs').set({ status: 'cancelled' }).where('status', 'in', ['running', 'queued']).execute();
     const shop = await database.insertInto('shops').values({
-      platform: 'claim-token', url: `https://claim-token-${Date.now()}.invalid`, name: 'claim-token',
+      platform: 'claim-token', protocol: 'catalog-json-v1', url: `https://claim-token-${Date.now()}.invalid`, name: 'claim-token',
     }).returning('id').executeTakeFirstOrThrow();
     const task = await database.insertInto('fetch_runs').values({
       shop_id: shop.id, started_at: new Date(), status: 'queued',
@@ -175,7 +175,7 @@ describe('durable job queue leases', () => {
   });
 
   test('legacy running rows with null lease are recoverable', async () => {
-    const shop = await database.insertInto('shops').values({ platform: 'legacy', url: `https://legacy-${Date.now()}.invalid`, name: 'legacy' }).returning('id').executeTakeFirstOrThrow();
+    const shop = await database.insertInto('shops').values({ platform: 'legacy', protocol: 'catalog-json-v1', url: `https://legacy-${Date.now()}.invalid`, name: 'legacy' }).returning('id').executeTakeFirstOrThrow();
     const task = await database.insertInto('fetch_runs').values({ shop_id: shop.id, started_at: new Date(), status: 'running', claimed_by: 'old-worker', lease_until: null }).returning('id').executeTakeFirstOrThrow();
     const claim = await repository.claimNext('fetch_run', 'new-worker', 5000);
     assert.equal(claim?.id, task.id);

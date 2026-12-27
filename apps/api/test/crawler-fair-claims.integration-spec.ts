@@ -6,6 +6,7 @@ import { Pool } from 'pg';
 import { migrateToLatest } from '../scripts/migrate.js';
 import { jsonb, type DatabaseSchema } from '../src/database/types.js';
 import { JobsRepository } from '../src/jobs/jobs.repository.js';
+import { ShopsRepository } from '../src/shops/shops.repository.js';
 
 describe('FIFO fetch claims', () => {
   let database: Kysely<DatabaseSchema>;
@@ -49,7 +50,7 @@ describe('FIFO fetch claims', () => {
 
   async function shop(url: string) {
     return (await database.insertInto('shops').values({
-      platform: 'test', url: `${url}/${randomUUID()}`, name: randomUUID(),
+      platform: 'test', protocol: 'catalog-json-v1', url: `${url}/${randomUUID()}`, name: randomUUID(),
     }).returning('id').executeTakeFirstOrThrow()).id;
   }
 
@@ -93,13 +94,14 @@ describe('FIFO fetch claims', () => {
     assert.equal((await repository.claimAvailable('fetch', 'later-worker', 30)).length, 0);
   });
 
-  test('default HTTP ports share a cap while non-default ports remain independent', async () => {
-    await burst('http://CAP.invalid:80', 3);
-    await burst('http://cap.invalid', 3);
-    const separate = await burst('http://cap.invalid:8080', 3);
-    const claims = await repository.claimAvailable('fetch', 'ports-worker', 30);
-    assert.equal(claims.length, 4);
-    assert.equal(claims.filter(claim => separate.some(row => row.id === claim.id)).length, 2);
+  test('invalid addresses cannot occupy a slot or return to the schedule with a known protocol', async () => {
+    for (const url of ['http://cap.invalid:80', 'https://cap.invalid:8080', 'https://user@cap.invalid']) {
+      await task(await shop(url));
+    }
+    assert.deepEqual(await repository.claimAvailable('fetch', 'ports-worker', 30), []);
+    const rows = await database.selectFrom('fetch_runs').select(['status', 'attempts']).execute();
+    assert.ok(rows.every(row => row.status === 'cancelled' && row.attempts === 0n));
+    assert.deepEqual(await new ShopsRepository(database).claimDueShops('scheduler', 3), []);
   });
 
   test('a shop cannot run list and settlement tasks together, including across claimers', async () => {
@@ -164,6 +166,17 @@ describe('FIFO fetch claims', () => {
     await assert.rejects(guarded.claimAvailable('fetch', 'closed-worker', 4), /redis unavailable/);
     assert.deepEqual(await database.selectFrom('fetch_runs').select(['status', 'attempts', 'claimed_by'])
       .where('id', '=', pending.id).executeTakeFirstOrThrow(), { status: 'queued', attempts: 0n, claimed_by: null });
+  });
+
+  test('a pending source rebind cannot lose its queued task', async () => {
+    const pending = await task(await shop('https://rebind.invalid'));
+    await database.updateTable('shops').set({ protocol: null }).where('id', '=', pending.shop_id).execute();
+    const ready = await task(await shop('https://ready.invalid'));
+    await database.transaction().execute(async transaction => {
+      await transaction.updateTable('shops').set({ protocol: 'catalog-json-v1' }).where('id', '=', pending.shop_id).execute();
+      assert.equal((await repository.claimNext('fetch_run', 'first', 30000))?.id, ready.id);
+    });
+    assert.equal((await repository.claimNext('fetch_run', 'second', 30000))?.id, pending.id);
   });
 
   test('locked heads are skipped without blocking claims on other shops', async () => {

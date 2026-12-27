@@ -39,7 +39,6 @@ export interface RunFetchFactoryOptions {
   readonly lookup?: QualityLookup;
 }
 
-/** Keep run affinity, but lease each request separately so only one recovery probe can run. */
 export function createRunFetchFactory(options: RunFetchFactoryOptions) {
   const redirectHints = new Map<string, RouteHint>();
   const pauseTarget = (host: string, lease?: ProxyLease) => lease?.pauseTarget?.(host, 5_000) ?? options.limiter.pause(host, 5_000);

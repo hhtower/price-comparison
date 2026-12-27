@@ -2,6 +2,10 @@ import { sql } from 'kysely';
 import type { ClaimedJob } from '../jobs/jobs.repository.js';
 import type { SettlementResult } from '../platforms/index.js';
 
+export const cancelledFetch = {
+  status: 'cancelled', finished_at: sql<Date>`now()`, claimed_by: null, claim_token: null, lease_until: null,
+} as const;
+
 export function crawlClaim(job: ClaimedJob, live = true) {
   return sql<boolean>`id = ${job.id} and status = 'running' and claimed_by = ${job.claimed_by}
     and attempts = ${job.attempts} and claim_token = ${String(job.row.claim_token)}
