@@ -31,6 +31,20 @@ function recoverableAnswer(error: unknown): boolean {
     'invalid_json', 'empty_content', 'output_size', 'explanation_schema', 'tool_requests',
   ].includes(reason));
 }
+function recoveryQuestion(reason: string) {
+  if (reason.startsWith('consultation_review_') || reason === 'consultation_unsafe_text') {
+    return '我没能核实这次回答。你最想确认的是哪一项？可以只问价格、期限或购买条件。';
+  }
+  if (reason === 'understanding_preference_as_requirement') {
+    return '哪些条件必须满足，哪些只是优先考虑？我会保留之前确认的条件。';
+  }
+  if (reason === 'understanding_requiredTags' || reason === 'understanding_tag_value') {
+    return '我没能确认这次的筛选条件。请分开说明期限、规格或保障要求，之前的条件会保留。';
+  }
+  if (['understanding_evidence_quote', 'understanding_requests', 'tool_requests', 'repeated_question'].includes(reason)) {
+    return '我没弄清这次要查什么。请说明商品和要调整的条件，其他要求我会保留。';
+  }
+}
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), 'utf8');
 const reviewBudgetMs = 15_000;
 type ModelInput = Record<string, unknown> & { userText: string; history?: Array<{ text: string; reply: { text: string } }> };
@@ -66,7 +80,7 @@ ${chat ? `answerScope是可选的单个对象，不是数组，只帮助解释�
 ${chat
   ? 'detail默认false，只有用户明确要求详细说明、完整条件或完整计算过程时才设true。普通解释、比较和追问也保持false，不因为“是什么”就展开长说明。'
   : '单纯查询数值、日期或状态用已有短答。recommend必须给出detail：用户只要找商品、列出推荐或按条件筛选报价时设false，程序会展示符合条件的报价和购买条件。用户要你帮忙选择、给出理由、解释、比较、分析或同时问其他问题时设true。其他意图需要详细说明、计算方法、统计口径或完整条件时也设true。'}knowledge是摘要，需要完整知识时请求knowledge；后续回答阶段提供相应依据。
-结构示例：{"intent":"recommend","patch":{},"evidence":[],"question":null,"options":[]}
+结构示例：{"intent":"recommend","detail":false,"patch":{},"evidence":[],"question":null,"options":[]}
 intent只能是：
 - quote：只询问价格或另一周期的报价。商品/平台保留为接下来的话题，其余patch仅用于本次查询，不修改已有预算和购买要求；不能把助手举例当成用户已确认的硬要求。
 - recommend：用户已给出可用于选购的用途、平台或商品。已有账号购买Plus代充即可查询，不强制追问预算、地区、支付方式或用途。
@@ -95,6 +109,7 @@ answer/explain必须patch={}、evidence=[]。提及类别、平台、期限不�
 变更与证据
 patch只允许purpose、platform、product、budget、requiredTags、preferences、membershipKinds、newcomer，只写用户本轮明确变更的字段，省略表示保留。不要为补齐字段添加null或空数组，不从常识推断购买要求，不静默删除已有硬要求。
 每个patch字段必须有本轮原文证据。evidence最多${ASSISTANT_LIMITS.evidenceEntriesMax}条，每条只有field和quote；field必须在patch中，quote必须是userText中非空、连续的原文片段，最多${ASSISTANT_LIMITS.userTextMaxChars}字符，不能用规范化值替代。patch={}时evidence=[]。
+“最好、优先、尽量”只表示偏好，不得据此新增或取消硬条件，也不能截短原话去掉这些限定词。偏好无法表达且影响筛选时，用clarify确认是否必须满足。
 用户回答上一个问题或纠正套餐时，结合history和needs更新相应字段，保留其他条件。明确的平台/商品优先于pagePlatform；购买商品不是用途，不用商品覆盖purpose。
 
 字段规则
@@ -119,7 +134,7 @@ subscription_warranty和usage_warranty仅用于AI会员，分别使用“质保 
 {"userText":"我喜欢便宜的，该买成品号还是代充？","needs":{"purpose":null,"platform":null,"budget":null,"requiredTags":[],"preferences":[]},"history":[{"text":"gpt plus价格走势","reply":{"text":"ChatGPT Plus的价格记录已查到。"}}]}
 </input>
 <output>
-{"intent":"recommend","patch":{"product":"ChatGPT Plus","platform":"openai","preferences":["lower_price"]},"evidence":[{"field":"product","quote":"该买"},{"field":"platform","quote":"该买"},{"field":"preferences","quote":"喜欢便宜的"}],"question":null,"options":[]}
+{"intent":"recommend","detail":${!chat},"patch":{"product":"ChatGPT Plus","platform":"openai","preferences":["lower_price"]},"evidence":[{"field":"product","quote":"该买"},{"field":"platform","quote":"该买"},{"field":"preferences","quote":"喜欢便宜的"}],"question":null,"options":[]}
 </output>
 </understanding_example>
 <understanding_example>
@@ -127,7 +142,7 @@ subscription_warranty和usage_warranty仅用于AI会员，分别使用“质保 
 {"userText":"我要ChatGPT Plus代充，必须一个月，便宜一点。","needs":{"purpose":"写代码","platform":null,"product":null,"budget":null,"requiredTags":[],"preferences":[]}}
 </input>
 <output>
-{"intent":"recommend","patch":{"platform":"openai","product":"ChatGPT Plus","membershipKinds":["top_up","top_up_half_price"],"requiredTags":[{"name":"duration","value":30}],"preferences":["lower_price"]},"evidence":[{"field":"platform","quote":"ChatGPT Plus"},{"field":"product","quote":"ChatGPT Plus"},{"field":"membershipKinds","quote":"代充"},{"field":"requiredTags","quote":"必须一个月"},{"field":"preferences","quote":"便宜一点"}],"question":null,"options":[]}
+{"intent":"recommend","detail":false,"patch":{"platform":"openai","product":"ChatGPT Plus","membershipKinds":["top_up","top_up_half_price"],"requiredTags":[{"name":"duration","value":30}],"preferences":["lower_price"]},"evidence":[{"field":"platform","quote":"ChatGPT Plus"},{"field":"product","quote":"ChatGPT Plus"},{"field":"membershipKinds","quote":"代充"},{"field":"requiredTags","quote":"必须一个月"},{"field":"preferences","quote":"便宜一点"}],"question":null,"options":[]}
 </output>
 </understanding_example>
 <understanding_example>
@@ -135,7 +150,7 @@ subscription_warranty和usage_warranty仅用于AI会员，分别使用“质保 
 {"userText":"取消期限要求，也取消所有偏好。","needs":{"purpose":"写代码","platform":"openai","product":"ChatGPT Plus","budget":null,"requiredTags":[{"name":"duration","value":30}],"preferences":["lower_price"]}}
 </input>
 <output>
-{"intent":"recommend","patch":{"requiredTags":[],"preferences":[]},"evidence":[{"field":"requiredTags","quote":"取消期限要求"},{"field":"preferences","quote":"取消所有偏好"}],"question":null,"options":[]}
+{"intent":"recommend","detail":false,"patch":{"requiredTags":[],"preferences":[]},"evidence":[{"field":"requiredTags","quote":"取消期限要求"},{"field":"preferences","quote":"取消所有偏好"}],"question":null,"options":[]}
 </output>
 </understanding_example>
 <understanding_example>
@@ -143,7 +158,7 @@ subscription_warranty和usage_warranty仅用于AI会员，分别使用“质保 
 {"userText":"我已有账号，想找 ChatGPT Plus 一个月代充","needs":{"purpose":null,"platform":null,"product":null,"budget":null,"requiredTags":[],"preferences":[]}}
 </input>
 <output>
-{"intent":"recommend","patch":{"platform":"openai","product":"ChatGPT Plus","membershipKinds":["top_up","top_up_half_price"],"requiredTags":[{"name":"duration","value":30}]},"evidence":[{"field":"platform","quote":"ChatGPT Plus"},{"field":"product","quote":"ChatGPT Plus"},{"field":"membershipKinds","quote":"代充"},{"field":"requiredTags","quote":"一个月"}],"question":null,"options":[]}
+{"intent":"recommend","detail":false,"patch":{"platform":"openai","product":"ChatGPT Plus","membershipKinds":["top_up","top_up_half_price"],"requiredTags":[{"name":"duration","value":30}]},"evidence":[{"field":"platform","quote":"ChatGPT Plus"},{"field":"product","quote":"ChatGPT Plus"},{"field":"membershipKinds","quote":"代充"},{"field":"requiredTags","quote":"一个月"}],"question":null,"options":[]}
 </output>
 </understanding_example>
 <understanding_example>
@@ -151,7 +166,7 @@ subscription_warranty和usage_warranty仅用于AI会员，分别使用“质保 
 {"userText":"关闭新手，查看全部类别","needs":{"purpose":null,"platform":"openai","product":"ChatGPT Plus","budget":null,"requiredTags":[{"name":"duration","value":30}],"preferences":[],"membershipKinds":["top_up"],"newcomer":true}}
 </input>
 <output>
-{"intent":"recommend","patch":{"membershipKinds":null,"newcomer":false},"evidence":[{"field":"membershipKinds","quote":"查看全部类别"},{"field":"newcomer","quote":"关闭新手"}],"question":null,"options":[]}
+{"intent":"recommend","detail":false,"patch":{"membershipKinds":null,"newcomer":false},"evidence":[{"field":"membershipKinds","quote":"查看全部类别"},{"field":"newcomer","quote":"关闭新手"}],"question":null,"options":[]}
 </output>
 </understanding_example>
 <understanding_example>
@@ -159,7 +174,7 @@ subscription_warranty和usage_warranty仅用于AI会员，分别使用“质保 
 {"userText":"不要半价资格代充，其他条件不变","needs":{"purpose":null,"platform":"openai","product":"ChatGPT Plus","budget":null,"requiredTags":[],"preferences":[],"membershipKinds":["account","top_up","top_up_half_price"]}}
 </input>
 <output>
-{"intent":"recommend","patch":{"membershipKinds":["account","top_up"]},"evidence":[{"field":"membershipKinds","quote":"不要半价资格代充"}],"question":null,"options":[]}
+{"intent":"recommend","detail":false,"patch":{"membershipKinds":["account","top_up"]},"evidence":[{"field":"membershipKinds","quote":"不要半价资格代充"}],"question":null,"options":[]}
 </output>
 </understanding_example>`;
 
@@ -694,15 +709,9 @@ export class AssistantService {
     } catch (error) {
       signal.throwIfAborted();
       const reason = error instanceof Error && error.message === 'MODEL_INVALID_RESPONSE' && Reflect.get(error, 'validationReason');
-      if (typeof reason === 'string' && (reason.startsWith('consultation_review_')
-          || ['understanding_evidence_quote', 'understanding_requiredTags', 'understanding_tag_value',
-            'understanding_requests', 'tool_requests', 'repeated_question'].includes(reason))) {
+      const question = typeof reason === 'string' && recoveryQuestion(reason);
+      if (question) {
         await reportValidation(error, true);
-        const question = reason.startsWith('consultation_review_')
-          ? '我没能核实这次回答。你最想确认的是哪一项？可以只问价格、期限或购买条件。'
-          : reason === 'understanding_requiredTags' || reason === 'understanding_tag_value'
-            ? '我没能确认这次的筛选条件。请分开说明期限、规格或保障要求，之前的条件会保留。'
-            : '我没弄清这次要查什么。请说明商品和要调整的条件，其他要求我会保留。';
         return await complete(this.reply('question', question, persistedNeeds(context.needs).needs));
       }
       await reportValidation(error);

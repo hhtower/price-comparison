@@ -534,6 +534,22 @@ test('completed invalid consultation returns only the queried facts without anot
   assert.doesNotMatch(state.logs.join(''), /9999|private-model-text|本站有多少/u);
 });
 
+test('unsafe prose without query results returns a fixed question without reviewing or saving the draft', async () => {
+  const draft = { answer: { text: '请查看 https://private-model-text.invalid', evidenceIds: [] } };
+  const plan = { intent: 'answer', patch: {}, evidence: [], question: null, options: [] };
+  for (const [mode, outputs] of [['assistant', [draft]], ['assistant', [plan, draft]], ['chat', [plan, draft]]] as const) {
+    const state = harness([...outputs], '能解释下吗？', emptyShoppingNeeds(), {}, [], undefined, undefined, mode);
+    await state.run();
+    assert.equal(state.saved!.kind, 'question');
+    assert.match(state.saved!.text, /核实/u);
+    assert.equal(state.reviewCalls, 0);
+    assert.doesNotMatch(JSON.stringify([state.saved, state.logs]), /private-model-text/u);
+    const event = JSON.parse(state.logs[0]!);
+    assert.equal(event.validationReason, 'consultation_unsafe_text');
+    assert.equal(event.recovered, true);
+  }
+});
+
 test('invalid casual answers cannot use unrelated guide facts as a successful fallback', async () => {
   const state = harness([
     { intent: 'answer', patch: {}, evidence: [], question: null, options: [] },
@@ -668,6 +684,19 @@ test('invalid recommendation selection falls back to admitted quotes without kee
   assert.equal(state.saved!.cards[0]!.price, fixture.offer.price);
   assert.doesNotMatch(JSON.stringify(state.saved), /private-model-text|fake/u);
   assert.equal(JSON.parse(state.logs[0]!).recovered, true);
+});
+
+test('unsafe recommendation prose keeps only admitted quotes', async () => {
+  const fixture = shoppingFixture();
+  const state = harness([
+    { intent: 'recommend', detail: true, patch: {}, evidence: [], question: null, options: [] },
+    { answer: { text: '查看 {{private-model-text}}', evidenceIds: [] } },
+  ], '帮我选一个', fixture.needs, fixture.catalog);
+  await state.run();
+  assert.equal(state.saved!.cards[0]!.productId, fixture.offer.productId);
+  assert.doesNotMatch(JSON.stringify(state.saved), /private-model-text/u);
+  assert.equal(state.reviewCalls, 0);
+  assert.equal(JSON.parse(state.logs[0]!).validationReason, 'consultation_unsafe_text');
 });
 
 test('an explicit web shortlist only renders admitted offers without requesting prose or review', async () => {
@@ -1694,9 +1723,10 @@ test('understanding prompt examples validate evidence and preserve or explicitly
   }
   const examples = [...state.prompts[0]!.matchAll(/<understanding_example>\s*<input>([\s\S]*?)<\/input>\s*<output>([\s\S]*?)<\/output>\s*<\/understanding_example>/gu)];
   assert.equal(examples.length, 6);
-  const [continued, ...needs] = examples.map(example => {
+  const [continued, ...needs] = examples.map((example, index) => {
     const input = JSON.parse(example[1]!);
     const understanding = parseUnderstanding(JSON.parse(example[2]!), input.userText);
+    assert.equal(understanding.detail, index === 0);
     return applyNeedsPatch(input.needs, understanding.patch);
   });
   assert.deepEqual(continued, { purpose: null, platform: 'openai', product: 'ChatGPT Plus', budget: null,
@@ -2704,20 +2734,6 @@ test('statistics use catalog totals without inheriting the previous shopping bud
   assert.equal(state.generationCalls, 1);
 });
 
-test('consultation validates answer references before committing any output', async () => {
-  for (const answer of [
-    { text: '有{{missing}}条报价', evidenceIds: ['missing'] },
-    { text: '参考 https://untrusted.invalid', evidenceIds: [] },
-  ]) {
-    const state = harness([
-      { intent: 'answer', patch: {}, evidence: [], question: null, options: [] }, { answer },
-    ], '介绍一下本站');
-    await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
-    assert.equal(state.saved, null);
-    assert.equal(state.generationCalls, 2);
-  }
-});
-
 test('a page filter is context for consultation, not a permanent purchase constraint', async () => {
   const state = harness([
     { intent: 'answer', patch: {}, evidence: [], question: null, options: [] },
@@ -2939,6 +2955,23 @@ test('purpose-only requests without supporting product evidence continue with a 
     assert.match(state.saved?.text ?? '', /平台|套餐/u);
     assert.ok(state.saved!.options.length > 0, 'the user can select a concrete next step');
   }
+});
+
+test('a preference mistaken for a requirement asks once and discards the entire patch', async () => {
+  const needs: ShoppingNeeds = { ...emptyShoppingNeeds(), budget: { amount: '80', currency: 'CNY', basis: 'purchase' } };
+  const state = harness([{
+    intent: 'recommend', patch: { platform: 'openai', budget: null },
+    evidence: [{ field: 'platform', quote: 'ChatGPT' }, { field: 'budget', quote: '便宜一点' }],
+    question: null, options: [],
+  }], 'ChatGPT，便宜一点', needs);
+  await state.run();
+  assert.equal(state.saved!.kind, 'question');
+  assert.match(state.saved!.text, /必须.*优先/u);
+  assert.deepEqual(state.saved!.needs, needs);
+  assert.equal(state.calls, 1);
+  const event = JSON.parse(state.logs[0]!);
+  assert.equal(event.validationReason, 'understanding_preference_as_requirement');
+  assert.equal(event.recovered, true);
 });
 
 test('invalid understanding fails without pretending the user needs to answer another question', async () => {

@@ -159,7 +159,7 @@ test('fragmented JSON is aggregated by shared transport and committed once only 
     const examples = [...request.messages[0].content.matchAll(/<output>\s*([\s\S]*?)<\/output>/gu)];
     assert.equal(examples.length, 6);
     for (const example of examples) {
-      assert.deepEqual(Object.keys(JSON.parse(example[1]!)).sort(), ['evidence', 'intent', 'options', 'patch', 'question']);
+      assert.deepEqual(Object.keys(JSON.parse(example[1]!)).sort(), ['detail', 'evidence', 'intent', 'options', 'patch', 'question']);
     }
     const context = JSON.parse(request.messages.at(-2).content);
     assert.equal(Object.hasOwn(context, 'userText'), false);
@@ -1145,7 +1145,6 @@ for (const [label, response, reason] of [
   ['complete factIds with truncated stream', '{"answer":{"factIds":["d1"]}}', 'length'],
   ['mixed factIds and text', '{"answer":{"factIds":["d1"],"text":"private-model-text"}}', 'stop'],
   ['mixed factIds and prose evidence', '{"answer":{"factIds":["d1"],"text":"private-model-text","evidenceIds":["d1"]}}', 'stop'],
-  ['legacy inline placeholder', '{"answer":{"text":"{{d1}}","evidenceIds":["d1"]}}', 'stop'],
 ] as const) {
   test(`consultation ${label} never saves a partial explanation`, async () => {
     const state = fixture(async (_url, init) => {
@@ -1160,6 +1159,20 @@ for (const [label, response, reason] of [
     assert.doesNotMatch(state.logs.join(''), /private-model-text/u);
   });
 }
+
+test('consultation with a fragmented legacy placeholder commits only one safe question', async () => {
+  const state = fixture(async (_url, init) => {
+    const input = JSON.parse(JSON.parse(String(init?.body)).messages.at(-2).content);
+    return input.facts ? stream(['{"answer":{"text":"{', '{d1}}","evidenceIds":["d1"]}}']) : stream([consultation]);
+  });
+  await state.run();
+  assert.equal(state.requests, 2);
+  assert.equal(state.finishes, 2);
+  assert.equal(state.committed, 1);
+  assert.equal(state.saved?.kind, 'question');
+  assert.doesNotMatch(JSON.stringify(state.saved), /\{\{d1/u);
+  assert.equal(JSON.parse(state.logs[0]!).validationReason, 'consultation_unsafe_text');
+});
 
 for (const encoded of [false, true]) {
   test(`completed ordinary consultation accepts ${encoded ? 'a JSON string' : 'plain text'} without forcing a reply object`, async () => {
