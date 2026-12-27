@@ -67,6 +67,20 @@ describe('FIFO fetch claims', () => {
     return rows;
   }
 
+  test('a shared claim budget avoids candidate admission at capacity and releases expired leases', async () => {
+    await burst('https://a.invalid', 3);
+    const limited = new JobsRepository(database);
+    let admissions = 0;
+    limited.setFetchAdmission(() => { admissions++; return true; }, { claimLimit: () => 1 });
+    const claims = await limited.claimAvailable('fetch', 'first', 3);
+    assert.equal(claims.length, 1);
+    admissions = 0;
+    assert.deepEqual(await limited.claimAvailable('fetch', 'second', 3), []);
+    assert.equal(admissions, 0);
+    await database.updateTable('fetch_runs').set({ lease_until: new Date(0) }).where('id', '=', claims[0]!.id).execute();
+    assert.equal((await limited.claimAvailable('fetch', 'second', 3)).length, 1);
+  });
+
   test('old host-A bursts cannot exclude host B or fill all 30 slots', async () => {
     const older = await burst('https://a.invalid', 35);
     const newer = await burst('https://b.invalid', 3, 'list', 30_000);

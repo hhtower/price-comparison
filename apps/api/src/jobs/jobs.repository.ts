@@ -22,6 +22,7 @@ import { refreshAdapter } from '../shops/refresh-source.js';
 
 export type FetchAdmission = (shop: Pick<Shop, 'url' | 'protocol'>, adapter: PlatformAdapter) => boolean | number;
 export interface FetchPolicy {
+  claimLimit?(): number;
   readPausedHosts?(): Promise<ReadonlyMap<string, number>>;
   fields?: typeof fetchFields;
   select?: typeof selectFetchTasks;
@@ -65,6 +66,8 @@ async function fetchClaimIds(transaction: Transaction<DatabaseSchema>, limit: nu
     from fetch_runs q join shops s on s.id = q.shop_id
     where q.status = 'running' and q.lease_until > now()
   `.execute(transaction)).rows;
+  const remaining = Math.min(limit, (policy?.claimLimit?.() ?? Infinity) - running.length);
+  if (!Number.isSafeInteger(remaining) || remaining < 1) return [];
   const obsolete: bigint[] = [];
   const candidates = (await sql<{
     id: bigint; shop_id: bigint; url: string; protocol: string | null;
@@ -113,7 +116,7 @@ async function fetchClaimIds(transaction: Transaction<DatabaseSchema>, limit: nu
         as pause(id, until_at) where q.id = pause.id`.execute(transaction);
   }
   return (policy?.select ?? selectFetchTasks)(candidates.filter(row => !pausedHosts.has(row.host)),
-    running.map(row => ({ ...row, host: fetchHost(row.url) })), limit, policy);
+    running.map(row => ({ ...row, host: fetchHost(row.url) })), remaining, policy);
 }
 
 function fetchHost(url: string): string {

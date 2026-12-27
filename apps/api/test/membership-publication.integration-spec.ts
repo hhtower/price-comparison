@@ -798,15 +798,11 @@ test('identical crawler evidence with captured shop text preserves published mem
   await db.insertInto('product_tags').values(tagRows({ product_id: before.id, name: 'delivery', value: 'account' })).execute();
   const input = { shopId: before.shop_id, externalId: before.external_id, name: before.name, spec: before.spec,
     normalizedKey: before.normalized_key, url: before.url, sourceData };
-  const change = await db.transaction().execute(async tx => {
-    const result = await new ProductsRepository(db).upsertFetchedProducts(tx, [input]);
-    // Match the crawler's same-transaction restoration of separately captured rating text.
-    await tx.updateTable('products').set({ source_data: jsonb(sourceData) }).where('id', '=', before.id).execute();
-    return result;
-  });
+  const change = await db.transaction().execute(tx => new ProductsRepository(db).upsertFetchedProducts(tx, [input]));
   assert.deepEqual(change.changedProducts, []);
   assert.deepEqual(change.unchangedProducts, [before.id]);
   const after = await db.selectFrom('products').selectAll().where('id', '=', before.id).executeTakeFirstOrThrow();
+  assert.deepEqual(after.source_data, sourceData);
   assert.equal(after.content_version, before.content_version);
   assert.equal(after.standardization_revision, before.standardization_revision);
   assert.deepEqual(after.membership_features, before.membership_features);

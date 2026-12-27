@@ -80,38 +80,59 @@ function fetchedEvidence(input: FetchedProduct) {
   const sourceName = input.sourceName || input.name;
   const normalized = normalizeProductEvidence({ ...input, sourceData: input.description === undefined ? input.sourceData
     : { ...(input.sourceData ?? {}) as Record<string, JsonValue>, evidence: input.description } });
-  return { sourceName, normalized, fingerprint: productContentFingerprint({ ...input, name: sourceName, description: input.description }) };
+  const rating = (input.sourceData as Record<string, JsonValue> | undefined)?.ratingText;
+  return { input, sourceName, normalized, fingerprint: productContentFingerprint({ ...input, name: sourceName }),
+    data: rating ? { ...normalized.sourceData, ratingText: rating } : normalized.sourceData };
 }
 
-export function prepareQuoteSnapshot(inputs: readonly FetchedProduct[]) {
-  const byExternal = new Map(inputs.map(input => {
-    const { sourceName, normalized, fingerprint } = fetchedEvidence(input);
-    const rating = (input.sourceData as Record<string, JsonValue> | undefined)?.ratingText;
-    const data = rating ? { ...normalized.sourceData, ratingText: rating } : normalized.sourceData;
-    return [input.externalId, { input, sourceName, normalized, fingerprint, data }] as const;
-  }));
-  if (inputs.length && byExternal.size === inputs.length) return byExternal;
+export function prepareCrawlSnapshot(inputs: readonly FetchedProduct[]) {
+  const prepared = new Map(inputs.map(input => [input.externalId, fetchedEvidence(input)]));
+  if (prepared.size !== inputs.length) throw new Error('duplicate product key in snapshot');
+  return prepared;
 }
 
-export async function matchQuoteSnapshot(tx: Transaction<DatabaseSchema>, shopId: bigint,
-  byExternal: NonNullable<ReturnType<typeof prepareQuoteSnapshot>>) {
-  await sql`savepoint quote_snapshot`.execute(tx);
-  const rows = await tx.selectFrom('products as p').select(['id', 'external_id', 'name', 'spec', 'source_category',
-    'source_name', 'source_description', 'source_data', 'content_fingerprint', 'normalized_key', 'url', 'image_url',
-    hasBlockingProductNameDeletion('p', true).as('blocked')])
-    .where('shop_id', '=', shopId).where('deleted_at', 'is', null).orderBy('id').forNoKeyUpdate().execute();
-  const matches = rows.length === byExternal.size && rows.every(row => {
-    const expected = byExternal.get(row.external_id);
-    if (!expected || row.blocked) return false;
-    const { input, sourceName, normalized, fingerprint, data } = expected;
-    return input.shopId === shopId && row.source_name === sourceName && row.source_description === (input.description ?? '')
-      && row.normalized_key === input.normalizedKey && row.url === input.url && row.image_url === (input.imageUrl ?? null)
-      && row.name === normalized.name && row.spec === normalized.spec && row.source_category === normalized.sourceCategory
-      && row.content_fingerprint === fingerprint && isDeepStrictEqual(row.source_data, data);
-  });
-  if (!matches) await sql`rollback to savepoint quote_snapshot`.execute(tx);
-  await sql`release savepoint quote_snapshot`.execute(tx);
-  if (matches) return new Map(rows.map(row => [productMapKey(shopId, row.external_id), row.id]));
+type FetchedUpdate = {
+  id: bigint; normalizedKey: string; url: string; imageUrl: string | null;
+  name: string; spec: string; sourceCategory: string; sourceData: JsonValue;
+  sourceName: string; description: string; fingerprint: string; changed: boolean;
+};
+
+function fetchedUpdate(previous: Pick<Product, 'id' | 'source_name' | 'source_description' | 'normalized_key' | 'url' | 'image_url'
+  | 'name' | 'spec' | 'source_category' | 'source_data' | 'content_fingerprint'>, evidence: ReturnType<typeof fetchedEvidence>) {
+  const { input, sourceName, normalized, fingerprint, data } = evidence;
+  const changed = previous.content_fingerprint !== fingerprint;
+  if (!changed && previous.source_name === sourceName && previous.source_description === (input.description ?? '')
+    && previous.normalized_key === input.normalizedKey && previous.url === input.url && previous.image_url === (input.imageUrl ?? null)
+    && previous.name === normalized.name && previous.spec === normalized.spec && previous.source_category === normalized.sourceCategory
+    && isDeepStrictEqual(previous.source_data, data)) return;
+  return { id: previous.id, normalizedKey: input.normalizedKey, url: input.url, imageUrl: input.imageUrl ?? null,
+    name: normalized.name, spec: normalized.spec, sourceCategory: normalized.sourceCategory,
+    sourceData: data as JsonValue, sourceName, description: input.description ?? '', fingerprint, changed };
+}
+
+async function writeFetchedUpdates(transaction: Kysely<DatabaseSchema>, updates: FetchedUpdate[]) {
+  for (let start = 0; start < updates.length; start += 500) {
+    const values = updates.slice(start, start + 500).map(row => sql`(
+      ${row.id}::bigint, ${row.normalizedKey}, ${row.url}, ${row.imageUrl},
+      ${row.name}, ${row.spec}, ${row.sourceCategory}, ${JSON.stringify(row.sourceData)}::jsonb,
+      ${row.sourceName}, ${row.description}, ${row.fingerprint}, ${row.changed}::boolean
+    )`);
+    await sql`update products as p set
+      normalized_key = v.normalized_key, url = v.url, image_url = v.image_url,
+      updated_at = clock_timestamp(),
+      name = v.name, spec = v.spec, source_category = v.source_category, source_data = v.source_data,
+      source_name = v.source_name, source_description = v.source_description,
+      content_fingerprint = v.fingerprint,
+      content_version = case when v.changed then p.content_version + 1 else p.content_version end,
+      content_changed_at = case when v.changed then clock_timestamp() else p.content_changed_at end,
+      membership_features = case when v.changed then null else p.membership_features end,
+      text_review = case when v.changed then null else p.text_review end,
+      standardization_revision = case when v.changed then p.standardization_revision + 1 else p.standardization_revision end
+    from (values ${sql.join(values)}) as v(
+      id, normalized_key, url, image_url, name, spec, source_category, source_data,
+      source_name, source_description, fingerprint, changed
+    ) where p.id = v.id`.execute(transaction);
+  }
 }
 
 @Injectable()
@@ -134,6 +155,59 @@ export class ProductsRepository {
   }
 
   /** Upsert crawler rows against one caller-owned transaction and classify content changes. */
+  async persistCrawlSnapshot(transaction: Transaction<DatabaseSchema>, shopId: bigint,
+    snapshot: ReturnType<typeof prepareCrawlSnapshot>, blocked: ReadonlySet<string>, partial: boolean) {
+    for (const [externalId, { input }] of snapshot) {
+      if (input.shopId !== shopId || input.externalId !== externalId) throw new Error('mismatched crawl snapshot');
+    }
+    const prior = await transaction.selectFrom('products as p').select(['id', 'external_id', 'name', 'deleted_at', 'content_fingerprint',
+      hasBlockingProductNameDeletion('p', true).as('blocked')]).where('shop_id', '=', shopId)
+      .where(eb => eb.or([...(partial ? [] : [eb('deleted_at', 'is', null)]),
+        sql<boolean>`external_id = any(${[...snapshot.keys(), ...blocked]}::text[])`])).execute();
+    const stable = new Map<bigint, string>();
+    const touched = new Set(snapshot.keys());
+    const locked: bigint[] = [], retired: bigint[] = [], missing: bigint[] = [];
+    for (const row of prior) {
+      const expected = snapshot.get(row.external_id);
+      if (expected && !row.deleted_at && !row.blocked && !blocked.has(row.external_id)
+        && row.name === expected.normalized.name && row.content_fingerprint === expected.fingerprint) {
+        stable.set(row.id, row.external_id);
+        touched.delete(row.external_id);
+      } else {
+        locked.push(row.id);
+        if (blocked.has(row.external_id)) retired.push(row.id);
+        else if (!expected && !partial && !row.deleted_at) missing.push(row.id);
+      }
+    }
+    const changed = [...touched].map(key => snapshot.get(key)!);
+    await lockProductRowNames(transaction, locked, changed.flatMap(row => [row.input.name, row.normalized.name]));
+    await softDeleteProductNames(transaction, retired, 'order_blocked');
+    const productIds = new Map<string, bigint>();
+    if (stable.size) {
+      const rows = await transaction.selectFrom('products as p').select(['id', 'external_id', 'name', 'spec', 'source_category',
+        'source_name', 'source_description', 'source_data', 'content_fingerprint', 'normalized_key', 'url', 'image_url',
+        hasBlockingProductNameDeletion('p', true).as('blocked')]).where('shop_id', '=', shopId).where('deleted_at', 'is', null)
+        .where(sql<boolean>`p.id = any(${[...stable.keys()].map(String)}::bigint[])`).orderBy('id').forNoKeyUpdate().execute();
+      const updates: FetchedUpdate[] = [];
+      if (rows.length !== stable.size) throw new DomainConflictError('PRODUCT_NAME_CHANGED', '商品状态刚刚发生变化，请重试');
+      for (const row of rows) {
+        const expected = snapshot.get(row.external_id);
+        if (!expected || stable.get(row.id) !== row.external_id || row.blocked || row.name !== expected.normalized.name
+          || row.content_fingerprint !== expected.fingerprint) {
+          throw new DomainConflictError('PRODUCT_NAME_CHANGED', '商品状态刚刚发生变化，请重试');
+        }
+        productIds.set(productMapKey(shopId, row.external_id), row.id);
+        const update = fetchedUpdate(row, expected);
+        if (update) updates.push(update);
+      }
+      await writeFetchedUpdates(transaction, updates);
+    }
+    const changes = await this.upsertFetchedProducts(transaction, changed.map(row => row.input));
+    await softDeleteProductNames(transaction, missing, 'crawler_missing');
+    for (const [key, id] of changes.productIds) productIds.set(key, id);
+    return { productIds, changedProducts: changes.changedProducts, restoredProducts: changes.restoredProducts };
+  }
+
   async upsertFetchedProducts(
     transaction: Kysely<DatabaseSchema>,
     rows: readonly FetchedProduct[],
@@ -158,11 +232,7 @@ export class ProductsRepository {
         .orderBy('product_id').orderBy('captured_at', 'desc').orderBy('id', 'desc').execute();
       offers.forEach(offer => latestOffers.set(offer.product_id, offer));
     }
-    const updates: Array<{
-      id: bigint; normalizedKey: string; url: string; imageUrl: string | null;
-      name: string; spec: string; sourceCategory: string; sourceData: JsonValue;
-      sourceName: string; description: string; fingerprint: string; changed: boolean;
-    }> = [];
+    const updates: FetchedUpdate[] = [];
     for (const row of orderedRows) {
       const key = productMapKey(row.shopId, row.externalId);
       const inserted = created.get(key);
@@ -172,9 +242,9 @@ export class ProductsRepository {
         continue;
       }
       const previous = existing.get(key)!;
-      const { sourceName, normalized, fingerprint } = fetchedEvidence(row);
+      const evidence = fetchedEvidence(row);
       const id = previous.id;
-      const changed = previous.content_fingerprint !== fingerprint;
+      const changed = previous.content_fingerprint !== evidence.fingerprint;
       const current = latestOffers.get(id);
       const quoteChanged = (row.price !== undefined || row.stockAvailable !== undefined)
         && (!current || (row.price !== undefined && String(current.price) !== String(row.price))
@@ -184,35 +254,11 @@ export class ProductsRepository {
         invalidated.push(previous);
       } else if (quoteChanged) quoteOnlyProducts.push(id);
       else unchangedProducts.push(id);
-      updates.push({
-        id, normalizedKey: row.normalizedKey, url: row.url, imageUrl: row.imageUrl ?? null,
-        name: normalized.name, spec: normalized.spec, sourceCategory: normalized.sourceCategory,
-        sourceData: normalized.sourceData as JsonValue, sourceName, description: row.description ?? '', fingerprint, changed,
-      });
+      const update = fetchedUpdate(previous, evidence);
+      if (update) updates.push(update);
       ids.set(key, id);
     }
-    for (let start = 0; start < updates.length; start += 500) {
-      const values = updates.slice(start, start + 500).map(row => sql`(
-        ${row.id}::bigint, ${row.normalizedKey}, ${row.url}, ${row.imageUrl},
-        ${row.name}, ${row.spec}, ${row.sourceCategory}, ${JSON.stringify(row.sourceData)}::jsonb,
-        ${row.sourceName}, ${row.description}, ${row.fingerprint}, ${row.changed}::boolean
-      )`);
-      await sql`update products as p set
-        normalized_key = v.normalized_key, url = v.url, image_url = v.image_url,
-        updated_at = clock_timestamp(),
-        name = v.name, spec = v.spec, source_category = v.source_category, source_data = v.source_data,
-        source_name = v.source_name, source_description = v.source_description,
-        content_fingerprint = v.fingerprint,
-        content_version = case when v.changed then p.content_version + 1 else p.content_version end,
-        content_changed_at = case when v.changed then clock_timestamp() else p.content_changed_at end,
-        membership_features = case when v.changed then null else p.membership_features end,
-        text_review = case when v.changed then null else p.text_review end,
-        standardization_revision = case when v.changed then p.standardization_revision + 1 else p.standardization_revision end
-      from (values ${sql.join(values)}) as v(
-        id, normalized_key, url, image_url, name, spec, source_category, source_data,
-        source_name, source_description, fingerprint, changed
-      ) where p.id = v.id`.execute(transaction);
-    }
+    await writeFetchedUpdates(transaction, updates);
     await clearStandardizationData(transaction, invalidated);
     await propagateDeletedProductNames(transaction, orderedRows.map(row => row.name));
     const restoredProducts = await restoreCrawlerProducts(transaction, [...ids.values()]);

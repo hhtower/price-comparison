@@ -281,6 +281,28 @@ describe('shop protocol approval and complete snapshots', () => {
     assert.equal((await read()).name, 'Renamed');
   });
 
+  test('mixed snapshots lock only changed names and preserve the other products', async () => {
+    const crawl = (name: string) => crawlBoundShop(async () => Response.json(feedPage({ total: 2,
+      items: [feedItem(), feedItem({ id: 'second', name, url: 'https://shop.example/products/2' })] })));
+    await crawl('Original');
+    await crawl('Original');
+    const read = () => database.selectFrom('products').select(['name', sql<string>`xmin::text`.as('version')])
+      .where('name', '=', feedItem().name).executeTakeFirstOrThrow();
+    const before = await read();
+    const blocker = await admin.connect();
+    try {
+      await blocker.query('begin');
+      await blocker.query(`select pg_advisory_xact_lock(hashtextextended('product-name:' || lower($1), 0))`, [before.name]);
+      const timer = setTimeout(() => void blocker.query('rollback'), 2500);
+      try {
+        await crawl('Renamed');
+        assert.deepEqual(await read(), before);
+        assert.equal((await blocker.query(`select count(*)::int as count from pg_locks where pid=pg_backend_pid() and locktype='advisory'`)).rows[0].count, 1);
+      } finally { clearTimeout(timer); }
+    } finally { await blocker.query('rollback'); blocker.release(); }
+    assert.ok(await database.selectFrom('products').select('id').where('name', '=', 'Renamed').executeTakeFirst());
+  });
+
   test('merchant keys remain encrypted through submission, approval and revocation', async t => {
     const previous = process.env.CRAWLER_KEY_ENCRYPTION_KEY;
     process.env.CRAWLER_KEY_ENCRYPTION_KEY = '7'.repeat(64);

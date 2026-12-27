@@ -745,6 +745,19 @@ describe('catalog SQL read model', () => {
     assert.notDeepEqual(await version(), before);
   });
 
+  test('shop rating backlog batches different shops and acknowledges duplicate events together', async () => {
+    const other = await database.insertInto('shops').values({ platform: 'alpha', name: 'Other',
+      url: 'https://other-shop.example/', enabled: true }).returning('id').executeTakeFirstOrThrow();
+    await publishChanges();
+    await sql`delete from catalog_shop_ratings`.execute(database);
+    await sql`insert into catalog_projection_changes (shop_id) values (${shopOne}), (${shopOne}), (${other.id})`.execute(database);
+    await sql`insert into catalog_projection_changes (standard_product_id) values (${standardOne})`.execute(database);
+    assert.ok(await publishNextCatalogChange(database, Date.now(), undefined, true));
+    assert.equal((await sql`select * from catalog_shop_ratings`.execute(database)).rows.length, 2);
+    assert.deepEqual((await sql`select standard_product_id from catalog_projection_changes`.execute(database)).rows,
+      [{ standard_product_id: standardOne }]);
+  });
+
   test('initial catalog publication does not wait for the shop rating backlog', async () => {
     await sql`delete from catalog_read_shop_totals`.execute(database);
     await sql`delete from catalog_shop_ratings`.execute(database);

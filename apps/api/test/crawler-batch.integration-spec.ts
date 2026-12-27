@@ -2,11 +2,11 @@ import { tagRows } from './tag-fixtures.js';
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { Kysely, PostgresDialect, type KyselyPlugin } from 'kysely';
+import { Kysely, PostgresDialect, sql, type KyselyPlugin } from 'kysely';
 import { Pool } from 'pg';
 import { migrateToLatest } from '../scripts/migrate.js';
 import { type DatabaseSchema } from '../src/database/types.js';
-import { ProductsRepository, productMapKey, type FetchedProduct } from '../src/products/products.repository.js';
+import { ProductsRepository, prepareCrawlSnapshot, productMapKey, type FetchedProduct } from '../src/products/products.repository.js';
 import { softDeleteProductNames } from '../src/products/product-name-deletion.js';
 import { normalizeSourceEvidence, productContentFingerprint } from '../src/standardization/fingerprint.js';
 
@@ -88,6 +88,62 @@ describe('crawler product batch persistence', () => {
     assert.equal(current.source_name, original.source_name);
     assert.equal(current.source_description, original.source_description);
     assert.equal(current.spec, original.spec);
+  });
+
+  test('rating evidence survives product writes without a second update or content invalidation', async () => {
+    const { id: shopId } = await shop();
+    const input = row(shopId, 'rating');
+    await upsert([input]);
+    const ratingText = { unitId: 'unit', name: 'Source', description: '  Raw body  ', hash: 'a'.repeat(64) };
+    const refreshed = { ...input, sourceData: { ratingText } };
+    const result = await upsert([refreshed]);
+    assert.deepEqual(result.changedProducts, []);
+    const read = () => db.selectFrom('products').select(['source_data', 'content_version', sql<string>`xmin::text`.as('version')])
+      .where('shop_id', '=', shopId).executeTakeFirstOrThrow();
+    const before = await read();
+    assert.equal(before.content_version, 1n);
+    assert.deepEqual(before.source_data, { evidence: input.description, ratingText });
+    await upsert([refreshed]);
+    assert.deepEqual(await read(), before);
+    await upsert([input]);
+    assert.deepEqual((await read()).source_data, { evidence: input.description });
+  });
+
+  test('mixed snapshots restore, block and retire only the intended listings', async () => {
+    const { id: shopId } = await shop();
+    const repository = new ProductsRepository(db);
+    const save = (keys: string[], partial: boolean, blocked: string[] = []) => db.transaction().execute(tx =>
+      repository.persistCrawlSnapshot(tx, shopId, prepareCrawlSnapshot(keys.map(key => row(shopId, key))), new Set(blocked), partial));
+    const created = await save(['active', 'absent', 'blocked'], false);
+    await save(['active'], true, ['blocked']);
+    const state = async () => (await db.selectFrom('products').select(['deletion_source']).where('shop_id', '=', shopId)
+      .orderBy('external_id').execute()).map(product => product.deletion_source);
+    assert.deepEqual(await state(), [null, null, 'order_blocked']);
+    const result = await save(['active', 'blocked'], false);
+    assert.deepEqual(result.restoredProducts, [created.productIds.get(productMapKey(shopId, 'blocked'))]);
+    assert.deepEqual(await state(), ['crawler_missing', null, null]);
+    await save([], false);
+    assert.deepEqual(await state(), ['crawler_missing', 'crawler_missing', 'crawler_missing']);
+  });
+
+  test('a concurrent rename invalidates the snapshot before metadata can overwrite it', async () => {
+    const { id: shopId } = await shop();
+    const input = row(shopId, 'race');
+    await upsert([input]);
+    let renamed = false;
+    const concurrent = db.withPlugin({
+      transformQuery: args => args.node,
+      async transformResult(args) {
+        if (!renamed && args.result.rows.some(product => 'blocked' in product)) {
+          renamed = true;
+          await db.updateTable('products').set({ name: 'Renamed' }).where('shop_id', '=', shopId).execute();
+        }
+        return args.result;
+      },
+    });
+    await assert.rejects(concurrent.transaction().execute(tx => new ProductsRepository(db).persistCrawlSnapshot(tx,
+      shopId, prepareCrawlSnapshot([input]), new Set(), false)), { code: 'PRODUCT_NAME_CHANGED' });
+    assert.equal((await db.selectFrom('products').select('name').where('shop_id', '=', shopId).executeTakeFirstOrThrow()).name, 'Renamed');
   });
 
   test('classifies raw content, quote and metadata changes without losing identity', async () => {

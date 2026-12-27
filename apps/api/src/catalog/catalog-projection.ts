@@ -34,40 +34,42 @@ export async function publishNextCatalogChange(database: Kysely<DatabaseSchema>,
     const ids = new Set(pending.map(row => row.standard_product_id).filter(id => id !== null));
     if (change.standard_product_id !== null) ids.add(change.standard_product_id);
     const standards = sql`any(${[...ids].map(String)}::bigint[])`;
-    const predicate = change.shop_id !== null ? sql`shop_id = ${change.shop_id}`
+    const shopIds = [...new Set(pending.flatMap(row => row.shop_id === null ? [] : [row.shop_id]))].slice(0, 8);
+    const predicate = change.shop_id !== null ? sql`shop_id = any(${shopIds.map(String)}::bigint[])`
       : change.standard_product_id !== null ? sql`standard_product_id = ${standards}` : sql`coverage`;
     // Only acknowledge events visible to this snapshot, including out-of-order commits.
     const events = (await sql<{ id: bigint }>`select id from catalog_projection_changes where ${predicate}`.execute(tx)).rows;
     if (change.shop_id !== null) {
-      const shop = await tx.selectFrom('shops').select(['id', 'url', 'protocol', 'platform', 'shop_rating', 'rating_manifest'])
-        .where('id', '=', change.shop_id).executeTakeFirst();
-      if (shop) {
-        const reviews = createTextReviewAccumulator(shop.rating_manifest, shop, now);
-        if (reviews) {
-          await sql`declare catalog_reviews no scroll cursor for
-            select p.external_id, p.content_version, p.content_fingerprint,
-              jsonb_build_object('ratingText', p.source_data->'ratingText') as source_data, p.text_review
-            from products p join (
-              select min(id) as id from products where shop_id = ${shop.id} and text_review_key is not null
-              group by text_review_key
-            ) unique_reviews using (id)`.execute(tx);
-          try {
-            for (;;) {
-              const batch = await sql<ProductReviewRow>`fetch forward 64 from catalog_reviews`.execute(tx);
-              for (const row of batch.rows) {
-                const review = prepareTextReview(row);
-                if (review) reviews.add(review);
-              }
-              if (batch.rows.length < 64) break;
+      const shops = await tx.selectFrom('shops').select(['id', 'url', 'protocol', 'platform', 'shop_rating', 'rating_manifest'])
+        .where('id', 'in', shopIds).orderBy('id').execute();
+      const reviews = new Map(shops.map(shop => [shop.id, createTextReviewAccumulator(shop.rating_manifest, shop, now)]));
+      const reviewed = shops.filter(shop => reviews.get(shop.id)).map(shop => String(shop.id));
+      if (reviewed.length) {
+        await sql`declare catalog_reviews no scroll cursor for
+          select p.shop_id, p.external_id, p.content_version, p.content_fingerprint,
+            jsonb_build_object('ratingText', p.source_data->'ratingText') as source_data, p.text_review
+          from products p join (
+            select min(id) as id from products where shop_id = any(${reviewed}::bigint[]) and text_review_key is not null
+            group by shop_id, text_review_key
+          ) unique_reviews using (id)`.execute(tx);
+        try {
+          for (;;) {
+            const batch = await sql<ProductReviewRow & { shop_id: bigint }>`fetch forward 64 from catalog_reviews`.execute(tx);
+            for (const row of batch.rows) {
+              const review = prepareTextReview(row);
+              if (review) reviews.get(row.shop_id)?.add(review);
             }
-          } finally { await sql`close catalog_reviews`.execute(tx); }
-        }
-        const rating = readShopRating(shop.shop_rating, shop, now, reviews?.finish());
-        await sql`insert into catalog_shop_ratings (shop_id, score, details, computed_at)
-          values (${shop.id}, ${rating.score}, ${JSON.stringify(rating.details)}::jsonb, ${new Date(now)})
-          on conflict (shop_id) do update set score = excluded.score, details = excluded.details,
-            computed_at = excluded.computed_at`.execute(tx);
+            if (batch.rows.length < 64) break;
+          }
+        } finally { await sql`close catalog_reviews`.execute(tx); }
       }
+      const ratings = shops.map(shop => {
+        const rating = readShopRating(shop.shop_rating, shop, now, reviews.get(shop.id)?.finish());
+        return sql`(${shop.id}::bigint, ${rating.score}::text, ${JSON.stringify(rating.details)}::jsonb, ${new Date(now)}::timestamptz)`;
+      });
+      if (ratings.length) await sql`insert into catalog_shop_ratings (shop_id, score, details, computed_at)
+        values ${sql.join(ratings)} on conflict (shop_id) do update set score = excluded.score, details = excluded.details,
+          computed_at = excluded.computed_at`.execute(tx);
     } else if (change.standard_product_id !== null) {
       const scope = sql`standard_product_id = ${standards} and (
         standard_product_id in (select standard_product_id from catalog_projection_changes where ${predicate} and affected_shop_id is null)
