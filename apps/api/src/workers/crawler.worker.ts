@@ -36,7 +36,7 @@ import { defaultQuotePolicy } from '../catalog/quote-policy.js';
 import { needsSettlementRefresh } from '../crawler/settlement-cache.js';
 import { CrawlRunMetrics } from '../crawler/run-metrics.js';
 import type { CrawlerRequestEvent } from '../crawler/fetch-client.js';
-import { crawlClaim, runSettlementRetry, settlementReport, settlementError as describeSettlementError } from '../crawler/settlement-retry.js';
+import { crawlClaim, runSettlementRetry, settlementReport, settlementError as describeSettlementError, type SettlementPolicy } from '../crawler/settlement-retry.js';
 import { enqueueDueSettlements, refreshQueuedSettlements } from '../crawler/settlement-scheduler.js';
 import { DatabaseRedirectOrigins } from '../crawler/redirect-origins.js';
 import { mergeShopObservation, needsShopObservation, summarizeProductSales, type ShopObservation } from '../shops/shop-rating.js';
@@ -89,6 +89,7 @@ export function failClosedHandler(): Promise<void> {
 }
 
 export interface CrawlerHandlerDeps extends StorefrontRoute {
+  readonly settlementPolicy?: SettlementPolicy;
   readonly checkResponse?: (protocol: string, target: URL, response: Response) => Promise<void>;
   readonly publicFetchFactory?: typeof createQualityFetch;
   readonly shops?: Pick<ShopsRepository, 'markFetchSucceeded' | 'markFetchFailed'>;
@@ -137,7 +138,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
         };
       }
       if (isSettlement) {
-        const failure = await runSettlementRetry(database, job, shop, adapter, fetchImpl as typeof fetch, signal, metrics, startedAt);
+        const failure = await runSettlementRetry(database, job, shop, adapter, fetchImpl as typeof fetch, signal, metrics, startedAt, deps.settlementPolicy);
         snapshotPersisted = true;
         if (failure) throw new Error(failure);
         return;
@@ -257,7 +258,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
           }))).returning(['id', 'product_id', 'fingerprint']).execute();
           await transaction.insertInto('standardization_outbox').values(events.map(event => ({ product_id: event.product_id, event_id: event.id, fingerprint: event.fingerprint, status: 'queued' }))).onConflict(c => c.doNothing()).execute();
         }
-        await refreshQueuedSettlements(transaction, shop);
+        await refreshQueuedSettlements(transaction, shop, undefined, undefined, deps.settlementPolicy);
         if (listError) {
           await shops.markFetchFailed(shopId, listError.message, undefined, undefined, transaction);
           metrics.data.listFailed++;
@@ -391,15 +392,18 @@ export async function startCrawler(checkResponse?: CrawlerHandlerDeps['checkResp
   const metrics = context.get(MetricsService);
   const logger = context.get(StructuredLogger);
   const redis = context.get<CrawlerRedisClient | undefined>(CRAWLER_METRICS_REDIS, { strict: false });
-  const { pool, fetchFactory } = createCrawlerTransport(config, redis, { metrics, logger, publicProxyUrl: config.publicProxyUrl,
+  const transport = createCrawlerTransport(config, redis, { metrics, logger, publicProxyUrl: config.publicProxyUrl,
     redirectOrigins: new DatabaseRedirectOrigins(context.get(DATABASE)) });
+  const { pool, fetchFactory, settlementPolicy, fetchPolicy, enqueueLists, enqueueSettlements } = transport;
   const jobs = context.get(JobsRepository);
-  jobs.setFetchAdmission(crawlerProxyAdmission(pool, config));
+  jobs.setFetchAdmission(crawlerProxyAdmission(pool, config), fetchPolicy);
   const worker = createCrawlerWorker(jobs, {
+    refillOnCompletion: transport.refillOnCompletion,
     handler: createCrawlerHandler(context.get(DATABASE), context.get(ProductsRepository), {
       shops: context.get(ShopsRepository),
       targetIntervalMs: config.targetIntervalMs,
       checkResponse,
+      settlementPolicy,
       fetchFactory,
       publicProxyUrl: config.publicProxyUrl,
       selfHostedProxyUrl: config.selfHostedProxyUrl,
@@ -409,7 +413,8 @@ export async function startCrawler(checkResponse?: CrawlerHandlerDeps['checkResp
     concurrency: config.concurrency,
   });
   const scheduler = new FetchSchedulerWorker(context.get(ShopsRepository), `fetch-scheduler-${worker.workerId}`, logger,
-    () => enqueueDueSettlements(context.get(DATABASE)));
+    () => enqueueDueSettlements(context.get(DATABASE), undefined, undefined, undefined, settlementPolicy, enqueueSettlements),
+    enqueueLists && (limit => enqueueLists(context.get(DATABASE), limit)));
   const publisher = startCrawlerMetricsPublisher({
     metrics,
     redis,

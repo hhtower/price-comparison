@@ -2,7 +2,7 @@ import { sql, type Kysely } from 'kysely';
 import { jsonb, type DatabaseSchema } from '../database/types.js';
 import type { ClaimedJob } from '../jobs/jobs.repository.js';
 import { latestCnyPerUsd } from '../platforms/index.js';
-import type { CrawlProduct, PlatformAdapter, SettlementResult } from '../platforms/index.js';
+import type { CrawlOptions, CrawlProduct, PlatformAdapter, SettlementResult } from '../platforms/index.js';
 import { isEstimatedSettlement, SettlementDeferredError, SettlementUnavailableError } from '../platforms/settlement.js';
 import type { Shop } from '../shops/shops.repository.js';
 import { bumpCatalogVersion } from '../catalog/catalog-version.repository.js';
@@ -15,9 +15,15 @@ const SETTLEMENT_SLICE_MS = 30_000;
 const SETTLEMENT_ITEM_FETCH_LIMIT = 16;
 const SETTLEMENT_ITEM_MS = 120_000;
 
-export function settlementBatchSize(protocol: string): number {
-  // Large SaaS catalogs otherwise need dozens of queue turns before every price can be checked.
-  return ['liandong', '16688'].includes(protocol) ? 100 : 10;
+export type SettlementPolicy = (shop: Shop, adapter: PlatformAdapter, limits: { requests: number; sliceMs: number }) =>
+  { batchSize: number; forEachSettlement?: CrawlOptions['forEachSettlement'] } | undefined;
+
+export function settlementPlan(shop: Shop, adapter: PlatformAdapter, policy?: SettlementPolicy) {
+  const maxProducts = ['liandong', '16688'].includes(adapter.id) ? 100 : 10;
+  const plan = policy?.(shop, adapter, { requests: SETTLEMENT_FETCH_LIMIT, sliceMs: SETTLEMENT_SLICE_MS });
+  const batchSize = plan?.batchSize ?? maxProducts;
+  if (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > maxProducts) throw new Error('invalid settlement batch size');
+  return { batchSize, maxProducts, forEachSettlement: plan?.forEachSettlement };
 }
 
 export function settlementPayload(shop: Shop, rows: readonly {
@@ -106,6 +112,7 @@ async function retryCandidates(db: Kysely<DatabaseSchema>, shop: Shop, payload: 
 export async function runSettlementRetry(
   db: Kysely<DatabaseSchema>, job: ClaimedJob, shop: Shop, adapter: PlatformAdapter,
   fetchImpl: typeof fetch, signal: AbortSignal, metrics: CrawlRunMetrics, startedAt: number,
+  policy?: SettlementPolicy,
 ): Promise<string | null> {
   const payload = job.row.settlement_payload as RetryPayload;
   if (!payload?.source || !Array.isArray(payload.products)) throw new Error('invalid settlement retry payload');
@@ -115,6 +122,7 @@ export async function runSettlementRetry(
     sourceData: row.source_data as CrawlProduct['sourceData'], url: row.url, price: row.price, inStock: true,
   }));
   const outcomes = new Map<string, SettlementResult>();
+  const plan = settlementPlan(shop, adapter, policy);
   const settlementStarted = performance.now();
   const deadline = Date.now() + SETTLEMENT_SLICE_MS;
   const initialRequests = metrics.data.requests;
@@ -141,7 +149,7 @@ export async function runSettlementRetry(
   };
   try {
     if (products.length && adapter.settle && adapter.canVerifySettlement !== false) await adapter.settle(shop, products, boundedFetch, {
-      signal, maxSettlementProducts: settlementBatchSize(adapter.id), beforeSettlement,
+      signal, maxSettlementProducts: plan.maxProducts, beforeSettlement, forEachSettlement: plan.forEachSettlement,
       ...(['prism', 'acg-faka'].includes(adapter.id) ? { cnyPerUsd: await latestCnyPerUsd(db) } : {}),
       onSettlementResult: result => outcomes.set(result.externalId, result),
     });

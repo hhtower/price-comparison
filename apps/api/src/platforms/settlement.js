@@ -136,14 +136,14 @@ export async function collectSettlements(products, transport, options = {}) {
   }
   let stoppedReason;
   let attempted = 0;
-  for (const product of candidates) {
+  async function verify(product) {
     options.signal?.throwIfAborted();
     if (stoppedReason) {
       report(product, stoppedReason === 'deferred' ? 'skipped' : 'failed', stoppedReason,
         !['proxy_authentication', 'deferred'].includes(stoppedReason));
-      continue;
+      return;
     }
-    if (attempted >= maxProducts) { report(product, 'skipped', 'deferred'); continue; }
+    if (attempted >= maxProducts) { report(product, 'skipped', 'deferred'); return; }
     let quote;
     const quantity = transport.quantity(product);
     try {
@@ -154,8 +154,8 @@ export async function collectSettlements(products, transport, options = {}) {
     } catch (error) {
       if (error instanceof SettlementDeferredError) {
         report(product, 'skipped', 'deferred');
-        stoppedReason = 'deferred';
-        continue;
+        stoppedReason ??= 'deferred';
+        return;
       }
       if (error?.name === 'ProductUnavailableError' || error?.name === 'ProductOutOfStockError') {
         options.signal?.throwIfAborted();
@@ -163,12 +163,12 @@ export async function collectSettlements(products, transport, options = {}) {
         delete product.settlement;
         const soldOut = error.name === 'ProductOutOfStockError';
         report(product, soldOut ? 'skipped' : 'failed', soldOut ? 'out_of_stock' : 'product_unavailable');
-        continue;
+        return;
       }
       const reason = requestFailure(error);
       if (reason === 'blocked' || reason === 'proxy_authentication') stoppedReason = reason;
       report(product, 'failed', reason, !(error instanceof SettlementUnavailableError) && reason !== 'proxy_authentication');
-      continue;
+      return;
     }
     const method = quote && Object.hasOwn(quote, 'paymentMethod') ? quote.paymentMethod : paymentMethod(channel);
     let settlement = quote?.code === 1 && quote.data && quoteMatchesQuantity(quote.data, quantity)
@@ -181,6 +181,8 @@ export async function collectSettlements(products, transport, options = {}) {
     }
     else report(product, 'failed', 'invalid_quote');
   }
+  if (options.forEachSettlement) await options.forEachSettlement(candidates, verify);
+  else for (const product of candidates) await verify(product);
   return products;
 }
 

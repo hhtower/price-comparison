@@ -19,6 +19,10 @@ import { CRAWLER_METRICS_REDIS, type CrawlerRedisClient } from '../crawler/crawl
 import type { Shop } from '../shops/shops.repository.js';
 
 type FetchAdmission = (shop: Pick<Shop, 'url' | 'protocol'>) => boolean | number;
+export interface FetchPolicy {
+  prepare?(db: Kysely<DatabaseSchema>): Promise<void>;
+  share?(task: { shop_id: bigint; host: string; task_type: string; deadline: number; last_success_at: Date | null }, base: number): number;
+}
 
 export const QUEUE_TABLES = {
   fetch_run: 'fetch_runs',
@@ -47,7 +51,7 @@ export interface FailOptions {
 }
 
 async function fairFetchClaimIds(transaction: Transaction<DatabaseSchema>, limit: number,
-  pausedHosts: ReadonlyMap<string, number>, admit: FetchAdmission): Promise<bigint[]> {
+  pausedHosts: ReadonlyMap<string, number>, admit: FetchAdmission, policy?: FetchPolicy): Promise<bigint[]> {
   const { hostConcurrency } = readCrawlerConfig();
   // Separate statement: READ COMMITTED must refresh its snapshot after the lock wait.
   // ponytail: serialize short fetch admission only; partition locks if claim throughput becomes limiting.
@@ -82,8 +86,12 @@ async function fairFetchClaimIds(transaction: Transaction<DatabaseSchema>, limit
     const capacity = admission === true ? hostConcurrency : Number(admission);
     if (!Number.isSafeInteger(capacity) || capacity < 1) return [];
     const deadline = typeof row.settlement_due_at === 'string' ? Date.parse(row.settlement_due_at) : NaN;
-    return [{ ...row, host: fetchHost(row.url), limit: Math.min(capacity, hostConcurrency),
-      deadline: Number.isFinite(deadline) ? deadline : row.available_at.getTime() }];
+    const task = { ...row, host: fetchHost(row.url), limit: Math.min(capacity, hostConcurrency),
+      deadline: Number.isFinite(deadline) ? deadline : row.available_at.getTime() };
+    const base = row.task_type === 'list' ? Math.ceil(task.limit / 2) : Math.max(1, Math.floor(task.limit / 2));
+    const share = policy?.share?.(task, base) ?? base;
+    if (!Number.isFinite(share) || share <= 0) throw new Error('invalid task share');
+    return [{ ...task, share }];
   });
   const paused = candidates.filter(row => pausedHosts.has(row.host));
   if (paused.length) {
@@ -103,11 +111,8 @@ async function fairFetchClaimIds(transaction: Transaction<DatabaseSchema>, limit
     occupiedShops.add(row.shop_id);
   }
   const selected: bigint[] = [];
-  const typePressure = (candidate: typeof candidates[number]) => {
-    const listSlots = Math.ceil(candidate.limit / 2);
-    return (typeLoad.get(typeKey(candidate.host, candidate.task_type)) ?? 0)
-      / (candidate.task_type === 'list' ? listSlots : Math.max(1, candidate.limit - listSlots));
-  };
+  const typePressure = (candidate: typeof candidates[number]) =>
+    (typeLoad.get(typeKey(candidate.host, candidate.task_type)) ?? 0) / candidate.share;
   const earlier = (candidate: typeof candidates[number], best: typeof candidates[number]): boolean => {
     if (candidate.task_type === 'settlement' && best.task_type === 'settlement' && candidate.deadline !== best.deadline) {
       return candidate.deadline < best.deadline;
@@ -191,7 +196,12 @@ export function classifyRetryClass(error: string): string {
 export class JobsRepository {
   private fetchAdmission: FetchAdmission = () => true;
 
-  setFetchAdmission(admit: FetchAdmission): void { this.fetchAdmission = admit; }
+  private fetchPolicy?: FetchPolicy;
+
+  setFetchAdmission(admit: FetchAdmission, policy?: FetchPolicy): void {
+    this.fetchAdmission = admit;
+    this.fetchPolicy = policy;
+  }
 
   constructor(
     @Inject(DATABASE) private readonly database: Kysely<DatabaseSchema>,
@@ -218,10 +228,11 @@ export class JobsRepository {
       and q.available_at <= now()
       and (q.status = 'queued' or (q.status = 'running' and (q.lease_until is null or q.lease_until <= now())))
       and ${activeStandardizationBatch(windowSize)}`;
+    if (queue === 'fetch') await this.fetchPolicy?.prepare?.(this.database);
     const pausedHosts = queue === 'fetch' ? await readBlockedCrawlerHosts(this.crawlerRedis) : new Map<string, number>();
     const claimTransaction = this.database.transaction();
     return (queue === 'fetch' ? claimTransaction.setIsolationLevel('read committed') : claimTransaction).execute(async (transaction) => {
-      const fetchIds = queue === 'fetch' ? await fairFetchClaimIds(transaction, limit, pausedHosts, this.fetchAdmission) : [];
+      const fetchIds = queue === 'fetch' ? await fairFetchClaimIds(transaction, limit, pausedHosts, this.fetchAdmission, this.fetchPolicy) : [];
       if (queue === 'fetch' && fetchIds.length === 0) return [];
       const claimableJobIds = queue === 'ai_standardization'
         ? (await sql<{ id: bigint }>`

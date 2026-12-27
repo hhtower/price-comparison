@@ -1,7 +1,7 @@
 import { sql, type Kysely, type Transaction, type RawBuilder } from 'kysely';
 import { jsonb, type DatabaseSchema } from '../database/types.js';
 import { defaultQuotePolicy } from '../catalog/quote-policy.js';
-import { settlementPayload, settlementBatchSize } from './settlement-retry.js';
+import { settlementPayload, settlementPlan, type SettlementPolicy } from './settlement-retry.js';
 import type { Shop } from '../shops/shops.repository.js';
 import { platforms, platformForUrl } from '../platforms/index.js';
 import { canonicalPlatformHost, PLATFORM_16688_HOSTS } from '../platforms/platform-host.js';
@@ -45,18 +45,24 @@ function settlementPriority(ttlMs: number) {
     else o.settlement_refresh_at end`;
 }
 
-async function queueShopSettlement(
-  tx: Transaction<DatabaseSchema>, shop: Shop, now: Date, ttlMs: number, leadMs: number, pendingId?: bigint,
-): Promise<boolean> {
-  const rows = (await sql<{
+export function settlementItems(shopId: bigint | RawBuilder<bigint>, now: Date, ttlMs: number,
+  leadMs: number | RawBuilder<number>, limit: number | RawBuilder<number>) {
+  return sql<{
     id: bigint; content_version: bigint; content_fingerprint: string;
     offer_id: bigint; price: string; captured_at: Date; settlement_verified_at: Date | null; due_at: Date;
   }>`select p.id, p.content_version, p.content_fingerprint, o.id as offer_id, o.price, o.captured_at, o.settlement_verified_at,
       ${settlementPriority(ttlMs)} as due_at
     from products p join offers o on o.product_id = p.id
-    where p.shop_id = ${shop.id} and ${dueSettlements(now, ttlMs, leadMs)}
+    where p.shop_id = ${shopId} and ${dueSettlements(now, ttlMs, leadMs)}
     order by ${settlementPriority(ttlMs)}, p.id
-    limit ${settlementBatchSize(platformForUrl(shop.url, shop.protocol).id)}`.execute(tx)).rows;
+    limit ${limit}`;
+}
+
+async function queueShopSettlement(
+  tx: Transaction<DatabaseSchema>, shop: Shop, now: Date, ttlMs: number, leadMs: number, policy?: SettlementPolicy, pendingId?: bigint,
+): Promise<boolean> {
+  const plan = settlementPlan(shop, platformForUrl(shop.url, shop.protocol), policy);
+  const { rows } = await settlementItems(shop.id, now, ttlMs, leadMs, plan.batchSize).execute(tx);
   if (!rows.length) return false;
   const payload = jsonb({ ...settlementPayload(shop, rows), refreshLeadMs: leadMs });
   if (pendingId !== undefined) {
@@ -75,6 +81,7 @@ async function queueShopSettlement(
 /** 调用方持有店铺锁，最新列表与未执行任务的验价基线必须一同提交。 */
 export async function refreshQueuedSettlements(
   tx: Transaction<DatabaseSchema>, shop: Shop, now = new Date(), ttlMs = defaultQuotePolicy().ttlMs,
+  policy?: SettlementPolicy,
 ): Promise<void> {
   const pending = await tx.selectFrom('fetch_runs')
     .select(['id', 'status', 'attempts', 'source_fetch_run_id', 'settlement_payload'])
@@ -88,7 +95,7 @@ export async function refreshQueuedSettlements(
   // 保留已提前排队的范围，防止新列表或积压消退反复取消同一批次。
   const leadMs = typeof previousLead === 'number' && Number.isFinite(previousLead)
     ? Math.max(baseLeadMs(ttlMs), Math.min(maxLeadMs(ttlMs), previousLead)) : baseLeadMs(ttlMs);
-  const retained = unattempted && await queueShopSettlement(tx, shop, now, ttlMs, leadMs, unattempted.id)
+  const retained = unattempted && await queueShopSettlement(tx, shop, now, ttlMs, leadMs, policy, unattempted.id)
     ? unattempted.id : undefined;
   const obsolete = pending.filter(row => row.id !== retained);
   if (obsolete.length) await tx.updateTable('fetch_runs').set({
@@ -96,8 +103,12 @@ export async function refreshQueuedSettlements(
   }).where('id', 'in', obsolete.map(row => row.id)).execute();
 }
 
+export type EnqueueSettlements = (tx: Transaction<DatabaseSchema>, shops: (Shop & { refresh_lead_ms: number })[],
+  now: Date, ttlMs: number) => Promise<number>;
+
 export async function enqueueDueSettlements(
   db: Kysely<DatabaseSchema>, limit = 32, now = new Date(), ttlMs = defaultQuotePolicy().ttlMs,
+  policy?: SettlementPolicy, enqueue?: EnqueueSettlements,
 ): Promise<number> {
   if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('settlement scheduling limit must be positive');
   const adapters = platforms.filter(adapter => adapter.settle && adapter.canVerifySettlement !== false);
@@ -121,14 +132,15 @@ export async function enqueueDueSettlements(
             or (f.status = 'running' and f.lease_until > ${now})))
       order by due.due_at, sh.id for no key update of sh skip locked limit ${limit}
     `.execute(tx)).rows;
+    if (!shops.length) return 0;
+    if (enqueue) return enqueue(tx, shops, now, ttlMs);
     let enqueued = 0;
     for (const shop of shops) {
-      // Recheck after acquiring the shop lock; another poll may have committed since the selection snapshot.
       const active = await tx.selectFrom('fetch_runs').select('id')
         .where('shop_id', '=', shop.id).where('task_type', '=', 'settlement')
         .where('status', 'in', ['queued', 'running']).executeTakeFirst();
       if (active) continue;
-      if (await queueShopSettlement(tx, shop, now, ttlMs, shop.refresh_lead_ms)) enqueued++;
+      if (await queueShopSettlement(tx, shop, now, ttlMs, shop.refresh_lead_ms, policy)) enqueued++;
     }
     return enqueued;
   });

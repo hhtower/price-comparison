@@ -41,6 +41,7 @@ export interface WorkerRuntimeOptions {
   readonly leaseMs?: number;
   readonly heartbeatMs?: number;
   readonly pollMs?: number;
+  readonly refillOnCompletion?: boolean;
   readonly maxRetries?: number;
   readonly retryBaseMs?: number;
   readonly transientMaxAttempts?: number;
@@ -174,11 +175,13 @@ export class WorkerRuntime {
 
   private async pump(): Promise<void> {
     if (this.stopping) return;
+    this.timer = undefined;
+    const wake = this.wakeController.signal;
     try {
       const claimed = await this.runOnce();
       this.claimFailureCount = 0;
       if (!this.stopping && claimed === 0 && this.options.service.waitForWork) {
-        await this.options.service.waitForWork(waitChannel(this.options.kind), this.wakeController.signal);
+        await this.options.service.waitForWork(waitChannel(this.options.kind), wake);
         if (!this.stopping) return void this.pump();
       }
     } catch (error) {
@@ -199,7 +202,7 @@ export class WorkerRuntime {
     if (!this.stopping) {
       const backoff = this.claimFailureCount
         ? Math.min(30_000, Math.max(this.options.pollMs, this.options.retryBaseMs) * 2 ** Math.min(this.claimFailureCount - 1, 6))
-        : this.options.pollMs;
+        : wake.aborted ? 0 : this.options.pollMs;
       this.timer = setTimeout(() => void this.pump(), backoff);
     }
   }
@@ -252,6 +255,14 @@ export class WorkerRuntime {
       clearInterval(heartbeat);
       this.active.delete(task);
       this.settle(job);
+      if (this.options.refillOnCompletion && this.started && !this.stopping && !this.claimFailureCount) {
+        this.wakeController.abort();
+        this.wakeController = new AbortController();
+        if (this.timer) {
+          clearTimeout(this.timer);
+          this.timer = setTimeout(() => void this.pump(), 0);
+        }
+      }
     });
   }
 

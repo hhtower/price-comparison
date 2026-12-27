@@ -10,16 +10,20 @@ export class FetchSchedulerWorker {
     @Optional() workerId?: string,
     @Optional() private readonly logger?: { error?: (...args: unknown[]) => void },
     @Optional() private readonly enqueueSettlements?: () => Promise<number>,
+    @Optional() private readonly enqueueLists?: (limit: number) => Promise<number>,
   ) { this.workerId = workerId ?? `fetch-scheduler-${randomUUID()}`; }
 
   async start(signal: AbortSignal): Promise<void> {
     let failures = 0;
     while (!signal.aborted) {
       try {
-        const claims = await this.shops.claimDueShops(this.workerId, 32);
-        for (const shop of claims) {
-          if (signal.aborted) break;
-          await this.shops.enqueueFetchRun(shop.id, 'scheduler');
+        if (this.enqueueLists) await this.enqueueLists(32);
+        else {
+          const claims = await this.shops.claimDueShops(this.workerId, 32);
+          for (const shop of claims) {
+            if (signal.aborted) break;
+            await this.shops.enqueueFetchRun(shop.id, 'scheduler');
+          }
         }
         if (!signal.aborted) await this.enqueueSettlements?.();
         failures = 0;

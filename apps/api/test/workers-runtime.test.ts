@@ -19,6 +19,31 @@ function service(claims: ReturnType<typeof job>[] = []): WorkerRuntimeService & 
   };
 }
 
+test('optional refill bypasses the poll timer', { timeout: 3000 }, async () => {
+  const state = service([job(1n), job(2n)]);
+  const second = Promise.withResolvers<void>();
+  state.onSettled = (_kind, id) => { if (id === 2n) second.resolve(); };
+  const runtime = createCrawlerWorker(state, { refillOnCompletion: true, concurrency: 1, pollMs: 60_000, handler: async () => {} });
+  runtime.start();
+  try { await second.promise; } finally { await runtime.stop(); }
+  assert.deepEqual(state.completed, [1n, 2n]);
+});
+
+test('optional refill wakes an idle listener', { timeout: 3000 }, async () => {
+  const state = service([job(1n), job(2n)]);
+  const waiting = Promise.withResolvers<void>();
+  const second = Promise.withResolvers<void>();
+  state.waitForWork = async (_channel, signal) => {
+    waiting.resolve();
+    if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+  };
+  state.onSettled = (_kind, id) => { if (id === 2n) second.resolve(); };
+  const runtime = createCrawlerWorker(state, { refillOnCompletion: true, concurrency: 1, pollMs: 5, handler: async () => waiting.promise });
+  runtime.start();
+  try { await second.promise; } finally { waiting.resolve(); await runtime.stop(); }
+  assert.deepEqual(state.completed, [1n, 2n]);
+});
+
 test('runtime uses one bounded batch claim per pump', async () => {
   const state = service();
   const calls: Array<{ queue: string; limit: number }> = [];

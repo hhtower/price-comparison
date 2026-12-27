@@ -67,6 +67,7 @@ export interface CrawlOptions {
   needsSettlement?: (product: CrawlProduct, quantity: number) => boolean;
   /** Admit one complete product verification; may defer the remaining batch before work begins. */
   beforeSettlement?: () => void;
+  forEachSettlement?: (products: CrawlProduct[], verify: (product: CrawlProduct) => Promise<void>) => Promise<void>;
   onSettlementResult?: (result: SettlementResult) => void;
   onListComplete?: () => void;
   /** Opt in to updating observed products without retiring absent products or offers. */

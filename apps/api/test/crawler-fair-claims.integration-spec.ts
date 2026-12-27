@@ -247,6 +247,18 @@ describe('host-fair fetch claims', () => {
     assert.deepEqual(claims.map(claim => claim.id), [due[0]!.id]);
   });
 
+  test('admission prepares once and rejects invalid shares before claiming', async () => {
+    const jobs = new JobsRepository(database);
+    await burst('https://example.invalid', 2);
+    let calls = 0;
+    jobs.setFetchAdmission(() => true, {
+      prepare: async db => { assert.equal(db, database); calls++; },
+      share: () => { assert.equal(calls, 1); return NaN; },
+    });
+    await assert.rejects(jobs.claimAvailable('fetch', 'batch', 2), /invalid task share/);
+    assert.equal((await repository.claimAvailable('fetch', 'batch', 2)).length, 2);
+  });
+
   test('each busy domain shares four slots equally between lists and settlement', async () => {
     process.env.CRAWLER_HOST_CONCURRENCY = '4';
     await burst('https://weighted.invalid', 8, 'list');
