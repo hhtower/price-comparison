@@ -30,6 +30,8 @@ node "<skill-directory>/scripts/query.mjs" tools
 node "<skill-directory>/scripts/query.mjs" search_products '{"q":"ChatGPT Plus"}'
 node "<skill-directory>/scripts/query.mjs" get_product_offers '{"standardProductId":"123","currency":"CNY","pageSize":20}'
 node "<skill-directory>/scripts/query.mjs" get_price_history '{"standardProductId":"123","currency":"CNY"}'
+node "<skill-directory>/scripts/query.mjs" compare_offers '{"standardProductId":"123","durationDays":30,"quantity":1,"currency":"CNY"}'
+node "<skill-directory>/scripts/query.mjs" get_price_summary '{"standardProductId":"123","quantity":1,"currency":"CNY"}'
 ```
 
 Use the host shell's quoting rules for JSON. Keep IDs as strings. `tools` returns
@@ -44,7 +46,11 @@ than inventing arguments.
 3. Compare the same currency, duration, quantity and delivery type. Report
    settlement price, merchant, warranty, source URL and capture time when
    available. Respect `priceStatus`, `stale`, stock and expiry timestamps.
-4. For price trends, retrieve history in the same currency. Daily minima may
+4. Use `compare_offers` for a fixed duration and quantity. `unitPremium` is the
+   unit-price difference from the first offer. Check other purchase conditions.
+   `get_price_summary` reports the current minimum **total** and historical
+   `unitChange` (last minus first observed daily unit minimum, null if fewer
+   than two days). For trends, retrieve history in the same currency. Daily minima may
    come from different offers and do not prove one merchant changed its price.
 
 Prices are captured snapshots; final price and stock are the merchant's.

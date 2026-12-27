@@ -54,6 +54,7 @@ test('check verifies server tools without printing the secret', async t => {
   const { run } = await fixture(t, (message, response) => response.end(JSON.stringify({
     jsonrpc: '2.0', id: message.id, result: { tools: [
       { name: 'search_products' }, { name: 'get_product_offers' }, { name: 'get_price_history' },
+      { name: 'compare_offers' }, { name: 'get_price_summary' },
     ] },
   })));
   const { stdout } = await run(['check']);
@@ -65,6 +66,7 @@ test('key-only configuration uses the default site, including keys stored in Har
   const { env, requests } = await fixture(t, (message, response) => response.end(JSON.stringify({
     jsonrpc: '2.0', id: message.id, result: { tools: [
       { name: 'search_products' }, { name: 'get_product_offers' }, { name: 'get_price_history' },
+      { name: 'compare_offers' }, { name: 'get_price_summary' },
     ] },
   })));
   const home = await mkdtemp(join(tmpdir(), 'price-skill-default-'));
@@ -141,6 +143,7 @@ test('DeepSeek reads only service variables from its native home env without a s
   const { run, env } = await fixture(t, (message, response) => response.end(JSON.stringify({
     jsonrpc: '2.0', id: message.id, result: { tools: [
       { name: 'search_products' }, { name: 'get_product_offers' }, { name: 'get_price_history' },
+      { name: 'compare_offers' }, { name: 'get_price_summary' },
     ] },
   })));
   await writeFile(join(home, '.env'), `PRICE_COMPARISON_URL="${env.PRICE_COMPARISON_URL}"\nPRICE_COMPARISON_API_KEY=${key}\nUNRELATED_SECRET=keep-private\n`);

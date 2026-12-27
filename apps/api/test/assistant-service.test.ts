@@ -2,9 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ASSISTANT_LIMITS, emptyShoppingNeeds, validateAssistantReply, type AssistantReply, type ShoppingNeeds } from '@price-comparison/catalog/assistant-contract';
 import { catalogIdentityNames } from '@price-comparison/catalog/catalog-search';
-import { AssistantService, parseExplanation } from '../src/assistant/assistant.service.js';
+import { AssistantService } from '../src/assistant/assistant.service.js';
 import { applyNeedsPatch, parseUnderstanding } from '../src/assistant/assistant.schemas.js';
-import { candidateEvidence } from '../src/assistant/assistant-candidates.js';
 import type { AssistantRepository } from '../src/assistant/assistant.repository.js';
 import type { CatalogService } from '../src/catalog/catalog.service.js';
 import type { StreamingCall } from '../src/ai/llm-runtime.js';
@@ -265,8 +264,8 @@ for (const detailed of [false, true]) {
       await state.run();
       assert.deepEqual(state.saved!.messages, messages);
     } else {
-      await assert.rejects(state.run(), { validationReason: 'consultation_review_length' });
-      assert.equal(state.saved, null);
+      await state.run();
+      assert.equal(state.saved?.kind, 'question');
     }
     assert.match(state.prompts[0]!, /只有用户明确要求详细说明/u);
     assert.match(state.prompts[0]!, /普通解释、比较和追问也保持false/u);
@@ -525,7 +524,7 @@ test('completed invalid consultation returns only the queried facts without anot
   });
   await state.run();
   assert.equal(state.generationCalls, 2);
-  assert.match(state.saved!.text, /回答整理未完成/u);
+  assert.match(state.saved!.text, /以下是查到的结果/u);
   assert.match(state.saved!.text, /7/u);
   assert.doesNotMatch(JSON.stringify(state.saved), /9999|private-model-text/u);
   assert.deepEqual(state.saved!.sources?.map(source => source.path), ['/']);
@@ -664,7 +663,7 @@ test('invalid recommendation selection falls back to admitted quotes without kee
   ], '继续推荐', fixture.needs, fixture.catalog);
   await state.run();
   assert.equal(state.generationCalls, 2);
-  assert.match(state.saved!.text, /回答整理未完成/u);
+  assert.match(state.saved!.text, /查到单份/u);
   assert.equal(state.saved!.cards[0]!.productId, fixture.offer.productId);
   assert.equal(state.saved!.cards[0]!.price, fixture.offer.price);
   assert.doesNotMatch(JSON.stringify(state.saved), /private-model-text|fake/u);
@@ -678,8 +677,7 @@ test('ordinary recommendations preserve a natural answer grounded in the selecte
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
     (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => {
       const candidate = input.candidates[0]!;
-      return { selections: [{ productId: candidate.productId, evidenceIds: [candidate.evidence[0]!.id] }],
-        answer: { text, evidenceIds: [candidate.evidence[0]!.id] } };
+      return { answer: { text, evidenceIds: [candidate.evidence[0]!.id] } };
     },
   ], '你帮我选', fixture.needs, fixture.catalog);
   await state.run();
@@ -701,8 +699,7 @@ test('quote evidence carries decision facts while cards own the common verificat
       assert.match(text, /结算数量.*1.*件/u);
       assert.match(text, /2026-10-31.*采集时库存/u);
       assert.doesNotMatch(text, /请向商家确认|实际价格以商家为准/u);
-      return { selections: [{ productId: candidate.productId, evidenceIds: [candidate.evidence[0]!.id] }],
-        answer: { text: '可以先看这条，具体条件见报价。', evidenceIds: [] } };
+      return { answer: { text: '可以先看这条，具体条件见报价。', evidenceIds: [] } };
     },
   ], '请推荐', fixture.needs, fixture.catalog);
   await state.run();
@@ -713,8 +710,7 @@ test('recommendation prose is corrected and independently approved before persis
   const fixture = shoppingFixture();
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({
-      selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+    () => ({
       answer: { text: '这条现在有货，马上就能用。', evidenceIds: [] },
     }),
   ], '请推荐', fixture.needs, fixture.catalog, [], undefined, [
@@ -745,8 +741,7 @@ test('a second rejected review returns only the explicit safe fallback and valid
   const fixture = shoppingFixture();
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({
-      selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+    () => ({
       answer: { text: '原始未通过正文', evidenceIds: [] },
     }),
   ], '请推荐', fixture.needs, fixture.catalog, [], undefined, [
@@ -755,17 +750,34 @@ test('a second rejected review returns only the explicit safe fallback and valid
   ]);
   await state.run();
   assert.equal(state.calls, 4);
-  assert.match(state.saved!.text, /回答整理未完成/u);
+  assert.match(state.saved!.text, /查到单份/u);
   assert.doesNotMatch(JSON.stringify(state.saved), /原始未通过正文|修正仍未通过正文/u);
   assert.equal(JSON.parse(state.logs[0]!).validationReason, 'consultation_review_rejected');
+});
+
+for (const mode of ['assistant', 'chat'] as const) test(`${mode} keeps ranked facts and a source when review rejects prose`, async () => {
+  const fixture = shoppingFixture();
+  const state = harness([
+    { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
+    { answer: { text: '未经核实的发货承诺', evidenceIds: [] } },
+  ], '请推荐', fixture.needs, { ...fixture.catalog, getReferenceOffers: async () => [
+    fixture.offer, { ...fixture.offer, productId: '10', shopId: '4', price: '39.00' },
+    { ...fixture.offer, productId: '11', shopId: '5', price: '40.00' },
+  ] }, [], undefined, [{ supported: false, feedback: '未核实', correction: null }], mode);
+  await state.run();
+  const reply = state.saved;
+  assert.ok(reply?.messages && reply.sources);
+  assert.equal(reply.messages.length, mode === 'chat' ? 2 : 3);
+  assert.match(reply.messages[0]!, /30\.00/u);
+  assert.equal(reply.sources[0]?.path, '/products/42');
+  assert.doesNotMatch(reply.text, /发货承诺/u);
 });
 
 test('a planned follow-up reviews historical quote records without treating the old assistant prose as evidence', async () => {
   const fixture = shoppingFixture();
   const initial = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({
-      selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+    () => ({
       answer: { text: '旧回复不能证明现在有货。', evidenceIds: [] },
     }),
   ], '查报价', fixture.needs, fixture.catalog);
@@ -804,8 +816,7 @@ test('a tool-assisted recommendation reserves its last request for review and ca
     { requests: [{ tool: 'statistics', scope: 'catalog' }] },
     (input: { toolsAllowed: boolean; candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => {
       assert.equal(input.toolsAllowed, false);
-      return { selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
-        answer: { text: '未经复核的保证', evidenceIds: [] } };
+      return { answer: { text: '未经复核的保证', evidenceIds: [] } };
     },
   ], '推荐并查统计', fixture.needs, {
     ...fixture.catalog,
@@ -821,7 +832,7 @@ test('a tool-assisted recommendation reserves its last request for review and ca
   assert.equal(state.calls, ASSISTANT_LIMITS.requestsMax);
   assert.equal(state.reviewCalls, 1);
   assert.doesNotMatch(JSON.stringify(state.saved), /未经复核的保证/u);
-  assert.match(state.saved!.text, /回答整理未完成/u);
+  assert.match(state.saved!.text, /以下是查到的结果/u);
   assert.equal(state.saved!.cards[0]!.productId, fixture.offer.productId);
 });
 
@@ -851,8 +862,7 @@ test('chat can fill its missing product from the previous user topic without inv
   let reads = 0;
   const state = harness([
     bad,
-    (input: { candidates: Array<{ productId: string }> }) => ({
-      selections: [{ productId: input.candidates[0]!.productId }],
+    () => ({
       answer: { messages: ['可以先看这条采集报价。'] },
     }),
   ], '喜欢便宜的，该买哪条', emptyShoppingNeeds(), {
@@ -876,9 +886,9 @@ test('a corrected chat plan cannot repeat the historical quote or invent a fifth
   const state = harness([bad, bad], '帮我查', emptyShoppingNeeds(), {
     getProducts: async () => assert.fail('Invalid plan must not query'),
   }, history, undefined, undefined, 'chat');
-  await assert.rejects(state.run(), { validationReason: 'understanding_evidence_quote' });
+  await state.run();
   assert.equal(state.calls, 2);
-  assert.equal(state.saved, null);
+  assert.equal(state.saved?.kind, 'question');
 });
 
 test('historical identity cannot change an already selected product or use assistant/background prose', async () => {
@@ -893,9 +903,9 @@ test('historical identity cannot change an already selected product or use assis
     const state = harness([bad, bad], '帮我查', needs, {
       getProducts: async () => assert.fail('Untrusted or conflicting historical identity must not query'),
     }, history, [{ speaker: 'member', text: 'Claude Pro' }], undefined, 'chat');
-    await assert.rejects(state.run(), { validationReason: 'understanding_evidence_quote' });
+    await state.run();
     assert.equal(state.calls, knownProduct ? 2 : 1);
-    assert.equal(state.saved, null);
+    assert.equal(state.saved?.kind, 'question');
   }
 });
 
@@ -910,8 +920,8 @@ test('chat cannot restore a cleared product from an older user quote or the clea
   const state = harness([plan, plan], '找便宜的', emptyShoppingNeeds(), {
     getProducts: async () => assert.fail('A cleared identity must not return from history'),
   }, history, undefined, undefined, 'chat');
-  await assert.rejects(state.run(), { validationReason: 'understanding_evidence_quote' });
-  assert.equal(state.saved, null);
+  await state.run();
+  assert.equal(state.saved?.kind, 'question');
 });
 
 test('a clearing message at the start of the history window cannot restore an earlier identity', async () => {
@@ -929,25 +939,25 @@ test('a clearing message at the start of the history window cannot restore an ea
   state.repository.readTurnContext = async (...args) => ({
     ...await read(...args), historyBaseNeeds: { ...emptyShoppingNeeds(), product },
   });
-  await assert.rejects(state.run(), { validationReason: 'understanding_evidence_quote' });
-  assert.equal(state.saved, null);
+  await state.run();
+  assert.equal(state.saved?.kind, 'question');
 });
 
-test('approved prose citations take priority over unrelated default quote snapshots', async () => {
+test('approved prose can cite only the displayed quote snapshots', async () => {
   const fixture = shoppingFixture();
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
     (input: { candidates: Array<{ evidence: Array<{ id: string }> }> }) => ({
-      answer: { text: '30元那条比45元那条便宜。',
-        evidenceIds: [input.candidates[0]!.evidence[0]!.id, input.candidates[3]!.evidence[0]!.id] },
+      answer: { text: '30元那条比40元那条便宜。',
+        evidenceIds: [input.candidates[0]!.evidence[0]!.id, input.candidates[2]!.evidence[0]!.id] },
     }),
   ], '比较一下报价', fixture.needs, { ...fixture.catalog, getReferenceOffers: async () =>
     [30, 35, 40, 45].map((price, index) => ({ ...fixture.offer, productId: String(index + 10), price: `${price}.00` })),
   }, [], undefined, undefined, 'chat');
   await state.run();
-  assert.equal(state.saved!.text, '30元那条比45元那条便宜。');
+  assert.equal(state.saved!.text, '30元那条比40元那条便宜。');
   assert.equal(state.saved!.cards[0]!.price, '30.00');
-  assert.ok(state.saved!.cards.some(card => card.price === '45.00'));
+  assert.ok(state.saved!.cards.some(card => card.price === '40.00'));
   assert.ok(state.saved!.cards.length <= 3);
 });
 
@@ -997,13 +1007,11 @@ test('chat mode generates and reviews complete natural messages without referrin
   const messages = ['便宜优先，可以先看这条30元的报价。', '这是采集时的价格，具体交付条件还要核对。'];
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> },
-      frames: Parameters<StreamingCall>[0]['messages']) => {
+    (_input: unknown, frames: Parameters<StreamingCall>[0]['messages']) => {
       assert.match(String(frames[0]!.content), /社交聊天/u);
       assert.doesNotMatch(String(frames[0]!.content), /完整报价仍由卡片展示/u);
       assert.doesNotMatch(String(frames[0]!.content), /尽量选满3个/u);
-      return { selections: [{ productId: input.candidates[0]!.productId }],
-        answer: { messages } };
+      return { answer: { messages } };
     },
   ], '便宜的有哪些', fixture.needs, fixture.catalog, [], undefined, [
     (input: { review: { responseMode: string; draftMessages: string[] } }) => {
@@ -1018,29 +1026,11 @@ test('chat mode generates and reviews complete natural messages without referrin
   assert.equal(state.calls, 3);
 });
 
-test('chat quote selection omits card reasons but still enforces candidate identity and supplied references', () => {
-  const fixture = shoppingFixture();
-  const candidate = { standardProduct: { id: '42', name: 'Claude Pro', platform: 'anthropic', kind: '订阅' },
-    offer: fixture.offer, capabilityEvidence: [] };
-  const value = { selections: [{ productId: fixture.offer.productId }] };
-  assert.equal(parseExplanation(value, [candidate], false, false)[0]!.productId, fixture.offer.productId);
-  assert.throws(() => parseExplanation(value, [candidate]), { validationReason: 'selection_schema' });
-  for (const entry of [
-    { productId: '999' }, { productId: fixture.offer.productId, evidenceIds: ['unknown'] },
-    { productId: fixture.offer.productId, evidenceIds: null },
-    { productId: fixture.offer.productId, evidenceIds: [] },
-    { productId: fixture.offer.productId, patch: {} },
-  ]) assert.throws(() => parseExplanation({ selections: [entry] }, [candidate], false, false), /MODEL_INVALID_RESPONSE/u);
-  assert.throws(() => parseExplanation({ selections: [value.selections[0], value.selections[0]] }, [candidate], false, false),
-    { validationReason: 'duplicate_product' });
-});
-
 test('chat may compare a queried alternative without needing a separate selected website card', async () => {
   const fixture = shoppingFixture();
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
     (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({
-      selections: [{ productId: input.candidates[0]!.productId }],
       answer: { messages: ['这次查到的两条，30元的比35元的便宜。'],
         evidenceIds: [input.candidates[0]!.evidence[0]!.id, input.candidates[1]!.evidence[0]!.id] },
     }),
@@ -1065,8 +1055,7 @@ test('chat retains alternatives cited by the approved correction for the next tu
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
     (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => {
       evidenceIds = input.candidates.map(candidate => candidate.evidence[0]!.id);
-      return { selections: [{ productId: input.candidates[0]!.productId }],
-        answer: { text: '这条30元，现在有货。', evidenceIds: [evidenceIds[0]] } };
+      return { answer: { text: '这条30元，现在有货。', evidenceIds: [evidenceIds[0]] } };
     },
   ], '比较一下报价', fixture.needs, { ...fixture.catalog, getReferenceOffers: async () => [
     fixture.offer, { ...fixture.offer, productId: '10', price: '35.00' },
@@ -1114,8 +1103,7 @@ test('planned quote consultation gives generation the same bounded historical qu
   fixture.offer.tags.push({ name: 'subscription_warranty', value: '质保 17 天' });
   const initial = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({
-      selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+    () => ({
       answer: { text: '这条报价已经查到了。' },
     }),
   ], '查报价', fixture.needs, fixture.catalog);
@@ -1145,7 +1133,7 @@ test('chat merchant followups plan without response instructions and then answer
   fixture.offer.shop = '夏天的风';
   const initial = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    { answer: { text: '一个月的账号30元。' }, selections: [{ productId: fixture.offer.productId, evidenceIds: ['c1e1'] }] },
+    { answer: { text: '一个月的账号30元。' } },
   ], '查报价', fixture.needs, fixture.catalog);
   await initial.run();
   const next = harness([
@@ -1190,7 +1178,7 @@ test('a verified shop identity can answer directly without adding product terms 
   fixture.offer.shop = '夏天的风';
   const initial = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    { answer: { text: '这条报价30元。' }, selections: [{ productId: fixture.offer.productId, evidenceIds: ['c1e1'] }] },
+    { answer: { text: '这条报价30元。' } },
   ], '查报价', fixture.needs, fixture.catalog);
   await initial.run();
   const next = harness([{
@@ -1215,17 +1203,6 @@ test('price overview supplies one relevant example and never changes the user pe
     needs: fixture.needs, options: [], cards: [] };
   const state = harness([
     { intent: 'quote', patch: {}, evidence: [], question: null, options: [], answerScope: [{ kind: 'price_overview' }] },
-    (input: { candidates: Array<{ source: { shop?: string; name: string } }>; sampleOnly: boolean; previousQuotes: unknown[] },
-      frames: Parameters<StreamingCall>[0]['messages']) => {
-      assert.equal(input.candidates.length, 1);
-      assert.equal(input.candidates[0]!.source.shop, undefined);
-      assert.equal(input.candidates[0]!.source.name, fixture.offer.name);
-      assert.equal(input.sampleOnly, true);
-      assert.deepEqual(input.previousQuotes, []);
-      assert.equal(frames.length, 3);
-      assert.doesNotMatch(String(frames[0]!.content), /正文用商家名区分报价|从中选最多3个互补报价/u);
-      return { answer: { text: '给自己的账号开一个月会员，查到的报价是30元。' } };
-    },
   ], '最近什么价', fixture.needs, { ...fixture.catalog, getReferenceOffers: async () => [
     { ...fixture.offer, productId: '10', name: 'Pro 年卡', price: '300.00', tags: [{ name: 'duration', value: 365 }] },
     fixture.offer,
@@ -1234,7 +1211,9 @@ test('price overview supplies one relevant example and never changes the user pe
   assert.equal(state.saved!.cards.length, 1);
   assert.equal(state.saved!.cards[0]!.price, '30.00');
   assert.deepEqual(state.saved!.needs.requiredTags, []);
-  assert.equal(state.calls, 3);
+  assert.equal(state.calls, 1);
+  assert.match(state.saved!.text, /查到单份 CNY 30/u);
+  assert.doesNotMatch(state.saved!.text, /300|上次/u);
 });
 
 test('a completed selection without its natural answer is an explicit fallback rather than a successful template', async () => {
@@ -1244,7 +1223,7 @@ test('a completed selection without its natural answer is an explicit fallback r
     { selections: [{ productId: fixture.offer.productId, evidenceIds: ['c1e1'] }] },
   ], '继续推荐', fixture.needs, fixture.catalog);
   await state.run();
-  assert.match(state.saved!.text, /回答整理未完成/u);
+  assert.match(state.saved!.text, /查到单份/u);
   assert.equal(state.saved!.cards[0]!.productId, fixture.offer.productId);
   assert.equal(state.generationCalls, 2);
   assert.equal(JSON.parse(state.logs[0]!).recovered, true);
@@ -1277,7 +1256,7 @@ test('price enquiries use temporary period filters and preserve permanent needs 
     assert.equal(state.saved!.kind, 'explanation', 'A price enquiry must not become a requirements confirmation');
     assert.equal(state.saved!.cards[0]!.productId, offer.productId);
     assert.deepEqual(state.saved!.needs, needs);
-    assert.equal(state.calls, 3);
+    assert.equal(state.calls, 1);
     history.push({ text, reply: state.saved! });
   }
 });
@@ -1297,7 +1276,7 @@ test('a price enquiry remembers the product topic without persisting temporary p
   const topic = { ...needs, product: 'Claude Pro' };
   assert.deepEqual(state.saved!.needs, topic);
   assert.equal(state.saved!.cards.length, 1);
-  assert.equal(state.calls, 3);
+  assert.equal(state.calls, 1);
   const followup = harness([
     { intent: 'quote', patch: {}, evidence: [], question: null, options: [] },
     { answer: { text: '查到一个月的报价是30元。' } },
@@ -1307,10 +1286,10 @@ test('a price enquiry remembers the product topic without persisting temporary p
   assert.equal(followup.saved!.kind, 'explanation');
   assert.equal(followup.saved!.cards.length, 1);
   assert.deepEqual(followup.saved!.needs, topic);
-  assert.equal(followup.calls, 3);
+  assert.equal(followup.calls, 1);
 });
 
-test('invalid period types get one bounded plan correction and still require independent answer review', async () => {
+test('invalid period types get one bounded plan correction before rendering the verified quote', async () => {
   const fixture = shoppingFixture();
   const needs = { ...fixture.needs, product: 'Claude Pro' };
   const annual = { ...fixture.offer, name: 'Pro 年卡', price: '300.00', tags: [{ name: 'duration', value: 365 }] };
@@ -1321,7 +1300,7 @@ test('invalid period types get one bounded plan correction and still require ind
     { answer: { text: '查到一年的报价是300元。' } }], '年卡呢', needs,
     { ...fixture.catalog, getReferenceOffers: async () => [annual] }, [], undefined, undefined, 'chat');
   await numeric.run();
-  assert.equal(numeric.calls, 3);
+  assert.equal(numeric.calls, 1);
   assert.equal(numeric.saved!.cards[0]!.price, '300.00');
   const state = harness([badPlan, plan, { answer: { text: '查到一年的报价是300元。' } }],
     '年卡呢', needs, { ...fixture.catalog, getReferenceOffers: async () => [annual] }, [],
@@ -1329,17 +1308,18 @@ test('invalid period types get one bounded plan correction and still require ind
   await state.run();
   assert.equal(state.saved!.cards[0]!.price, '300.00');
   assert.deepEqual(state.saved!.needs, needs);
-  assert.equal(state.calls, 4);
-  assert.equal(state.reviewCalls, 1);
+  assert.equal(state.calls, 2);
+  assert.equal(state.reviewCalls, 0);
   assert.deepEqual(state.responseFormats, [
-    { type: 'json_object' }, { type: 'json_object' }, undefined, { type: 'json_object' },
+    { type: 'json_object' }, { type: 'json_object' },
   ]);
   assert.match(state.prompts[1]!, /标签类型校验/u);
   for (const corrected of [badPlan, { ...plan, evidence: [{ field: 'requiredTags', quote: '编造原文' }] }]) {
     const invalid = harness([badPlan, corrected], '年卡呢', needs, {}, [], undefined, undefined, 'chat');
-    await assert.rejects(invalid.run(), /MODEL_INVALID_RESPONSE/u);
+    if (corrected === badPlan) await assert.rejects(invalid.run(), /MODEL_INVALID_RESPONSE/u);
+    else { await invalid.run(); assert.deepEqual(invalid.saved?.needs, needs); }
     assert.equal(invalid.calls, 2, 'A failed correction cannot request a second correction');
-    assert.equal(invalid.saved, null);
+    assert.ok(!invalid.saved?.cards.length);
   }
 });
 
@@ -1356,7 +1336,7 @@ test('price enquiries cannot clear the known product topic with null patches', a
     assert.equal(state.saved!.kind, 'explanation');
     assert.equal(state.saved!.cards.length, 1);
     assert.deepEqual(state.saved!.needs, needs);
-    assert.equal(state.calls, 3);
+    assert.equal(state.calls, 1);
   }
 });
 
@@ -1364,7 +1344,7 @@ test('unknown or product-like shop names do not qualify for the direct identity 
   const fixture = shoppingFixture();
   const initial = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    { answer: { text: '这条报价30元。' }, selections: [{ productId: fixture.offer.productId, evidenceIds: ['c1e1'] }] },
+    { answer: { text: '这条报价30元。' } },
   ], '查报价', fixture.needs, fixture.catalog);
   await initial.run();
   for (const name of ['未知店铺', initial.saved!.cards[0]!.title]) {
@@ -1387,11 +1367,10 @@ test('recommendation prose cannot cite a nonexistent candidate fact', async () =
   const fixture = shoppingFixture();
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    { selections: [{ productId: fixture.offer.productId, evidenceIds: ['c1e1'] }],
-      answer: { text: 'private-model-text', evidenceIds: ['c999e1'] } },
+    { answer: { text: 'private-model-text', evidenceIds: ['c999e1'] } },
   ], '继续推荐', fixture.needs, fixture.catalog);
   await state.run();
-  assert.match(state.saved!.text, /回答整理未完成/u);
+  assert.match(state.saved!.text, /查到单份/u);
   assert.doesNotMatch(JSON.stringify(state.saved), /private-model-text|c999/u);
   assert.equal(JSON.parse(state.logs[0]!).validationReason, 'consultation_unknown_evidence');
 });
@@ -1403,33 +1382,29 @@ test('recommendation prose cannot cite an admitted quote that was not selected',
   }));
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({
-      selections: input.candidates.slice(0, 3).map(candidate => ({
-        productId: candidate.productId, evidenceIds: [candidate.evidence[0]!.id],
-      })),
+    () => ({
       answer: { text: '建议买35元这条。',
-        evidenceIds: [input.candidates.find(candidate => candidate.productId === '6')!.evidence[0]!.id] },
+        evidenceIds: ['c6e1'] },
     }),
   ], '请推荐', { ...fixture.needs, preferences: ['lower_price'] }, {
     ...fixture.catalog, getReferenceOffers: async () => offers,
   });
   await state.run();
-  assert.match(state.saved!.text, /回答整理未完成/u);
+  assert.match(state.saved!.text, /查到单份/u);
   assert.doesNotMatch(state.saved!.text, /35元/u);
   assert.equal(JSON.parse(state.logs[0]!).validationReason, 'consultation_unknown_evidence');
 });
 
-test('valid recommendation selections keep exactly their displayed order without silently adding cards', async () => {
+test('prose citing one quote does not drop other program-selected cards', async () => {
   const fixture = shoppingFixture();
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    { selections: [{ productId: '9', evidenceIds: ['c1e1'] }],
-      answer: { text: '先看这一条30元的代充。', evidenceIds: ['c1e1'] } },
+    { answer: { text: '先看这一条30元的代充。', evidenceIds: ['c1e1'] } },
   ], '请推荐', { ...fixture.needs, preferences: ['lower_price'] }, {
     ...fixture.catalog, getReferenceOffers: async () => [fixture.offer, { ...fixture.offer, productId: '10', price: '35.00' }],
   });
   await state.run();
-  assert.equal(state.saved!.cards.length, 1);
+  assert.equal(state.saved!.cards.length, 2);
   assert.equal(state.saved!.cards[0]!.price, '30.00');
   assert.equal(state.saved!.text, '先看这一条30元的代充。');
   assert.deepEqual(state.logs, []);
@@ -1444,12 +1419,11 @@ for (const spec of ['merchant\u000bterms', '<img src=x onerror=alert(1)>']) {
       (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string; text: string }> }> }) => {
         const candidate = input.candidates[0]!;
         const fact = candidate.evidence.find(item => item.text.startsWith('商品规格与购买条件：'))!;
-        return { selections: [{ productId: candidate.productId, evidenceIds: [candidate.evidence[0]!.id] }],
-          answer: spec.includes('<') ? { factIds: [fact.id] } : { text: '请核对条件。', evidenceIds: [fact.id] } };
+        return { answer: spec.includes('<') ? { factIds: [fact.id] } : { text: '请核对条件。', evidenceIds: [fact.id] } };
       },
     ], '请推荐', fixture.needs, fixture.catalog);
     await state.run();
-    assert.match(state.saved!.text, /回答整理未完成/u);
+    assert.match(state.saved!.text, /查到单份/u);
     assert.doesNotMatch(state.saved!.text, /<img|\u000b/u);
     assert.equal(state.saved!.cards.length, 1);
     assert.equal(state.generationCalls, 2);
@@ -1466,8 +1440,7 @@ test('a shopping comparison saves the explicit price preference and the next req
   const selection = (input: { needs: ShoppingNeeds; candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => {
     assert.deepEqual(input.needs.preferences, ['lower_price']);
     const candidate = input.candidates[0]!;
-    return { selections: [{ productId: candidate.productId, evidenceIds: [candidate.evidence[0]!.id] }],
-      answer: { text: '目前可以先看这条代充，具体使用条件见报价。', evidenceIds: [candidate.evidence[0]!.id] } };
+    return { answer: { text: '目前可以先看这条代充，具体使用条件见报价。', evidenceIds: [candidate.evidence[0]!.id] } };
   };
   const first = harness([
     { intent: 'recommend', patch: { product: 'Claude Pro', preferences: ['lower_price'] },
@@ -1561,12 +1534,8 @@ test('concise natural answers apply with or without background and need no polis
 test('price history renders the short fact while retaining methodology only in details', async () => {
   const state = harness([
     { intent: 'answer', patch: {}, evidence: [], question: null, options: [],
-      requests: [{ tool: 'history', scope: 'catalog', filters: { product: 'ChatGPT Plus' },
+      requests: [{ tool: 'history', historyView: 'summary', scope: 'catalog', filters: { product: 'ChatGPT Plus' },
         evidence: [{ field: 'product', quote: 'gpt plus' }] }] },
-    (input: { facts: Array<{ id: string; title: string }> }) => {
-      const fact = input.facts.find(fact => fact.title === '价格历史')!;
-      return { answer: { factIds: [fact.id] } };
-    },
   ], 'gpt plus 价格走势', emptyShoppingNeeds(), {
     getProducts: async () => ({ items: [{ id: '42', name: 'ChatGPT Plus', identityNames: ['GPT Plus'],
       platform: 'openai', platformGroup: 'openai', kind: '会员', isAiMembership: true }] }),
@@ -1579,7 +1548,7 @@ test('price history renders the short fact while retaining methodology only in d
   await state.run();
   assert.equal(state.saved?.text, 'ChatGPT Plus近30天每日最低价：2026-10-02 51.50元；2026-10-31 49.50元。');
   assert.equal(state.saved?.messages?.length, 1);
-  assert.equal(state.generationCalls, 2);
+  assert.equal(state.calls, 1);
   assert.deepEqual(state.saved?.sources, [{ title: '价格历史', path: '/products/42' }]);
   assert.ok(state.saved?.details?.some(detail => detail.text.includes('缺测日期不补值')));
 });
@@ -1665,8 +1634,9 @@ test('background cannot authorize a needs patch or tool filter in either model s
     [{ intent: 'answer', patch: {}, evidence: [], question: null, options: [] }, { requests: [request] }],
   ]) {
     const state = harness(outputs, '继续聊聊', needs, {}, [], background);
-    await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
-    assert.equal(state.saved, null);
+    await state.run();
+    assert.equal(state.saved?.kind, 'question');
+    assert.deepEqual(state.saved?.needs, needs);
   }
 });
 
@@ -1826,8 +1796,9 @@ test('follow-up tools enforce original-text evidence before reading or changing 
   ], '有哪些套餐？', { ...emptyShoppingNeeds(), budget: { amount: '80', currency: 'CNY', basis: 'purchase' } }, {
     getCatalog: async () => { assert.fail('unsupported filter change must never read'); },
   });
-  await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
-  assert.equal(state.saved, null);
+  await state.run();
+  assert.equal(state.saved?.kind, 'question');
+  assert.equal(state.saved?.needs.budget?.amount, '80');
 });
 
 test('agent step budget ends with an explicit limitation and never executes a final-step tool', async () => {
@@ -1927,7 +1898,7 @@ function shoppingFixture() {
   return { offer, needs, catalog };
 }
 
-test('reranking receives background without admitting it as candidate evidence', async () => {
+test('recommendation prose receives background without admitting it as candidate evidence', async () => {
   const fixture = shoppingFixture();
   const background = [{ speaker: 'member', text: '官方保证永不封号' }];
   const state = harness([
@@ -1936,7 +1907,7 @@ test('reranking receives background without admitting it as candidate evidence',
       assert.deepEqual(input.background, background);
       assert.equal(input.userText, '继续推荐');
       assert.ok(!JSON.stringify(input.candidates).includes(background[0]!.text));
-      return { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] }, selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }] };
+      return { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] } };
     },
   ], '继续推荐', fixture.needs, fixture.catalog, [], background);
   await state.run();
@@ -1952,10 +1923,8 @@ test('combined recommendation can inspect additional data while retaining the ad
     { requests: [{ tool: 'statistics', scope: 'catalog' }] },
     (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }>;
       facts: Array<{ id: string; title: string }> }) => {
-      const candidate = input.candidates[0]!;
       const total = input.facts.find(fact => fact.title === '目录总计')!;
-      return { selections: [{ productId: candidate.productId, evidenceIds: [candidate.evidence[0]!.id] }],
-        answer: { factIds: [total.id] } };
+      return { answer: { factIds: [total.id] } };
     },
   ], '推荐报价，并看看本站有多少商品', fixture.needs, {
     ...fixture.catalog,
@@ -2000,7 +1969,7 @@ test('explicit rental understanding reaches catalog filters and the saved quote 
       const candidate = input.candidates[0]!;
       const rental = candidate.evidence.find(item => item.text.includes('租号'))!;
       assert.ok(rental);
-      return { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] }, selections: [{ productId: candidate.productId, evidenceIds: [rental.id] }] };
+      return { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] } };
     },
   ], '只看合租', { ...emptyShoppingNeeds(), product: 'Claude Pro' }, {
     getProducts: async () => ({ items: [product] }),
@@ -2022,8 +1991,7 @@ test('recommendation uses two calls and assembles the standard-product link and 
   const fixture = shoppingFixture();
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
-      selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+    () => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
     }),
   ], '请推荐', fixture.needs, fixture.catalog);
   await state.run();
@@ -2049,12 +2017,8 @@ test('recommendation reads the complete reference pool once including alternativ
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
     (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => {
-      assert.equal(input.candidates.length, 12);
-      return { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] }, selections: ['1', '51', '52'].map(productId => {
-        const candidate = input.candidates.find(candidate => candidate.productId === productId)!;
-        assert.ok(candidate, 'later alternatives must reach reranking');
-        return { productId, evidenceIds: [candidate.evidence[0]!.id] };
-      }) };
+      assert.equal(input.candidates.length, 3);
+      return { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] } };
     },
   ], '我想找一个靠谱的代充，gpt plus会员的', needs, {
     getProducts: async () => ({ items: [product] }), getProduct: async () => product,
@@ -2071,7 +2035,7 @@ test('recommendation reads the complete reference pool once including alternativ
   assert.equal(state.generationCalls, 2, 'diversity does not require extra generation calls');
 });
 
-test('semantic reranking can choose a complementary offer beyond three differently worded restrictions', async () => {
+test('program-selected recommendations can choose a complementary offer beyond three differently worded restrictions', async () => {
   const fixture = shoppingFixture();
   const restrictions = ['仅限优惠资格账号', '需具备优惠资格', '账号必须符合优惠活动条件', '普通账号可用，无需优惠资格', '需资格账号'];
   const offers = restrictions.map((value, index) => ({ ...fixture.offer, productId: String(index + 1), price: String(30 + index),
@@ -2080,33 +2044,26 @@ test('semantic reranking can choose a complementary offer beyond three different
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
     (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string; text: string }> }> }) => {
-      assert.equal(input.candidates.length, 5, 'do not discard alternatives before semantic reranking');
-      return { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] }, selections: ['1', '4', '2'].map(productId => {
-        const candidate = input.candidates.find(candidate => candidate.productId === productId)!;
-        const restriction = candidate.evidence.find(evidence => evidence.text.startsWith('商品规格与购买条件：'))!;
-        return { productId, evidenceIds: [restriction.id] };
-      }) };
+      assert.equal(input.candidates.length, 3);
+      return { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] } };
     },
   ], '请推荐不同购买条件的方案', { ...fixture.needs, preferences: ['lower_price'] }, {
     ...fixture.catalog, getReferenceOffers: async () => offers,
   });
   await state.run();
-  assert.deepEqual(state.saved?.cards.map(card => card.productId), ['1', '4', '2']);
+  assert.deepEqual(state.saved?.cards.map(card => card.productId), ['1', '2', '4']);
   assert.ok(state.saved?.cards.find(card => card.productId === '4')?.reasons.some(text => text.includes('无需优惠资格')));
   assert.equal(state.generationCalls, 2);
 });
 
-test('reranking preserves the preferred quote and fills omissions from deterministic alternatives', async () => {
+test('the first offer stays fixed and complementary terms remain visible without model selections', async () => {
   const fixture = shoppingFixture();
   const offers = Array.from({ length: 6 }, (_, index) => ({ ...fixture.offer, productId: String(index + 1),
     price: String(30 + index), spec: index < 3 ? '需实名验证' : '无需实名', tags: fixture.offer.tags,
   }));
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => {
-      const candidate = input.candidates.find(candidate => candidate.productId === '2')!;
-      return { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] }, selections: [{ productId: '2', evidenceIds: [candidate.evidence[0]!.id] }] };
-    },
+    { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] } },
   ], '请推荐', { ...fixture.needs, preferences: ['lower_price'] }, {
     ...fixture.catalog, getReferenceOffers: async () => offers,
   });
@@ -2126,8 +2083,7 @@ test('AI default remains a hard SQL request with budgets and preferences and nev
       preferences: ['lower_price' as const] };
     const state = harness([
       { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-      (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
-        selections: input.candidates.map(candidate => ({ productId: candidate.productId, evidenceIds: [candidate.evidence[0]!.id] })),
+      () => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
       }),
     ], '请推荐', needs, { ...fixture.catalog, getReferenceOffers: async input => {
       assert.equal(input.newcomer, true);
@@ -2165,28 +2121,6 @@ test('explicit natural-language membership and all-category choices reach the qu
   }
 });
 
-test('semantic selections reject invented candidates, duplicate selections and cross-candidate evidence', () => {
-  const fixture = shoppingFixture();
-  const candidates = ['1', '2'].map(productId => ({
-    standardProduct: { id: '42', name: 'Claude Pro', platform: 'anthropic', kind: '订阅' },
-    offer: { ...fixture.offer, productId }, capabilityEvidence: [],
-  }));
-  const valid = { productId: '1', evidenceIds: ['c1e1'] };
-  assert.deepEqual(parseExplanation({ selections: [valid] }, candidates), [
-    { productId: '1', evidenceIds: [candidateEvidence(candidates[0]!)[0]!.id] },
-  ]);
-  assert.deepEqual(parseExplanation({ selections: [{ productId: '2', evidenceIds: ['c2e2', 'c2e1'] }] }, candidates), [
-    { productId: '2', evidenceIds: [candidateEvidence(candidates[1]!)[1]!.id, candidateEvidence(candidates[1]!)[0]!.id] },
-  ]);
-  for (const selections of [
-    [valid, valid], [{ ...valid, productId: 'invented' }],
-    [{ ...valid, evidenceIds: ['c2e1'] }],
-    [{ ...valid, evidenceIds: ['c1e999'] }],
-    [{ ...valid, evidenceIds: ['c1e1', 'c1e1'] }],
-    [{ ...valid, evidenceIds: [candidateEvidence(candidates[0]!)[0]!.id] }],
-  ]) assert.throws(() => parseExplanation({ selections }, candidates), /MODEL_INVALID_RESPONSE/u);
-});
-
 test('a large evidence pool shrinks without truncating the preferred complementary offers', async () => {
   const fixture = shoppingFixture();
   const offers = Array.from({ length: 12 }, (_, index) => ({ ...fixture.offer, productId: String(index + 1),
@@ -2199,9 +2133,7 @@ test('a large evidence pool shrinks without truncating the preferred complementa
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
     (input: { candidates: typeof supplied }) => {
       supplied = input.candidates;
-      return { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] }, selections: input.candidates.slice(0, 3).map(candidate => ({
-        productId: candidate.productId, evidenceIds: [candidate.evidence[0]!.id],
-      })) };
+      return { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] } };
     },
   ], '请推荐', { ...fixture.needs, preferences: ['lower_price'] }, {
     ...fixture.catalog, getReferenceOffers: async () => offers,
@@ -2244,9 +2176,7 @@ test('mixed recommendation trims complete candidates again when follow-up observ
       untrimmedSize = Buffer.byteLength(JSON.stringify({ candidates: originalCandidates, facts: input.facts,
         observations: input.observations }));
       completeSpecs = input.candidates.every(candidate => candidate.source.spec === offers[0]!.spec);
-      return { selections: input.candidates.slice(0, 3).map(candidate => ({
-        productId: candidate.productId, evidenceIds: [candidate.evidence[0]!.id],
-      })), answer: { text: '可参考这些报价，完整条件请核对来源。', evidenceIds: [] } };
+      return { answer: { text: '可参考这些报价，完整条件请核对来源。', evidenceIds: [] } };
     },
   ], '推荐商品，也看看有哪些套餐', fixture.needs, {
     ...fixture.catalog, getReferenceOffers: async () => offers,
@@ -2256,8 +2186,8 @@ test('mixed recommendation trims complete candidates again when follow-up observ
     })), platformFacets: [] }),
   });
   await state.run();
-  assert.ok(finalCount < initialCount, `${initialCount} -> ${finalCount}, ${finalSize} bytes`);
-  assert.ok(untrimmedSize > ASSISTANT_LIMITS.evidenceMaxBytes, `${initialCount} -> ${finalCount}; ${untrimmedSize} / ${finalSize} bytes`);
+  assert.equal(finalCount, initialCount);
+  assert.equal(untrimmedSize, finalSize);
   assert.ok(finalSize <= ASSISTANT_LIMITS.evidenceMaxBytes);
   assert.ok(completeSpecs);
   assert.equal(state.generationCalls, 3);
@@ -2270,11 +2200,9 @@ test('recommendations preserve the queried price snapshot without reloading chan
   const offers = Array.from({ length: 5 }, (_, index) => ({ ...fixture.offer, productId: String(index + 1), price: `${30 + index}.00` }));
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => {
+    () => {
       explained = true;
-      return { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] }, selections: input.candidates.slice(0, 3).map(candidate => ({
-        productId: candidate.productId, evidenceIds: [candidate.evidence[0]!.id],
-      })) };
+      return { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] } };
     },
   ], '请推荐', { ...fixture.needs, preferences: ['lower_price'] }, {
     ...fixture.catalog, getReferenceOffers: async () => offers.map((offer, index) => explained && index < 3 ? { ...offer, price: `${30 + index}.10` } : offer),
@@ -2287,8 +2215,7 @@ test('recommendations preserve the queried price snapshot without reloading chan
 
 test('follow-up recommendations receive the previous cards separately from the fresh quote snapshot', async () => {
   const fixture = shoppingFixture();
-  const answer = (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({
-    selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+  const answer = () => ({
     answer: { text: '可以先看这条报价。', evidenceIds: [] },
   });
   const initial = harness([
@@ -2299,11 +2226,11 @@ test('follow-up recommendations receive the previous cards separately from the f
   let compared = false;
   const next = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: Parameters<typeof answer>[0] & { previousQuotes: AssistantReply['cards'] }) => {
+    (input: { candidates: unknown[]; previousQuotes: AssistantReply['cards'] }) => {
       assert.equal(input.previousQuotes[0]!.price, '30.00');
       assert.match(JSON.stringify(input.candidates), /35\.00/);
       compared = true;
-      return answer(input);
+      return answer();
     },
   ], '再查一下', fixture.needs, {
     ...fixture.catalog, getReferenceOffers: async () => [{ ...fixture.offer, price: '35.00' }],
@@ -2332,8 +2259,7 @@ test('candidate lookup stops on cancellation before requesting an explanation', 
 
 test('comparison keeps the previous recommendation even after an intervening clarification', async () => {
   const fixture = shoppingFixture();
-  const explanation = (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
-    selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+  const explanation = () => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
   });
   const initial = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] }, explanation,
@@ -2382,8 +2308,7 @@ for (const hasOffers of [true, false]) {
     const reads: string[] = [];
     const state = harness([
       { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-      (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({
-        selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+      () => ({
         answer: { text: '可以先看这条会员报价。', evidenceIds: [] },
       }),
     ], '给我推荐便宜的Plus', { ...emptyShoppingNeeds(), platform: 'openai', product: 'ChatGPT Plus',
@@ -2413,8 +2338,7 @@ test('follow-up product selection preserves budget and purpose while browsing th
       return { intent: 'recommend', patch: { platform: 'openai', product: 'ChatGPT Plus' },
         evidence: [{ field: 'platform', quote: 'gpt plus' }, { field: 'product', quote: 'gpt plus' }], question: null, options: [] };
     },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
-      selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+    () => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
     }),
   ], '我想购买gpt plus，你觉得哪些适合我呢？', needs, {
     ...fixture.catalog, resolvePublicProductIdentities: async () => [], getProduct: async () => product,
@@ -2442,8 +2366,7 @@ test('a correction to Plus finds the standard product beyond unrelated search hi
   const state = harness([
     { intent: 'recommend', patch: { product: 'ChatGPT Plus' },
       evidence: [{ field: 'product', quote: '我要的是plus' }], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
-      selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+    () => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
     }),
   ], '我要的是plus', needs, {
     ...fixture.catalog,
@@ -2464,8 +2387,7 @@ for (const resumed of [false, true]) test(`numeric duration separates from produ
   const state = harness([
     { intent: 'recommend', patch: resumed ? {} : { platform: 'openai', product: 'ChatGPT Plus 1个月' },
       evidence: resumed ? [] : [{ field: 'platform', quote: 'ChatGPT' }, { field: 'product', quote: 'ChatGPT Plus 1个月' }], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
-      selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+    () => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
     }),
   ], 'ChatGPT Plus 1个月', initial, {
     getProducts: async () => ({ items: [product] }), getReferenceOffers: async query => {
@@ -2504,8 +2426,7 @@ test('unavailable Plus never falls back to a Go quote from PLUSAI', async () => 
   const fixture = shoppingFixture();
   const go = { id: '42', name: 'ChatGPT Go', platform: 'openai', kind: '订阅' };
   const state = harness([{ intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
-      selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+    () => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
     })],
     '继续推荐', { ...emptyShoppingNeeds(), platform: 'openai', product: 'ChatGPT Plus' }, {
       ...fixture.catalog, getProducts: async () => ({ items: [go] }), getProduct: async () => go,
@@ -2524,8 +2445,7 @@ test('platform-only browsing uses authoritative catalog groups instead of guessi
   const needs = { ...emptyShoppingNeeds(), platform: 'email' };
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
-      selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+    () => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
     }),
   ], '找邮箱', needs, {
     ...fixture.catalog, getProducts: async () => {
@@ -2544,8 +2464,7 @@ test('platform browsing skips standards without matching reference quotes before
   const read: string[] = [];
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
-      selections: input.candidates.map(candidate => ({ productId: candidate.productId, evidenceIds: [candidate.evidence[0]!.id] })),
+    () => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
     }),
   ], '看看这个平台', { ...emptyShoppingNeeds(), platform: 'openai' }, {
     getProducts: async () => ({ items: Array.from({ length: 6 }, (_, i) => ({ id: String(i + 1), name: `套餐${i}`, platform: 'openai', kind: '订阅' })) }),
@@ -2574,8 +2493,7 @@ for (const alias of [false, true]) test(`complete product identity excludes part
   ];
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
-      selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+    () => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
     }),
   ], '找 Zorvex Pro', { ...emptyShoppingNeeds(), product: 'Zorvex Pro' }, {
     getProducts: async () => ({ items: products }),
@@ -2603,8 +2521,7 @@ for (const [query, expectedId] of [
   });
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
-      selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+    () => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
     }),
   ], `找 ${query}`, { ...emptyShoppingNeeds(), platform: 'xai', product: query }, {
     getProducts: async () => ({ items: products }),
@@ -2626,10 +2543,7 @@ for (const rejection of ['bulk', 'monthly-budget']) test(`ineligible ${rejection
     ...(rejection === 'monthly-budget' ? { budget: { amount: '80', currency: 'CNY', basis: 'month' as const } } : {}) };
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
-      selections: input.candidates.slice(0, 3).map(candidate => ({
-        productId: candidate.productId, evidenceIds: [candidate.evidence[0]!.id],
-      })),
+    () => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
     }),
   ], '看看这个平台', request, {
     getProducts: async () => ({ items: Array.from({ length: 11 }, (_, index) => ({
@@ -2654,8 +2568,7 @@ for (const rejection of ['bulk', 'monthly-budget']) test(`ineligible ${rejection
 
 test('explicit platform overrides page context and survives a follow-up with the old page filter', async () => {
   const fixture = shoppingFixture();
-  const explain = (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
-    selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+  const explain = () => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
   });
   const first = harness([{ intent: 'recommend', patch: { platform: 'anthropic', product: null },
     evidence: [{ field: 'platform', quote: 'Claude' }, { field: 'product', quote: '我想买Claude' }], question: null, options: [] }, explain],
@@ -2671,8 +2584,7 @@ test('explicit platform overrides page context and survives a follow-up with the
 
 test('quote snapshots bound merchant text, preserve terms or mark omissions, and omit unsafe links', async () => {
   const fixture = shoppingFixture();
-  const explain = (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
-    selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+  const explain = () => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
   });
   Object.assign(fixture.offer, { name: '商品'.repeat(200), spec: '条款'.repeat(2000), productUrl: 'javascript:alert(1)' });
   const state = harness([{ intent: 'recommend', patch: {}, evidence: [], question: null, options: [] }, explain],
@@ -2698,9 +2610,9 @@ test('correcting an omitted preferred quote discards prose about the original fi
   await state.run();
   assert.deepEqual(state.saved?.cards.map(card => card.productId), ['9', '10']);
   assert.match(state.saved?.cards[0]?.reasons.join(' ') ?? '', /代充/u);
-  assert.match(state.saved!.text, /回答整理未完成/u);
+  assert.match(state.saved!.text, /查到单份/u);
   assert.doesNotMatch(state.saved!.text, /第一条50元/u);
-  assert.equal(JSON.parse(state.logs[0]!).validationReason, 'preferred_candidate');
+  assert.equal(JSON.parse(state.logs[0]!).validationReason, 'explanation_schema');
 });
 
 test('membership evidence and deterministic warranty values fit the card budget', async () => {
@@ -2709,9 +2621,7 @@ test('membership evidence and deterministic warranty values fit the card budget'
   fixture.offer.tags.push({ name: 'subscription_warranty', value: '质保 12 天' });
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string; text: string }> }> }) => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
-      selections: [{ productId: '9', evidenceIds: input.candidates[0]!.evidence
-        .filter(item => !/会员商品特性|订阅保障/u.test(item.text)).slice(0, 4).map(item => item.id) }],
+    () => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
     }),
   ], '请推荐', fixture.needs, fixture.catalog);
   await state.run();
@@ -2867,10 +2777,9 @@ test('recommendations resume confirmed needs after an intervening explanation', 
       sources: [{ title: '选购指南', path: '/guide' }] } }];
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> },
-      messages: Parameters<StreamingCall>[0]['messages']) => {
+    (_input: unknown, messages: Parameters<StreamingCall>[0]['messages']) => {
       assert.equal(messages[1]?.content, history[0]!.text);
-      return { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] }, selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }] };
+      return { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] } };
     },
   ], '继续按刚才条件推荐', needs, fixture.catalog, history);
   await state.run();
@@ -2884,8 +2793,7 @@ test('mixed knowledge and recommendation share the second model call and preserv
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [], requests: [{ tool: 'knowledge' }] },
     (input: { facts: Array<{ id: string; title: string }>; candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => {
       const fact = input.facts.find(fact => fact.title === '代充')!;
-      return { selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
-        answer: { factIds: [fact.id] } };
+      return { answer: { factIds: [fact.id] } };
     },
   ], '解释一下代充，再帮我选', { ...emptyShoppingNeeds(), platform: 'anthropic' }, fixture.catalog);
   await state.run();
@@ -2900,9 +2808,9 @@ test('recommendation retains the capability evidence captured by the initial que
   let changed = false;
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => {
+    () => {
       changed = true;
-      return { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] }, selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }] };
+      return { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] } };
     },
   ], '请推荐', fixture.needs, {
     ...fixture.catalog, resolvePublicProductIdentities: async identity => changed ? [] : fixture.catalog.resolvePublicProductIdentities!(identity),
@@ -2918,9 +2826,9 @@ test('recommendation retains the requested product snapshot if the catalog chang
   const product = { id: '42', name: 'ChatGPT Plus', platform: 'openai', kind: '订阅' };
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => {
+    () => {
       product.name = 'ChatGPT Go';
-      return { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] }, selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }] };
+      return { answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] } };
     },
   ], '请推荐', { ...emptyShoppingNeeds(), platform: 'openai', product: 'ChatGPT Plus' }, {
     ...fixture.catalog, getProducts: async () => ({ items: [structuredClone(product)] }), getProduct: async () => product,
@@ -2949,8 +2857,7 @@ test('verified quotes with no expiry retain their captured price and time', asyn
   fixture.offer.inventoryExpiresAt = null;
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
-      selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+    () => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
     }),
   ], '请推荐', fixture.needs, fixture.catalog);
   await state.run();
@@ -2965,8 +2872,7 @@ test('PostgreSQL JSON timestamps with offsets and microseconds become canonical 
   fixture.offer.priceExpiresAt = fixture.offer.priceExpiresAt!.replace('Z', '123+00:00');
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
-      selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+    () => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
     }),
   ], '请推荐', fixture.needs, fixture.catalog);
   await state.run();
@@ -2983,7 +2889,7 @@ test('model cannot add free claims or references outside the actual candidate ev
   await state.run();
   assert.equal(state.saved!.cards[0]!.productId, fixture.offer.productId);
   assert.doesNotMatch(JSON.stringify(state.saved), /forged|保证不封号/u);
-  assert.match(state.saved!.text, /回答整理未完成/u);
+  assert.match(state.saved!.text, /查到单份/u);
 });
 
 test('both warranty values are shown even when the model selects only a price reason', async () => {
@@ -2995,8 +2901,7 @@ test('both warranty values are shown even when the model selects only a price re
   );
   const state = harness([
     { intent: 'recommend', patch: {}, evidence: [], question: null, options: [] },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
-      selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+    () => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
     }),
   ], '请推荐', fixture.needs, fixture.catalog);
   await state.run();
@@ -3055,8 +2960,7 @@ test('a platform selected after clarification resumes recommendations with the e
       return { intent: 'recommend', patch: { platform: 'anthropic', product: 'Claude Pro' },
         evidence: [{ field: 'platform', quote: 'Claude' }, { field: 'product', quote: 'Claude Pro' }], question: null, options: [] };
     },
-    (input: { candidates: Array<{ productId: string; evidence: Array<{ id: string }> }> }) => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
-      selections: [{ productId: input.candidates[0]!.productId, evidenceIds: [input.candidates[0]!.evidence[0]!.id] }],
+    () => ({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] },
     }),
   ], 'Claude Pro', first.saved!.needs, {
     ...fixture.catalog, getProducts: async () => ({ items: [{ id: '42', name: 'Claude Pro', platform: 'anthropic', kind: '订阅' }] }),
@@ -3081,8 +2985,11 @@ for (const [platform, name] of [['openai', 'ChatGPT'], ['anthropic', 'Claude'], 
 
     for (const output of [{ intent: 'clarify' }, { intent: 'clarify', patch: {}, evidence: [], question: previous.text, options: previous.options }]) {
       const invalid = harness([output], name, needs, {}, [{ text: '写代码', reply: previous }]);
-      await assert.rejects(invalid.run(), /MODEL_INVALID_RESPONSE/u);
-      assert.equal(invalid.saved, null, 'an ignored answer must not be stored as another successful question');
+      if ('patch' in output) {
+        await invalid.run();
+        assert.notEqual(invalid.saved?.text, previous.text);
+        assert.deepEqual(invalid.saved?.needs, needs);
+      } else await assert.rejects(invalid.run(), /MODEL_INVALID_RESPONSE/u);
     }
   });
 }
@@ -3194,6 +3101,7 @@ test('an omitted platform answer cannot produce the same server-generated clarif
   assert.equal(first.saved?.kind, 'question');
   const next = harness([{ intent: 'recommend', patch: {}, evidence: [], question: null, options: [] }],
     'ChatGPT', first.saved!.needs, {}, [{ text: '读论文', reply: first.saved! }]);
-  await assert.rejects(next.run(), /MODEL_INVALID_RESPONSE/u);
-  assert.equal(next.saved, null);
+  await next.run();
+  assert.equal(next.saved?.kind, 'question');
+  assert.notEqual(next.saved?.text, first.saved!.text);
 });

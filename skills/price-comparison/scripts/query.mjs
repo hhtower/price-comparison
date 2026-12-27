@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseEnv } from 'node:util';
 
-const tools = ['search_products', 'get_product_offers', 'get_price_history'];
+const tools = ['search_products', 'get_product_offers', 'get_price_history', 'compare_offers', 'get_price_summary'];
 const protocolVersion = '2025-11-25';
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 class AccessError extends Error {}
@@ -40,7 +40,7 @@ async function configuration() {
 async function main() {
   const [command, input = '{}', ...extra] = process.argv.slice(2);
   if (command === '--help') {
-    console.log('Usage: node query.mjs check|tools|search_products|get_product_offers|get_price_history [JSON object]');
+    console.log(`Usage: node query.mjs check|tools|${tools.join('|')} [JSON object]`);
     return;
   }
   if (extra.length || !['check', 'tools', ...tools].includes(command)) throw new AccessError('Unknown command. Run with --help.');
@@ -100,6 +100,11 @@ async function main() {
   } else {
     const response = await rpc('tools/call', { name: command, arguments: args });
     if (response.isError || !object(response.structuredContent)) {
+      const message = response.content?.[0]?.text;
+      if (message === 'Result too large. Narrow the filters or reduce the page size.'
+        || message === 'Invalid catalog filters.' || message === 'Catalog data is unavailable. Try again later.') {
+        throw new AccessError(message);
+      }
       throw new AccessError('Price query failed. Check tool arguments with the tools command; do not use this result as a quote.');
     }
     result = response.structuredContent;

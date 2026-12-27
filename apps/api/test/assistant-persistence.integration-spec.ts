@@ -265,6 +265,21 @@ test('only one concurrent turn is accepted per session', async () => {
   assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
 });
 
+test('same-question recovery only flags the last failed invalid response in this session', async () => {
+  for (const [text, code, expected] of [['同题', 'MODEL_INVALID_RESPONSE', true], ['换题', 'MODEL_INVALID_RESPONSE', false],
+    ['同题', 'MODEL_UNAVAILABLE', false]] as const) {
+    const session = await repository.createSession();
+    await sql`insert into assistant_turns (session_id,client_message_id,expected_revision,input_text,status,phase,error_code,deadline_at)
+      values (${session.sessionId}::uuid,gen_random_uuid(),0,'同题','failed','explaining',${code},now())`.execute(db);
+    const accepted = await repository.acceptTurn(session.sessionId, session.accessToken, input(text));
+    const claim = await claimTurn(accepted.snapshot.id);
+    const context = await repository.readTurnContext(accepted.snapshot.id, claim.claimed_by, String(claim.row.claim_token));
+    assert.equal(context.repeatedInvalid, expected);
+    assert.deepEqual(context.history, []);
+    await repository.deleteSession(session.sessionId, session.accessToken);
+  }
+});
+
 test('history window preserves its preceding needs without exposing another historical message', async () => {
   const session = await repository.createSession();
   const product = 'ChatGPT Plus';

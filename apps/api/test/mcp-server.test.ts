@@ -96,7 +96,7 @@ async function harness(t: TestContext, siteUrl: string | null = 'https://prices.
     fail: (error: Error) => { failure = error; }, limit: (status?: number) => { limitStatus = status; } };
 }
 
-test('stateless HTTP initializes and lists only the three read-only tools', async t => {
+test('stateless HTTP initializes and lists only the five read-only tools', async t => {
   const { http, rpc, admissions } = await harness(t);
   const response = await http.inject({ method: 'POST', url: '/v1/mcp', headers, payload: initialize });
   assert.equal(response.statusCode, 200);
@@ -108,7 +108,7 @@ test('stateless HTTP initializes and lists only the three read-only tools', asyn
   assert.equal(listed.statusCode, 200);
   const tools = listed.json().result.tools;
   assert.deepEqual(tools.map((tool: { name: string }) => tool.name).sort(),
-    ['get_price_history', 'get_product_offers', 'search_products']);
+    ['compare_offers', 'get_price_history', 'get_price_summary', 'get_product_offers', 'search_products']);
   for (const tool of tools) {
     assert.equal(tool.annotations.readOnlyHint, true);
     assert.match(tool.description, /currency/i);
@@ -469,6 +469,55 @@ test('tool failures return safe errors without database details', async t => {
     assert.ok(!response.body.includes('postgres'));
     assert.ok(!response.body.includes('select secret'));
   }
+});
+
+test('comparison and summary keep identical checkout conditions and log only tool metrics', async t => {
+  const { call, queries, historyQueries, logs } = await harness(t);
+  const scope = { standardProductId: '1', quantity: 2, currency: 'CNY' };
+  const compared = (await call('compare_offers', { ...scope, durationDays: 30 })).json().result.structuredContent;
+  assert.equal(compared.offers[0].price, offer.price);
+  assert.equal(compared.offers[0].unitPremium, '0.00');
+  assert.equal(queries[0]!.detailPageSize, 3);
+  assert.deepEqual(queries[0]!.tags, offer.tags);
+  const summary = (await call('get_price_summary', { ...scope, tags: offer.tags })).json().result.structuredContent;
+  assert.equal(summary.shopCount, 60);
+  assert.equal(summary.offerCount, 61);
+  assert.equal(summary.minimumTotal, '19.90');
+  assert.deepEqual(summary.history.first, point);
+  assert.deepEqual(summary.history.last, point);
+  assert.equal(summary.history.unitChange, null);
+  assert.equal(queries[1]!.quantity, 2);
+  assert.deepEqual(historyQueries[0], ['1', undefined, 'CNY', { quantity: 2, tags: offer.tags }]);
+  assert.equal((await call('compare_offers', { ...scope, durationDays: 30, tags: offer.tags })).json().result.isError, true);
+  const metrics = logs.map(line => JSON.parse(line)).filter(entry => entry.event === 'mcp.tool');
+  assert.deepEqual(metrics.map(item => item.outcome), ['ok', 'ok', 'invalid_arguments']);
+  assert.equal(metrics[0].count, 1);
+  assert.ok(metrics[0].bytes > 0 && metrics[0].durationMs >= 0);
+  assert.doesNotMatch(JSON.stringify(metrics), /standardProductId|valid-key|durationDays/);
+});
+
+test('comparison and historical changes retain exact fractional prices and missing dates', async t => {
+  const { call, catalog } = await harness(t);
+  const prices = ['19.8999999999999999', '19.90'];
+  t.mock.method(catalog, 'getCatalog', async () => ({ items: [{ detail: { kind: 'offers', total: 2,
+    entries: prices.map(price => ({ ...offer, price })) } }] }));
+  t.mock.method(catalog, 'getPriceHistory', async () => ({ ...history, points: [
+    { ...point, price: prices[0] }, { ...point, date: '2026-10-12', price: prices[1] },
+  ] }));
+  const scope = { standardProductId: '1', quantity: 2 };
+  const comparison = (await call('compare_offers', { ...scope, durationDays: 30 })).json().result.structuredContent;
+  assert.equal(comparison.offers[1].unitPremium, '0.0000000000000001');
+  const summary = (await call('get_price_summary', scope)).json().result.structuredContent;
+  assert.equal(summary.history.unitChange, '-0.0000000000000001');
+  assert.equal(summary.history.observedDays, 2);
+});
+
+test('escaped content in the full envelope cannot exceed the Skill response budget', async t => {
+  const { call, catalog } = await harness(t);
+  t.mock.method(catalog, 'getCatalog', async () => ({ items: [{ name: '"'.repeat(55000) }], total: 1 }));
+  const response = await call('search_products');
+  assert.equal(response.json().result.isError, true);
+  assert.match(response.json().result.content[0].text, /too large/i);
 });
 
 test('oversized results return a bounded error instead of silently truncating quotes', async t => {

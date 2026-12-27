@@ -201,11 +201,14 @@ export class AssistantRepository {
     const session = await this.db.selectFrom('assistant_sessions').selectAll().where('id', '=', row.session_id)
       .where('expires_at', '>', sql<Date>`clock_timestamp()`).executeTakeFirst();
     if (!session || session.revision !== row.expected_revision) throw conflict();
+    const prior = await this.db.selectFrom('assistant_turns').select(['input_text', 'error_code', 'status'])
+      .where('session_id', '=', row.session_id).where('id', '<', row.id).orderBy('id', 'desc').limit(1).executeTakeFirst();
     const history = await this.db.selectFrom('assistant_turns').select(['input_text', 'reply']).where('session_id', '=', row.session_id)
       .where('status', '=', 'succeeded').orderBy('id', 'desc').limit(ASSISTANT_LIMITS.contextTurns + 1).execute();
     const historyBase = history.length > ASSISTANT_LIMITS.contextTurns ? history.pop() : undefined;
     return {
       snapshot: turnSnapshot(row), deadlineAt: row.deadline_at, ...persistedNeeds(session.needs),
+      repeatedInvalid: prior?.status === 'failed' && prior.error_code === 'MODEL_INVALID_RESPONSE' && prior.input_text === row.input_text,
       background: validateAssistantBackground(row.background ?? []), responseMode: row.response_mode,
       ...(historyBase ? { historyBaseNeeds: persistedReply(historyBase.reply).needs } : {}),
       history: history.reverse().map(item => ({ text: item.input_text, reply: persistedReply(item.reply) })),

@@ -79,7 +79,8 @@ export type AssistantDataRequest =
   | { tool: 'knowledge' }
   | { tool: 'products' | 'statistics' | 'history'; scope: 'catalog' | 'current'; filters?: NeedsPatch;
     evidence?: Array<{ field: keyof ShoppingNeeds; quote: string }>;
-    currency?: string; currencyQuote?: string; groupBy?: typeof ASSISTANT_STATISTIC_GROUPS[number] };
+    currency?: string; currencyQuote?: string; groupBy?: typeof ASSISTANT_STATISTIC_GROUPS[number];
+    historyView?: 'summary' | 'days' | 'window' };
 export type Understanding = {
   intent: typeof ASSISTANT_INTENTS[number];
   patch: NeedsPatch;

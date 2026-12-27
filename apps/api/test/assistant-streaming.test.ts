@@ -115,10 +115,11 @@ for (const [label, parts, reason] of [
   test(`${label} during a follow-up fails without persistence after at most one length recovery`, async () => {
     let count = 0;
     const state = fixture(async () => ++count === 1 ? stream([consultation]) : stream([...parts], reason));
-    await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
+    if (label === 'unsupported tool') { await state.run(); assert.equal(state.saved?.kind, 'question'); }
+    else await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
     assert.equal(state.requests, 2 + Number(reason === 'length'));
     assert.equal(state.finishes, 2 + Number(reason === 'length'));
-    assert.equal(state.committed, 0);
+    assert.equal(state.committed, Number(label === 'unsupported tool'));
     assert.doesNotMatch(state.logs.join(''), /private-command/u);
   });
 }
@@ -255,7 +256,7 @@ for (const [label, opening, closing] of [
 }
 
 for (const field of ['question', 'options'] as const) {
-  test(`unsupported clarification ${field} reaches review and rejection saves no reply or needs`, async () => {
+  test(`unsupported clarification ${field} reaches review and rejection returns only a safe question`, async () => {
     const understanding = { intent: 'clarify', patch: {}, evidence: [],
       question: field === 'question' ? '现在8元有货，付款马上可用，要买吗？' : '你想了解哪个套餐？',
       options: field === 'options' ? ['8元现货，付款马上可用'] : ['继续了解'] };
@@ -268,13 +269,14 @@ for (const field of ['question', 'options'] as const) {
         assert.equal(state.saved, null);
         return stream([JSON.stringify({ supported: false, feedback: '价格、库存和交付没有依据。', correction: null })]);
       });
-    await assert.rejects(state.run(), { validationReason: 'consultation_review_rejected' });
+    await state.run();
     assert.equal(state.requests, 2);
     assert.equal(state.finishes, 2);
     assert.equal(state.generationRequests, 1);
     assert.equal(state.reviewRequests, 1);
-    assert.equal(state.committed, 0);
-    assert.equal(state.saved, null);
+    assert.equal(state.committed, 1);
+    assert.equal(state.saved?.kind, 'question');
+    assert.doesNotMatch(JSON.stringify(state.saved), /private-unreviewed-draft|private-review-feedback/u);
   });
 }
 
@@ -376,11 +378,27 @@ const reviewDraft = 'private-unreviewed-draft';
 const quoteGeneration: typeof fetch = async (_url, init) => {
   const input = JSON.parse(JSON.parse(String(init?.body)).messages.at(-2).content);
   if (!input.candidates) return stream([recommendation]);
-  const candidate = input.candidates[0];
-  const response = JSON.stringify({ answer: { text: reviewDraft, evidenceIds: [] },
-    selections: [{ productId: candidate.productId, evidenceIds: [candidate.evidence[0].id] }] });
+  const response = JSON.stringify({ answer: { text: reviewDraft, evidenceIds: [] } });
   return stream([response.slice(0, 19), response.slice(19)]);
 };
+
+test('review budget aborts the stream, closes accounting and saves only confirmed quote facts', async context => {
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  context.mock.method(AbortSignal, 'timeout', (ms: number) => timeout(ms > 5000 ? 30 : ms));
+  const state = fixture(quoteGeneration, environment, true, undefined, async (_url, init) => {
+    const signal = init!.signal!;
+    await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    throw new Error('unreachable');
+  });
+  const keepAlive = setTimeout(() => {}, 1000);
+  context.after(() => clearTimeout(keepAlive));
+  await state.run();
+  assert.equal(state.requests, state.finishes);
+  assert.equal(state.committed, 1);
+  assert.match(state.saved!.text, /查到单份/u);
+  assert.doesNotMatch(JSON.stringify(state.saved), /private-unreviewed-draft/u);
+  assert.equal(JSON.parse(state.logs[0]!).validationReason, 'consultation_review_timeout');
+});
 
 test('a fragmented review approves selected quote prose only after its complete SSE verdict', async context => {
   let release!: () => void;
@@ -398,7 +416,7 @@ test('a fragmented review approves selected quote prose only after its complete 
     assert.equal(input.review.allowCorrection, true);
     assert.equal(input.review.maxChars, 160);
     assert.equal(Object.hasOwn(input.review, 'displayedText'), false);
-    assert.equal(input.review.quotes.length, 1);
+    assert.equal(input.review.quotes.length, 3);
     assert.equal(input.review.quotes[0].productId, '1');
     assert.ok(input.review.facts.some((fact: { id: string }) => fact.id === 'c1e1'));
     assert.doesNotMatch(JSON.stringify(request.messages), /private-history-assertion/u);
@@ -431,7 +449,7 @@ test('a fragmented review approves selected quote prose only after its complete 
   assert.equal(state.finishes, 3);
   assert.equal(state.committed, 1);
   assert.equal(state.saved!.text, reviewDraft);
-  assert.equal(state.saved!.cards.length, 1);
+  assert.equal(state.saved!.cards.length, 3);
   assert.deepEqual(state.thoughts, ['先看需求', '先看需求'], 'review reasoning is not published');
 });
 
@@ -454,7 +472,7 @@ test('a review correction is persisted only after a second independent approval 
   assert.equal(state.reviewRequests, 2);
   assert.equal(state.committed, 1);
   assert.equal(state.saved!.text, corrected);
-  assert.equal(state.saved!.cards.length, 1);
+  assert.equal(state.saved!.cards.length, 3);
   assert.doesNotMatch(JSON.stringify([state.saved, state.logs, state.thoughts]),
     /private-unreviewed-draft|private-review-feedback/u);
 });
@@ -617,7 +635,7 @@ for (const [label, response, reason, fallback] of [
     if (fallback) {
       await state.run();
       assert.equal(state.committed, 1);
-      assert.match(state.saved!.text, /回答整理未完成/u);
+      assert.match(state.saved!.text, /查到单份/u);
       assert.ok(state.saved!.cards.length > 0);
       assert.ok(state.saved!.cards.every(card => ['1', '2', '3', '4', '5'].includes(card.productId)));
       assert.equal(JSON.parse(state.logs[0]!).recovered, true);
@@ -656,7 +674,7 @@ for (const outcome of ['rejection', 'another correction', 'truncation'] as const
     } else {
       await state.run();
       assert.equal(state.committed, 1);
-      assert.match(state.saved!.text, /回答整理未完成/u);
+      assert.match(state.saved!.text, /查到单份/u);
     }
     assert.equal(state.requests, 4 + Number(outcome === 'truncation'));
     assert.equal(state.finishes, 4 + Number(outcome === 'truncation'));
@@ -751,13 +769,14 @@ for (const grounding of ['confirmed product', 'historical quote', 'historical da
 test('rejected direct prose about a confirmed product never persists a draft or an unrelated fallback', async () => {
   const state = fixture(async () => stream([reviewDraft]), environment, true, undefined,
     async () => stream([JSON.stringify({ supported: false, feedback: 'private-review-feedback', correction: null })]));
-  await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
+  await state.run();
   assert.equal(state.requests, 2);
   assert.equal(state.finishes, 2);
   assert.equal(state.generationRequests, 1);
   assert.equal(state.reviewRequests, 1);
-  assert.equal(state.committed, 0);
-  assert.equal(state.saved, null);
+  assert.equal(state.committed, 1);
+  assert.equal(state.saved?.kind, 'question');
+    assert.doesNotMatch(JSON.stringify(state.saved), /private-unreviewed-draft|private-review-feedback/u);
   assert.doesNotMatch(JSON.stringify([state.logs, state.thoughts]), /private-unreviewed-draft|private-review-feedback/u);
 });
 
@@ -773,13 +792,15 @@ for (const [changes, validationReason] of [
   test(`understanding diagnostics identify ${validationReason} without exposing model output`, async () => {
     const response = JSON.stringify({ ...JSON.parse(recommendation), ...changes });
     const state = fixture(async () => stream([response]));
-    await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
+    const clarifies = validationReason === 'understanding_evidence_quote';
+    if (clarifies) { await state.run(); assert.equal(state.saved?.kind, 'question'); }
+    else await assert.rejects(state.run(), /MODEL_INVALID_RESPONSE/u);
     const records = state.logs.map(line => JSON.parse(line));
     assert.equal(records.length, validationReason === 'understanding_requiredTags' ? 2 : 1);
     assert.equal(records[0].phase, 'understanding');
     assert.equal(records[0].validationReason, validationReason);
     assert.doesNotMatch(state.logs.join(''), /private-model-text|先看需求|帮我选商品/u);
-    assert.equal(state.committed, 0);
+    assert.equal(state.committed, Number(clarifies));
     const attempts = validationReason === 'understanding_requiredTags' ? 2 : 1;
     assert.equal(state.requests, attempts);
     assert.equal(state.finishes, attempts);
@@ -790,13 +811,10 @@ for (const [label, response, validationReason] of [
   ['empty content', '', 'empty_content'],
   ['invalid JSON', '{"private-model-text":', 'invalid_json'],
   ['wrong schema', '{"selections":[]}', 'explanation_schema'],
-  ['wrong selection schema', '{"selections":[{"productId":1,"evidenceIds":["unknown"]}]}', 'selection_schema'],
-  ['empty evidence', '{"selections":[{"productId":"1","evidenceIds":[]}]}', 'evidence_count'],
-  ['duplicate evidence', '{"selections":[{"productId":"1","evidenceIds":["private-model-text","private-model-text"]}]}', 'duplicate_evidence'],
-  ['unknown product', '{"selections":[{"productId":"private-model-text","evidenceIds":["unknown"]}]}', 'unknown_product'],
-  ['unknown evidence', '{"selections":[{"productId":"1","evidenceIds":["private-model-text"]}]}', 'unknown_evidence'],
+  ['undeclared card changes', '{"answer":{"text":"private-model-text"},"selections":[]}', 'explanation_schema'],
+  ['unknown evidence', '{"answer":{"text":"private-model-text","evidenceIds":["unknown"]}}', 'consultation_unknown_evidence'],
 ] as const) {
-  test(`reranking diagnostics identify ${label} and save only a complete factual fallback`, async () => {
+  test(`answer diagnostics identify ${label} and save only a complete factual fallback`, async () => {
     const state = fixture(async (_url, init) => {
       const input = JSON.parse(JSON.parse(String(init?.body)).messages.at(-2).content);
       return input.candidates ? stream([response]) : stream([recommendation]);
@@ -811,7 +829,7 @@ for (const [label, response, validationReason] of [
     assert.equal(records[0].recovered, true);
     assert.doesNotMatch(state.logs.join(''), /private-model-text|先看需求|帮我选商品/u);
     assert.equal(state.committed, 1);
-    assert.match(state.saved!.text, /回答整理未完成/u);
+    assert.match(state.saved!.text, /查到单份/u);
     assert.ok(state.saved!.cards.length > 0);
     assert.ok(state.saved!.cards.every(card => ['1', '2', '3', '4', '5'].includes(card.productId)));
     assert.doesNotMatch(JSON.stringify(state.saved), /private-model-text|unknown/u);
@@ -821,20 +839,18 @@ for (const [label, response, validationReason] of [
 }
 
 for (const fenced of [false, true]) {
-  test(`semantic reranking uses fragmented ${fenced ? 'fenced' : 'plain'} JSON and persists one complete recommendation`, async () => {
+  test(`program-selected recommendations uses fragmented ${fenced ? 'fenced' : 'plain'} JSON and persists one complete recommendation`, async () => {
     const state = fixture(async (_url, init) => {
       const request = JSON.parse(String(init?.body));
       assert.equal(request.stream, true);
       const input = JSON.parse(request.messages.at(-2).content);
       assert.deepEqual(request.response_format, input.candidates ? { type: 'json_object' } : undefined);
       if (!input.candidates) return stream(fenced ? ['```json\n', recommendation, '\n```'] : [recommendation]);
-      assert.equal(input.candidates.length, 5);
+      assert.equal(input.candidates.length, 3);
       assert.equal(input.candidates[0].evidence[0].id, 'c1e1');
       assert.equal(input.candidates[1].evidence[0].id, 'c2e1');
       assert.doesNotMatch(JSON.stringify(input.candidates), /candidate:[a-f0-9]{32}/u);
-      const response = JSON.stringify({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] }, selections: input.candidates.slice(0, 3).map((candidate: { productId: string; evidence: Array<{ id: string }> }) => ({
-        productId: candidate.productId, evidenceIds: [candidate.evidence[0]!.id],
-      })) });
+      const response = JSON.stringify({ answer: { text: '这条报价可以先看，具体条件见商品详情。', evidenceIds: [] } });
       return stream([...(fenced ? ['```json\n'] : []), response.slice(0, 20), response.slice(20, 70), response.slice(70), ...(fenced ? ['\n```'] : [])]);
     }, environment, true);
     await state.run();
@@ -857,7 +873,7 @@ for (const [label, parts, reason] of [
   ['invented candidate', ['{"selections":[{"productId":"invented","evidenceIds":["invented"]}]}'], 'stop'],
   ['oversize', ['x'.repeat(17000)], 'stop'],
 ] as const) {
-  test(`semantic reranking ${label} response never persists a partial recommendation`, async () => {
+  test(`program-selected recommendations ${label} response never persists a partial recommendation`, async () => {
     const state = fixture(async (_url, init) => {
       const request = JSON.parse(String(init?.body));
       assert.equal(request.stream, true);
@@ -866,7 +882,7 @@ for (const [label, parts, reason] of [
     if (['invalid JSON', 'invalid schema', 'invented candidate'].includes(label)) {
       await state.run();
       assert.equal(state.committed, 1);
-      assert.match(state.saved!.text, /回答整理未完成/u);
+      assert.match(state.saved!.text, /查到单份/u);
       assert.ok(state.saved!.cards.every(card => ['1', '2', '3', '4', '5'].includes(card.productId)));
       assert.doesNotMatch(JSON.stringify(state.saved), /invented/u);
     } else {
@@ -878,7 +894,7 @@ for (const [label, parts, reason] of [
 }
 
 for (const cancel of [false, true]) {
-  test(`semantic reranking ${cancel ? 'cancellation' : 'timeout'} aborts the shared stream without persistence`, async () => {
+  test(`program-selected recommendations ${cancel ? 'cancellation' : 'timeout'} aborts the shared stream without persistence`, async () => {
     const controller = new AbortController();
     let started!: () => void;
     const ready = new Promise<void>(resolve => { started = resolve; });
@@ -1088,7 +1104,7 @@ for (const format of ['factIds', 'plain text', 'JSON string', 'prose object', 'e
       assert.equal(state.saved!.text, prose);
       assert.deepEqual(state.logs, []);
     } else {
-      assert.match(state.saved!.text, /回答整理未完成/u);
+      assert.match(state.saved!.text, /以下是查到的结果/u);
       assert.match(state.saved!.text, /标准商品 7 个，报价 11 条/u);
       assert.doesNotMatch(JSON.stringify(state.saved), /private-statistics-prose/u);
       assert.equal(state.logs.length, 1);

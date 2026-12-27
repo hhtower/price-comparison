@@ -98,7 +98,7 @@ export function parseDataRequests(value: unknown, userText: string): AssistantDa
     if (!item || typeof item !== 'object' || Array.isArray(item)) invalid('requests');
     const tool = Reflect.get(item, 'tool');
     const allowed = tool === 'knowledge' ? ['tool'] : ['tool', 'scope', 'filters', 'evidence', 'currency', 'currencyQuote',
-      ...(tool === 'statistics' ? ['groupBy'] : [])];
+      ...(tool === 'statistics' ? ['groupBy'] : tool === 'history' ? ['historyView'] : [])];
     if (!['knowledge', 'products', 'statistics', 'history'].includes(tool)
       || Object.keys(item).some(key => !allowed.includes(key))) invalid('requests');
     if (tool === 'knowledge') {
@@ -117,8 +117,11 @@ export function parseDataRequests(value: unknown, userText: string): AssistantDa
       || (entry.currency && !userText.includes(text(entry.currencyQuote, ASSISTANT_LIMITS.userTextMaxChars)))) invalid('requests');
     const groupBy = ASSISTANT_STATISTIC_GROUPS.find(group => group === entry.groupBy);
     if (Object.hasOwn(entry, 'groupBy') && !groupBy) invalid('requests');
+    const historyView = (['summary', 'days', 'window'] as const).find(view => view === entry.historyView);
+    if (Object.hasOwn(entry, 'historyView') && !historyView) invalid('requests');
     const request: AssistantDataRequest = { tool, scope: entry.scope as 'catalog' | 'current',
       ...(filters ? { filters } : {}),
+      ...(historyView ? { historyView } : {}),
       ...(Object.hasOwn(entry, 'evidence') ? { evidence: filterPlan.evidence } : {}),
       ...(entry.currency ? { currency: entry.currency as string, currencyQuote: entry.currencyQuote as string } : {}),
       ...(groupBy ? { groupBy } : {}) };

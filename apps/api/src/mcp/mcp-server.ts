@@ -46,19 +46,44 @@ function toolError(message: string): CallToolResult {
   return { isError: true, content: [{ type: 'text', text: message }] };
 }
 
-async function toolResult(load: () => Promise<Record<string, unknown>>): Promise<CallToolResult> {
-  try {
-    const structuredContent = { ...await load(), snapshotWarning };
-    const text = JSON.stringify(structuredContent);
-    if (Buffer.byteLength(text) > 128 * 1024) return toolError('Result too large. Narrow the filters or reduce the page size.');
-    return { content: [{ type: 'text', text }], structuredContent };
-  } catch (error) {
-    return toolError(error instanceof HttpException && error.getStatus() === 400
-      ? 'Invalid catalog filters.' : 'Catalog data is unavailable. Try again later.');
-  }
+const comparisonScope = {
+  ...filters, currency: currency.default('CNY'), quantity: filters.quantity.unwrap().default(1),
+};
+
+function priceChange(first: string, last: string) {
+  const scale = Math.max(first.split('.')[1]?.length ?? 0, last.split('.')[1]?.length ?? 0);
+  const units = (price: string) => {
+    const [whole, fraction = ''] = price.split('.');
+    return BigInt(whole + fraction.padEnd(scale, '0'));
+  };
+  const delta = units(last) - units(first);
+  if (!scale) return delta.toString();
+  const digits = (delta < 0n ? -delta : delta).toString().padStart(scale + 1, '0');
+  return `${delta < 0n ? '-' : ''}${digits.slice(0, -scale)}.${digits.slice(-scale)}`;
 }
 
-function createServer(catalog: CatalogService): McpServerInstance {
+function createServer(catalog: CatalogService, requestId: unknown, metrics: { outcome: string; count: number; bytes: number }): McpServerInstance {
+  async function toolResult(load: () => Promise<Record<string, unknown>>): Promise<CallToolResult> {
+    try {
+      const data = await load();
+      const structuredContent = { ...data, snapshotWarning };
+      const text = JSON.stringify(structuredContent);
+      const result: CallToolResult = { content: [{ type: 'text', text }], structuredContent };
+      metrics.bytes = Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id: requestId, result }));
+      if (metrics.bytes > 256 * 1024 || Buffer.byteLength(text) > 128 * 1024) {
+        metrics.outcome = 'too_large';
+        return toolError('Result too large. Narrow the filters or reduce the page size.');
+      }
+      const rows = data.items ?? data.offers ?? data.points;
+      metrics.count = Array.isArray(rows) ? rows.length : Number(data.offerCount ?? 0);
+      metrics.outcome = metrics.count ? 'ok' : 'empty';
+      return result;
+    } catch (error) {
+      const invalid = error instanceof HttpException && error.getStatus() === 400;
+      metrics.outcome = invalid ? 'invalid_filters' : 'unavailable';
+      return toolError(invalid ? 'Invalid catalog filters.' : 'Catalog data is unavailable. Try again later.');
+    }
+  }
   const server = new McpServer({ name: 'price-comparison', version: '1.0.0' }, { maxToolInputElements: 200 });
   server.registerTool('search_products', {
     description: `Search public products with cursor pagination. Use get_product_offers for full paginated quotes. ${snapshotWarning}`,
@@ -117,6 +142,40 @@ function createServer(catalog: CatalogService): McpServerInstance {
     if (!history) throw new Error('Unavailable product');
     return { ...history };
   }));
+  server.registerTool('compare_offers', {
+    description: `Compare verified offers by price for one product with identical currency, quantity, exact duration in days and supplied purchase filters. unitPremium is the unit price above the cheapest match. Check remaining differences in tags and payment methods. ${snapshotWarning}`,
+    annotations,
+    inputSchema: z.strictObject({ ...comparisonScope, standardProductId: id, durationDays: days,
+      limit: z.number().int().min(2).max(10).default(3), tags: z.array(tag).max(49).optional()
+        .refine(tags => !tags?.some(item => item.name === 'duration'), 'Use durationDays') }),
+  }, ({ standardProductId, durationDays, limit, tags = [], ...scope }) => toolResult(async () => {
+    const conditions = { ...scope, tags: [...tags, { name: 'duration', value: durationDays }] };
+    const page = await catalog.getCatalog({ ...conditions, standardProductId, detailKind: 'offers',
+      detailPage: 0, detailPageSize: limit, offerSort: 'price', limit: 1 });
+    const detail = page.items[0]?.detail;
+    if (page.items.length && detail?.kind !== 'offers') throw new Error('Missing offer detail');
+    const offers = detail?.kind === 'offers' ? detail.entries : [];
+    const lowest = offers[0]?.price;
+    return { standardProductId, conditions, total: detail?.total ?? 0, nextExpiryAt: page.nextExpiryAt,
+      offers: offers.map(offer => ({ ...offer, unitPremium: lowest && offer.price ? priceChange(lowest, offer.price) : null })) };
+  }));
+  server.registerTool('get_price_summary', {
+    description: `Current verified minimum checkout total, offer and shop counts, and first and last available daily unit-price minima over 30 days. unitChange is last minus first, null with fewer than two days. Missing days are gaps, not zero. Set duration using tags. ${snapshotWarning}`,
+    annotations, inputSchema: z.strictObject({ ...comparisonScope, standardProductId: id }),
+  }, ({ standardProductId, ...scope }) => toolResult(async () => {
+    const { currency, tags, ...filters } = scope;
+    const history = await catalog.getPriceHistory(standardProductId, undefined, currency, { ...filters, tag: tags });
+    if (!history) throw new Error('Unavailable product');
+    const page = await catalog.getCatalog({ ...scope, standardProductId, limit: 1 });
+    const item = page.items[0];
+    const points = [...history.points].sort((left, right) => left.date.localeCompare(right.date));
+    return { standardProductId, conditions: scope, minimumTotal: item?.minPrice ?? null, shopCount: item?.shopCount ?? 0,
+      offerCount: item?.productCount ?? 0, nextExpiryAt: page.nextExpiryAt, history: {
+        startDate: history.startDate, endDate: history.endDate, observedDays: points.length,
+        first: points[0] ?? null, last: points.at(-1) ?? null,
+        unitChange: points.length > 1 ? priceChange(points[0]!.price, points.at(-1)!.price) : null,
+      } };
+  }));
   return server;
 }
 
@@ -173,7 +232,10 @@ export function registerMcpEndpoint(app: NestFastifyApplication): void {
     if (request.method !== 'POST') return reply.code(405).header('Allow', 'POST').send(rpcError('Method not allowed.'));
     // One request per transport keeps authentication and protocol state isolated.
     if (Array.isArray(request.body)) return reply.code(400).send(rpcError('Batch requests are not supported.'));
-    const server = createServer(catalog);
+    const body = request.body as { id?: unknown; method?: unknown; params?: { name?: unknown } } | null;
+    const metrics = { outcome: 'invalid_arguments', count: 0, bytes: 0 };
+    const started = performance.now();
+    const server = createServer(catalog, body?.id, metrics);
     const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     let closing: Promise<void> | undefined;
     const close = () => {
@@ -196,6 +258,12 @@ export function registerMcpEndpoint(app: NestFastifyApplication): void {
         reply.raw.end(JSON.stringify(rpcError('MCP service unavailable.')));
       } else if (!reply.raw.writableEnded) reply.raw.destroy();
     } finally {
+      if (body?.method === 'tools/call') {
+        const name = body.params?.name;
+        const tool = typeof name === 'string' && ['search_products', 'get_product_offers', 'get_price_history',
+          'compare_offers', 'get_price_summary'].includes(name) ? name : 'unknown';
+        fastify.log.info({ event: 'mcp.tool', tool, ...metrics, durationMs: Math.round(performance.now() - started) });
+      }
       await close();
     }
   });

@@ -77,9 +77,11 @@ function priceOrder(a: AssistantCandidate, b: AssistantCandidate): number {
 
 function purchaseFacets(candidate: AssistantCandidate): Map<string, Set<string>> {
   const facets = new Map<string, Set<string>>();
-  if (candidate.offer.spec.trim()) facets.set('商品规格与购买条件', new Set([
-    candidate.offer.spec.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase(),
-  ]));
+  const spec = candidate.offer.spec.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
+  if (spec) {
+    facets.set('商品规格与购买条件', new Set([spec]));
+    facets.set('限制措辞', new Set([/无需|不需要|不限|免于/u.test(spec) ? '豁免' : '其他']));
+  }
   for (const tag of candidate.offer.tags) {
     const field = PURCHASE_GUIDE_FIELDS[tag.name];
     if (!field || !isCanonicalProductTag(tag) || field.rule.filterable === false) continue;
@@ -168,7 +170,6 @@ export function selectCandidates(candidates: AssistantCandidate[], needs: Shoppi
   const nearest = unique.map(() => 1);
   if (unique.length && limit > 0) selected.add(0);
   // MMR: keep the best ranked offer, then balance rank with distance to the nearest selected offer.
-  // Text equality here is lexical; the existing explanation call handles semantic paraphrases.
   let last = 0;
   while (selected.size < Math.min(limit, unique.length)) {
     let best = -1;

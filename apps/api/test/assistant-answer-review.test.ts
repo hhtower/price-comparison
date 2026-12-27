@@ -142,13 +142,13 @@ test('a review must be a strict verdict and cannot combine approval with correct
     { ...supported, patch: { preferences: [] } },
     { ...supported, feedback: '\u0000' },
   ]) {
-    await assert.rejects(fixture([result]).run(), { validationReason: 'consultation_review_schema' });
+    await assert.rejects(fixture([result]).run(), { validationReason: /^consultation_review_(fields|type|feedback|correction)$/u });
   }
 });
 
 test('a reviewer cannot supply a correction when no verification slot remains', async () => {
   await assert.rejects(fixture([{ supported: false, feedback: '需修正。', correction }], 1).run(),
-    { validationReason: 'consultation_review_schema' });
+    { validationReason: 'consultation_review_correction' });
 });
 
 test('a review transport failure propagates without returning the unchecked draft', async () => {
