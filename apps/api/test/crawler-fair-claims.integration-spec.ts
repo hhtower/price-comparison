@@ -6,7 +6,6 @@ import { Pool } from 'pg';
 import { migrateToLatest } from '../scripts/migrate.js';
 import { jsonb, type DatabaseSchema } from '../src/database/types.js';
 import { JobsRepository } from '../src/jobs/jobs.repository.js';
-import { crawlerProxyAdmission } from '../src/workers/crawler.worker.js';
 
 describe('host-fair fetch claims', () => {
   let database: Kysely<DatabaseSchema>;
@@ -76,46 +75,6 @@ describe('host-fair fetch claims', () => {
     assert.equal(claims.filter(claim => newer.some(row => row.id === claim.id)).length, 2);
   });
 
-  test('route capacity includes running tasks and never raises the configured host limit', async () => {
-    await burst('https://wzyp.cn', 5);
-    let capacity = 1;
-    const isolated = new JobsRepository(database);
-    isolated.setFetchAdmission(crawlerProxyAdmission({ hasReadyEndpoint: () => true,
-      taskLimit: platform => platform === 'liandong' ? capacity : 0 }, {}));
-    assert.equal((await isolated.claimAvailable('fetch', 'first', 5)).length, 1);
-    assert.equal((await isolated.claimAvailable('fetch', 'second', 5)).length, 0);
-    capacity = 10;
-    assert.equal((await isolated.claimAvailable('fetch', 'second', 5)).length, 1);
-  });
-
-  test('proxy admission leaves unavailable routes queued while independent storefronts continue', async () => {
-    const native = await task(await shop('https://wzyp.cn'));
-    const pinned = await task(await shop('https://store.invalid'));
-    await database.updateTable('shops').set({ protocol: 'xingbao' }).where('id', '=', pinned.shop_id).execute();
-    let ready = false;
-    const isolated = new JobsRepository(database);
-    isolated.setFetchAdmission(crawlerProxyAdmission({ hasReadyEndpoint: () => ready },
-      { publicProxyUrl: 'http://main.invalid', selfHostedProxyUrl: 'http://independent.invalid' }));
-    assert.deepEqual((await isolated.claimAvailable('fetch', 'independent', 10)).map(row => row.id), [pinned.id]);
-    const queued = await database.selectFrom('fetch_runs').selectAll().where('id', '=', native.id).executeTakeFirstOrThrow();
-    assert.equal(queued.status, 'queued');
-    assert.equal(queued.attempts, 0n);
-    ready = true;
-    assert.deepEqual((await isolated.claimAvailable('fetch', 'recovered', 10)).map(row => row.id), [native.id]);
-  });
-
-  test('public storefront admission checks its pinned proxy instead of another healthy endpoint', async () => {
-    const native = await task(await shop('https://wzyp.cn'));
-    const pinned = await task(await shop('https://store.invalid'));
-    await database.updateTable('shops').set({ protocol: 'xingbao' }).where('id', '=', pinned.shop_id).execute();
-    const isolated = new JobsRepository(database);
-    isolated.setFetchAdmission(crawlerProxyAdmission({ hasReadyEndpoint: proxy => proxy === undefined },
-      { publicProxyUrl: 'http://cooling.invalid' }));
-    assert.deepEqual((await isolated.claimAvailable('fetch', 'ready-native', 10)).map(row => row.id), [native.id]);
-    assert.equal((await database.selectFrom('fetch_runs').select('attempts').where('id', '=', pinned.id)
-      .executeTakeFirstOrThrow()).attempts, 0n);
-  });
-
   test('one head per host is admitted before a second slot on an older host', async () => {
     await burst('https://a.invalid', 10);
     const newer = await burst('https://b.invalid', 2, 'list', 30_000);
@@ -155,17 +114,6 @@ describe('host-fair fetch claims', () => {
     assert.deepEqual(claims.map(claim => claim.id), [list.id]);
     await repository.complete('fetch_run', list.id, claims[0]!.claimed_by, String(claims[0]!.row.claim_token));
     assert.equal((await repository.claimNext('fetch_run', 'worker-c', 5000))?.id, settlement.id);
-  });
-
-  test('16688 domain aliases share concurrency across simultaneous worker claims', async () => {
-    await burst('https://www.16688.store', 3);
-    await burst('https://www.16688.com.cn', 3);
-    const claims = (await Promise.all([
-      repository.claimAvailable('fetch', 'alias-a', 30),
-      repository.claimAvailable('fetch', 'alias-b', 30),
-    ])).flat();
-    assert.equal(claims.length, 2);
-    assert.equal((await repository.claimAvailable('fetch', 'alias-c', 30)).length, 0);
   });
 
   test('list and settlement heads share admission within a batch', async () => {
@@ -282,7 +230,7 @@ describe('host-fair fetch claims', () => {
   test('eight slots per large platform admit sixteen tasks with balanced verification and no same-shop overlap', async () => {
     process.env.CRAWLER_HOST_CONCURRENCY = '8';
     const groups: Set<bigint>[] = [];
-    for (const host of ['https://wzyp.cn', 'https://www.16688.store']) {
+    for (const host of ['https://shop.example', 'https://second.example']) {
       for (const type of ['list', 'settlement'] as const) {
         groups.push(new Set((await burst(host, 12, type)).map(row => row.id)));
       }

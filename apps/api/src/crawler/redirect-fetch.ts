@@ -1,4 +1,4 @@
-import { canonicalPlatformHost, PLATFORM_16688_HOSTS } from '../platforms/platform-host.js';
+import { canonicalPlatformHost, hostAliases } from '../platforms/platform-host.js';
 
 export interface RedirectContext {
   readonly sourceUrl: URL;
@@ -86,7 +86,7 @@ export function createRedirectFetch(
     try {
       const key = `${originalMethod} ${sourceUrl.href}`;
       const originKey = `origin ${sourceUrl.origin}`;
-      const store = automatic && PLATFORM_16688_HOSTS.includes(sourceUrl.hostname) ? origins : undefined;
+      const store = automatic && hostAliases.includes(sourceUrl.hostname) ? origins : undefined;
       const preferred = store ? await Promise.race([store.get(sourceUrl.origin), interrupted]) : undefined;
       signal.throwIfAborted();
       if (preferred) {

@@ -1,3 +1,4 @@
+import { sharedProtocols } from '../platforms/platform-host.js';
 import { tagConditions } from './tag-conditions.js';
 import { Inject, Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { sql, type Kysely, type RawBuilder } from 'kysely';
@@ -355,7 +356,7 @@ export class CatalogRepository {
       null::text as "priceExpiresAt", r.is_stale as stale, r.stock_available as "inStock",
       r.stock_quantity::float8 as "stockQuantity",
       r.sold_count::float8 as "soldCount",
-      (sh.protocol is distinct from 'liandong' and sh.protocol is distinct from '16688') as "independentShop"
+      (sh.protocol is null or sh.protocol <> all(${sharedProtocols}::text[])) as "independentShop"
       from catalog_read_offers r
       join reference_standard sp on sp.id = r.standard_product_id
       join lateral (
@@ -434,7 +435,7 @@ function buildCatalogQuery(input: CatalogQuery, source: CatalogRepository['commo
   const price = pricesOnly ? sql`r.price` : sql`case when ${verified} then r.settlement_price else r.listed_price end`;
   const checkoutPrice = input.quantity === undefined ? sql`case when ${verifiedCheckout(1)} then r.settlement_price end` : verifiedTotal(input.quantity);
   const payloadFields = sql`r.product_name, r.product_url, r.product_spec, sh.name as shop_name,
-    (sh.protocol is distinct from 'liandong' and sh.protocol is distinct from '16688') as independent_shop,
+    (sh.protocol is null or sh.protocol <> all(${sharedProtocols}::text[])) as independent_shop,
     ${publicPurchaseTags()} as tags, r.listed_price, r.currency, r.stock_quantity, r.sold_count,
     case when ${verified} and ${settlementVerified} then 'verified' else 'estimated' end as price_status,
     case when ${verified} and ${settlementVerified} then r.settlement_verified_at end as price_verified_at,

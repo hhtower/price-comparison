@@ -11,10 +11,10 @@ function harness(intervals: Record<string, number>) {
 }
 
 test('first request starts immediately, second waits the configured interval', async () => {
-  const { limiter, sleepDelays } = harness({ 'wzyp.cn': 1_000 });
-  await limiter.acquire('wzyp.cn');
+  const { limiter, sleepDelays } = harness({ 'shop.example': 1_000 });
+  await limiter.acquire('shop.example');
   assert.deepEqual(sleepDelays, []);
-  await limiter.acquire('wzyp.cn');
+  await limiter.acquire('shop.example');
   assert.deepEqual(sleepDelays, [1_000]);
 });
 
@@ -29,9 +29,9 @@ test('resources are rechecked after waiting and before claiming a shared host sl
 });
 
 test('different hosts do not block each other', async () => {
-  const { limiter, sleepDelays } = harness({ 'wzyp.cn': 1_000, 'www.16688.store': 500 });
-  await limiter.acquire('wzyp.cn');
-  await limiter.acquire('www.16688.store');
+  const { limiter, sleepDelays } = harness({ 'shop.example': 1_000, 'second.example': 500 });
+  await limiter.acquire('shop.example');
+  await limiter.acquire('second.example');
   assert.deepEqual(sleepDelays, []);
 });
 
@@ -39,7 +39,7 @@ test('prepared resources claim the canonical host budget independently and reche
   const sleeping = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
   const calls: unknown[] = [];
-  const limiter = new HostRateLimiter(new Map([['www.16688.store', 800]]), Date.now, async () => {
+  const limiter = new HostRateLimiter(new Map([['second.example', 800]]), Date.now, async () => {
     sleeping.resolve();
     await resume.promise;
   });
@@ -47,12 +47,12 @@ test('prepared resources claim the canonical host budget independently and reche
     calls.push([id, host, interval]);
     return calls.length === 1 ? 20 : 0;
   };
-  const first = limiter.acquire('www.16688.com.cn', undefined, prepare(1));
+  const first = limiter.acquire('second.example', undefined, prepare(1));
   await Promise.race([sleeping.promise, first.then(() => assert.fail('missing claim'))]);
-  await limiter.acquire('www.16688.store', undefined, prepare(2));
+  await limiter.acquire('second.example', undefined, prepare(2));
   resume.resolve();
   await first;
-  assert.deepEqual(calls, [1, 2, 1].map(id => [id, 'www.16688.store', 800]));
+  assert.deepEqual(calls, [1, 2, 1].map(id => [id, 'second.example', 800]));
   await assert.rejects(limiter.acquire('example.org', undefined, async () => async () => -1), /invalid.*delay/);
 });
 
@@ -67,26 +67,26 @@ test('local host pauses apply before a prepared resource claims a slot', async (
 });
 
 test('unconfigured hosts get a conservative domain budget instead of unrestricted requests', async () => {
-  const { limiter, sleepDelays } = harness({ 'wzyp.cn': 1_000 });
-  await limiter.acquire('wzyp.cn');
+  const { limiter, sleepDelays } = harness({ 'shop.example': 1_000 });
+  await limiter.acquire('shop.example');
   await limiter.acquire('other.example.com');
   await limiter.acquire('other.example.com');
   assert.deepEqual(sleepDelays, [1_000]);
 });
 
 test('queued same-host requests space by one interval each', async () => {
-  const { limiter, sleepDelays } = harness({ 'wzyp.cn': 1_000 });
-  const pending = [limiter.acquire('wzyp.cn'), limiter.acquire('wzyp.cn'), limiter.acquire('wzyp.cn')];
+  const { limiter, sleepDelays } = harness({ 'shop.example': 1_000 });
+  const pending = [limiter.acquire('shop.example'), limiter.acquire('shop.example'), limiter.acquire('shop.example')];
   await Promise.all(pending);
   assert.deepEqual(sleepDelays, [1_000, 1_000]);
 });
 
 test('a host pause delays only its host and cannot be shortened by an older pause', async () => {
-  const { limiter, sleepDelays } = harness({ 'wzyp.cn': 100 });
-  await limiter.pause('wzyp.cn', 500);
-  await limiter.pause('wzyp.cn', 200);
+  const { limiter, sleepDelays } = harness({ 'shop.example': 100 });
+  await limiter.pause('shop.example', 500);
+  await limiter.pause('shop.example', 200);
   await limiter.acquire('other.example.com');
-  await limiter.acquire('wzyp.cn');
+  await limiter.acquire('shop.example');
   assert.deepEqual(sleepDelays, [500]);
 });
 
@@ -94,11 +94,11 @@ test('a queued request exits promptly when cancelled behind a pending admission'
   let clock = 0;
   let release!: () => void;
   const first = new Promise<void>(resolve => { release = resolve; });
-  const limiter = new HostRateLimiter(new Map([['wzyp.cn', 100]]), () => clock, async () => first);
-  await limiter.acquire('wzyp.cn');
-  const waiting = limiter.acquire('wzyp.cn');
+  const limiter = new HostRateLimiter(new Map([['shop.example', 100]]), () => clock, async () => first);
+  await limiter.acquire('shop.example');
+  const waiting = limiter.acquire('shop.example');
   const controller = new AbortController();
-  const cancelled = limiter.acquire('wzyp.cn', controller.signal);
+  const cancelled = limiter.acquire('shop.example', controller.signal);
   const reason = new Error('cancelled');
   controller.abort(reason);
   await assert.rejects(cancelled, error => error === reason);

@@ -215,13 +215,13 @@ test('an alternate pinned proxy authentication failure is terminal after redirec
 test('different sources converging on one host honor its interval and Retry-After pause', async () => {
   let clock = 0, blocked = false;
   const targets: number[] = [];
-  const limiter = new HostRateLimiter(new Map([['catfk.com', 10_000]]), () => clock,
+  const limiter = new HostRateLimiter(new Map([['target.example', 10_000]]), () => clock,
     async ms => { clock += ms; });
   const factory = createRunFetchFactory({
     limiter, pool: new ProxyPool([]), lookup: async () => [{ address: '8.8.8.8', family: 4 }],
     fetchImpl: (async (input: string) => {
-      if (new URL(input).hostname !== 'catfk.com') return new Response(null, {
-        status: 301, headers: { location: 'https://catfk.com/list' },
+      if (new URL(input).hostname !== 'target.example') return new Response(null, {
+        status: 301, headers: { location: 'https://target.example/list' },
       });
       targets.push(clock);
       return blocked ? new Response(null, { status: 429, headers: { 'retry-after': '60' } }) : Response.json({ ok: true });

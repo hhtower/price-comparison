@@ -72,7 +72,7 @@ for (const status of [401, 403, 429]) {
       assert.equal(result.status, 'failed');
       assert.equal(requests, 1);
       assert.equal(result.attempts[0]?.reason, status === 429 ? '商家限制采集频率，请稍后重试' : '商家拒绝采集，请确认密钥或授权');
-      assert.deepEqual(pauses, status === 429 ? [{ host: 'shop.example', ms: 3600000 }] : []);
+      assert.deepEqual(pauses, [{ host: 'shop.example', ms: 3600000 }]);
       assert.ok(!JSON.stringify(result).includes(secret));
     });
   }
@@ -107,7 +107,7 @@ test('credentialed detection probes only the standard endpoint and never follows
   assert.equal((await detector.detect(url, undefined, undefined, secret)).protocol, 'catalog-json-v1');
   assert.equal(calls.length, 1);
   assert.equal(new URL(calls[0]!).pathname, '/.well-known/shijia-catalog.json');
-  await assert.rejects(detector.detect(url, 'mengze-items', undefined, secret), { code: 'INVALID_CRAWL_KEY_PROTOCOL' });
+  await assert.rejects(detector.detect(url, 'unknown', undefined, secret), { code: 'INVALID_SHOP_PROTOCOL' });
   assert.equal(calls.length, 1);
   const redirect = new ProtocolDetectionService({
     lookup: async () => [{ address: '8.8.8.8', family: 4 }],
@@ -165,7 +165,7 @@ test('rotation is verified, revocation works offline, and source changes cannot 
     requireMatch: async (...args: any[]) => { checks.push(args); return 'catalog-json-v1'; },
   } as any);
   await assert.rejects(service.update(1n, { url: 'https://other.example/' }), { code: 'CRAWL_KEY_SOURCE_CHANGED' });
-  await assert.rejects(service.update(1n, { protocol: 'mengze-items' }), { code: 'CRAWL_KEY_SOURCE_CHANGED' });
+  await assert.rejects(service.update(1n, { protocol: 'unknown' }), { code: 'CRAWL_KEY_SOURCE_CHANGED' });
   assert.equal(writes.length, 0);
   await service.update(1n, { crawlKey: 'replacement_readonly_key' });
   assert.deepEqual(checks, [[url, 'catalog-json-v1', 'replacement_readonly_key']]);

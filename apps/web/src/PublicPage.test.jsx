@@ -790,11 +790,11 @@ describe('PublicPage', () => {
 
     await user.click(screen.getByRole('button', { name: '提交商铺' }));
     await user.type(screen.getByLabelText('商铺名称'), '新商铺');
-    await user.type(screen.getByLabelText('商铺地址'), 'https://wzyp.cn/shop/new');
+    await user.type(screen.getByLabelText('商铺地址'), 'https://shop.example/shop/new');
     await user.click(screen.getByRole('button', { name: '提交审核' }));
     expect(await screen.findByText('已提交审核')).toBeInTheDocument();
   const submitted = calls.find((call) => call.path === '/api/shop-submissions');
-  expect(submitted.body).toEqual({ name: '新商铺', url: 'https://wzyp.cn/shop/new' });
+  expect(submitted.body).toEqual({ name: '新商铺', url: 'https://shop.example/shop/new' });
 });
 
 test('explains when a shop submission is a duplicate', async () => {

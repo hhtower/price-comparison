@@ -41,7 +41,7 @@ after(async () => {
 
 async function fixture() {
   const shop = await db.insertInto('shops').values({ name: 'Reuse versions', platform: 'test',
-    protocol: 'public-products-v1', url: `https://${randomUUID()}.invalid`, enabled: true }).returningAll().executeTakeFirstOrThrow();
+    protocol: 'catalog-json-v1', url: `https://${randomUUID()}.invalid`, enabled: true }).returningAll().executeTakeFirstOrThrow();
   const evidence = { name: 'ChatGPT Plus 账号', spec: '订阅: 1个月',
     sourceData: { content: '交付ChatGPT Plus账号密码。', warranty_info: '质保期限: 7天' } };
   const product = await db.insertInto('products').values({ shop_id: shop.id, external_id: randomUUID(),

@@ -22,6 +22,8 @@ export interface CrawlProduct {
 }
 export interface PlatformAdapter {
   id: string; name: string; hosts: string[];
+  usesExchangeRate?: boolean;
+  maxSettlementProducts?: number;
   platformIdsByHost?: ReadonlyMap<string, string>;
   responseFormat?: 'html' | 'mixed';
   crawl(page: unknown, shop: { url: string; apiKey?: string }, fetchImpl?: typeof fetch, options?: CrawlOptions): Promise<CrawlProduct[]>;
@@ -29,19 +31,6 @@ export interface PlatformAdapter {
   canVerifySettlement?: boolean;
   settle?(shop: { url: string }, products: CrawlProduct[], fetchImpl?: typeof fetch, options?: CrawlOptions): Promise<CrawlProduct[]>;
   purchaseQuantity?(product: CrawlProduct): number | undefined;
-  estimatePurchaseQuantity?(product: CrawlProduct): number | undefined;
-  settlementFeePath?: string;
-  readSettlementFees?(payload: unknown, endpoint: URL): { key: string; fees: SettlementFee[] };
-  settlementFeeKey?(product: CrawlProduct): string;
-  preferPublicSettlementFees?: boolean;
-  settlementPaymentChannelIds?(product: CrawlProduct): number[] | undefined;
-}
-export interface SettlementFee {
-  channelId?: number;
-  min: bigint;
-  max: bigint;
-  cost(base: bigint): bigint;
-  label: string;
 }
 export interface SettlementResult {
   externalId: string;
@@ -58,7 +47,7 @@ export interface ShopObservation {
   observedAt: string;
 }
 export interface CrawlOptions {
-  /** Opt-in metadata for liandong/16688; missing/invalid fields are null, failed observations are omitted. */
+  /** Opt-in metadata for the shop; missing/invalid fields are null, failed observations are omitted. */
   onShopObservation?: (observation: ShopObservation) => void | Promise<void>;
   maxSettlementProducts?: number;
   signal?: AbortSignal;
@@ -72,7 +61,7 @@ export interface CrawlOptions {
   onListComplete?: () => void;
   /** Opt in to updating observed products without retiring absent products or offers. */
   onPartialList?: (error?: Error) => void;
-  /** acg-faka: 列表完成度上报(去重条数/重复数/分类与平铺声称值),写入 crawl_metrics。 */
+  /** 列表完成度上报(去重条数/重复数/分类与平铺声称值),写入 crawl_metrics。 */
   onListStats?: (stats: { unique: number; duplicates: number; categories: number | null; categoryClaims: number | null; flatTotal: number | null; partial?: true; missingSkuProducts?: number }) => void;
   /** Injected official-reference USD-per-CNY rate; falls back to fetching the FX feed. */
   cnyPerUsd?: string;

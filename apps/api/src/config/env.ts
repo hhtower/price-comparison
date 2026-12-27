@@ -3,7 +3,7 @@ import path from 'node:path';
 import { readProxySettings } from '../crawler/proxy-settings.js';
 import type { CrawlerRedisClient } from '../crawler/crawler-redis.module.js';
 import type { ProxyPool } from '../crawler/proxy-pool.js';
-import { canonicalPlatformHost } from '../platforms/platform-host.js';
+import { canonicalPlatformHost, defaultHostIntervals } from '../platforms/platform-host.js';
 
 function findProjectEnvFile(startDirectory: string = process.cwd()): string | undefined {
   let directory = path.resolve(startDirectory);
@@ -42,16 +42,6 @@ export function readAiBatchLimits(environment: NodeJS.ProcessEnv = process.env) 
 
 export const DEFAULT_CRAWLER_TARGET_INTERVAL_MS = 3_600_000;
 
-const DEFAULT_CRAWLER_HOST_MIN_INTERVAL_MS: Readonly<Record<string, number>> = {
-  'wzyp.cn': 500,
-  'www.16688.store': 1_000,
-  'catfk.com': 10_000,
-  'ldxp.cn': 1_000,
-  'www.ldxp.cn': 1_000,
-  'pay.ldxp.cn': 1_000,
-  'pay.qxvx.cn': 1_000,
-};
-
 export interface CrawlerConfig {
   readonly proxies: readonly string[];
   readonly requireDetectionProxy?: boolean;
@@ -78,7 +68,7 @@ export function readCrawlerConfig(environment: NodeJS.ProcessEnv = process.env):
   for (const proxy of settings.proxies) assertProxyUrl('CRAWLER_PROXIES', proxy);
   const selfHostedProxyUrl = environment.CRAWLER_SELFHOSTED_PROXY_URL?.trim() || undefined;
   if (selfHostedProxyUrl !== undefined) assertProxyUrl('CRAWLER_SELFHOSTED_PROXY_URL', selfHostedProxyUrl);
-  const hostMinIntervalMs = new Map<string, number>(Object.entries(DEFAULT_CRAWLER_HOST_MIN_INTERVAL_MS));
+  const hostMinIntervalMs = new Map<string, number>(Object.entries(defaultHostIntervals));
   const rawHosts = environment.CRAWLER_HOST_MIN_INTERVAL_MS?.trim() ?? '';
   if (rawHosts) {
     const overrides = new Map<string, number>();

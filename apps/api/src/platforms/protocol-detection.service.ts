@@ -8,7 +8,7 @@ import { boundedResponse } from '../crawler/response-body.js';
 import { mergeDefaultHeaders, retryAfterMs } from '../crawler/fetch-client.js';
 import { platforms, FX_URL, type CrawlProduct } from './index.js';
 import { createRedirectFetch, type RedirectOriginStore } from '../crawler/redirect-fetch.js';
-import { canonicalPlatformHost } from './platform-host.js';
+import { canonicalPlatformHost, retryProbe } from './platform-host.js';
 import { validateCrawlKey } from '../shops/crawl-key.js';
 import { catalogPath } from './catalog-json-v1.js';
 
@@ -107,7 +107,7 @@ export class ProtocolDetectionService {
             const status = transportDetails(error).proxyStatus;
             const proxyFailure = lease && (status === 407 || status === 429 || isProxyEndpointFailure(error));
             if (proxyFailure) lease.reportFailure(status === 407 ? 'authentication' : 'connection');
-            if (attempt === 0 && (proxyFailure || url.hostname === 'catfk.com' && isDisconnect(error))) continue;
+            if (attempt === 0 && (proxyFailure || retryProbe(url.hostname, error))) continue;
             throw new Error('接口连接失败，请检查代理出口或稍后重试', { cause: error });
           }
           const checked = await boundedResponse(response, requestSignal, this.options.maxResponseBytes);
@@ -189,11 +189,4 @@ export class ProtocolDetectionService {
       result.status === 'ambiguous' ? '匹配多个采集协议，请手动选择并验证' : result.status === 'unknown' ? '未识别到支持的采集协议' : result.attempts.find(attempt => attempt.status === 'failed')?.reason ?? '协议验证失败，请稍后重新探测');
     return result.protocol;
   }
-}
-
-function isDisconnect(error: unknown): boolean {
-  for (let depth = 0; depth < 4 && error instanceof Error; depth++, error = error.cause) {
-    if (['UND_ERR_SOCKET', 'ECONNRESET', 'EPIPE'].includes(Reflect.get(error, 'code'))) return true;
-  }
-  return false;
 }

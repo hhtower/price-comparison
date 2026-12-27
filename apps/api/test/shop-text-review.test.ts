@@ -6,7 +6,7 @@ const text = { unitId: 'item', name: '月度套餐', description: '交付账号�
 const answers = Object.fromEntries(['L1','L2','L3','R1','R2','R3','A1','A2'].map(key => [key, true]));
 const consistency = Object.fromEntries(['C1','C2','C3','C4','C5','C6'].map(key => [key, false]));
 const review = { answers, consistency };
-const source = { url: 'https://example.test/shop', protocol: 'liandong', platform: 'test' };
+const source = { url: 'https://example.test/shop', protocol: 'catalog-json-v1', platform: 'test' };
 const manifest = { sourceUrl: source.url, sourceProtocol: source.protocol, sourcePlatform: source.platform,
   observedAt: 100, units: [{ unitId: 'item', hash: text.hash }, { unitId: 'unknown', hash: null }] };
 const stored = { version: TEXT_REVIEW_VERSION, contentVersion: '1', fingerprint: 'b'.repeat(64), source, textHash: text.hash, review };

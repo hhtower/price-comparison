@@ -84,19 +84,19 @@ describe('shop, product, and offer repositories', () => {
   test('shop upsert is idempotent and admin lists use keyset cursors', async () => {
     const repository = testingModule.get(ShopsRepository);
     const first = await repository.upsert({
-      platform: '16688',
+      platform: 'market-a',
       url: 'https://shop-1.invalid',
       name: 'First',
       enabled: true,
     });
     const repeated = await repository.upsert({
-      platform: '16688',
+      platform: 'market-a',
       url: 'https://shop-1.invalid',
       name: 'Renamed',
       enabled: false,
     });
     await repository.upsert({
-      platform: 'liandong',
+      platform: 'market-b',
       url: 'https://shop-2.invalid',
       name: 'Second',
       enabled: true,
@@ -119,7 +119,7 @@ describe('shop, product, and offer repositories', () => {
     const shops = testingModule.get(ShopsRepository);
     const products = testingModule.get(ProductsRepository);
     const shop = await shops.upsert({
-      platform: '16688',
+      platform: 'market-a',
       url: 'https://products.invalid',
       name: 'Products',
       enabled: true,
@@ -166,7 +166,7 @@ describe('shop, product, and offer repositories', () => {
 
   test('new product facts do not open quote tables until publication, and later inserts refresh published quotes', async () => {
     const db = testingModule.get<Kysely<DatabaseSchema>>(DATABASE);
-    const shop = await testingModule.get(ShopsRepository).upsert({ platform: '16688', url: 'https://cold-import.invalid', name: 'Cold import', enabled: true });
+    const shop = await testingModule.get(ShopsRepository).upsert({ platform: 'market-a', url: 'https://cold-import.invalid', name: 'Cold import', enabled: true });
     await db.transaction().execute(async tx => {
       const product = await tx.insertInto('products').values({ shop_id: shop.id, external_id: 'fresh',
         name: '支持ＣＯＤＥＸ', spec: '', normalized_key: 'fresh', url: 'https://cold-import.invalid/fresh' }).returning('id').executeTakeFirstOrThrow();
@@ -192,7 +192,7 @@ describe('shop, product, and offer repositories', () => {
   test('batch imports version evidence and enqueue only new or changed products', async () => {
     const database = testingModule.get<Kysely<DatabaseSchema>>(DATABASE);
     const products = testingModule.get(ProductsRepository);
-    const shop = await testingModule.get(ShopsRepository).upsert({ platform: '16688', url: 'https://batch-audit.invalid', name: 'Batch audit', enabled: true });
+    const shop = await testingModule.get(ShopsRepository).upsert({ platform: 'market-a', url: 'https://batch-audit.invalid', name: 'Batch audit', enabled: true });
     const first = { shopId: shop.id, externalId: 'new', name: 'OpenAI ChatGPT Plus', spec: 'monthly', sourceData: { vendor: 'OpenAI', price: 10 }, normalizedKey: 'chatgpt', url: 'https://batch-audit.invalid/new' };
     const ids = await products.upsertBatch([first]);
     const firstId = ids.get(productMapKey(shop.id, first.externalId))!;
@@ -231,7 +231,7 @@ describe('shop, product, and offer repositories', () => {
   test('concurrent first imports create one content version and one standardization event', async () => {
     const database = testingModule.get<Kysely<DatabaseSchema>>(DATABASE);
     const products = testingModule.get(ProductsRepository);
-    const shop = await testingModule.get(ShopsRepository).upsert({ platform: '16688', url: 'https://concurrent-import.invalid', name: 'Concurrent import', enabled: true });
+    const shop = await testingModule.get(ShopsRepository).upsert({ platform: 'market-a', url: 'https://concurrent-import.invalid', name: 'Concurrent import', enabled: true });
     const input = [{ shopId: shop.id, externalId: 'same', name: 'OpenAI ChatGPT Plus', spec: 'monthly', normalizedKey: 'chatgpt', url: 'https://concurrent-import.invalid/same' }];
     const [first, second] = await Promise.all([products.upsertBatch(input), products.upsertBatch(input)]);
     assert.deepEqual(first, second);
@@ -244,8 +244,8 @@ describe('shop, product, and offer repositories', () => {
     const shops = testingModule.get(ShopsRepository);
     const products = testingModule.get(ProductsRepository);
     const database = testingModule.get<Kysely<DatabaseSchema>>(DATABASE);
-    const shop = await shops.upsert({ platform: '16688', url: 'https://evidence.invalid', name: 'Evidence', enabled: true });
-    const standard = await database.insertInto('standard_products').values({ name: 'Canonical', platform: '16688' }).returning('id').executeTakeFirstOrThrow();
+    const shop = await shops.upsert({ platform: 'market-a', url: 'https://evidence.invalid', name: 'Evidence', enabled: true });
+    const standard = await database.insertInto('standard_products').values({ name: 'Canonical', platform: 'market-a' }).returning('id').executeTakeFirstOrThrow();
     for (const path of ['batch', 'update', 'crawler'] as const) {
       for (const source of ['human', 'ai']) {
         const item = { shopId: shop.id, externalId: `${path}-${source}`, name: 'Old', spec: 'monthly', normalizedKey: 'old', url: 'https://evidence.invalid/item' };
@@ -286,7 +286,7 @@ describe('shop, product, and offer repositories', () => {
     const db = testingModule.get<Kysely<DatabaseSchema>>(DATABASE);
     const products = testingModule.get(ProductsRepository);
     const shop = await testingModule.get(ShopsRepository).upsert({
-      platform: '16688', url: 'https://spec-contract.invalid', name: 'Spec', enabled: true,
+      platform: 'market-a', url: 'https://spec-contract.invalid', name: 'Spec', enabled: true,
     });
     const standard = await seedVerifiedStandard();
     for (const path of ['batch', 'update', 'crawler'] as const) {
@@ -380,7 +380,7 @@ describe('shop, product, and offer repositories', () => {
   test('deleted product evidence stays queued for review after restoration without reviving the product', async () => {
     const shops = testingModule.get(ShopsRepository);
     const products = testingModule.get(ProductsRepository);
-    const shop = await shops.upsert({ platform: '16688', url: 'https://deleted.invalid', name: 'Deleted', enabled: true });
+    const shop = await shops.upsert({ platform: 'market-a', url: 'https://deleted.invalid', name: 'Deleted', enabled: true });
     const ids = await products.upsertBatch([{ shopId: shop.id, externalId: 'gone', name: 'Gone', normalizedKey: 'gone', url: 'https://deleted.invalid/gone' }]);
     const id = ids.get(productMapKey(shop.id, 'gone'))!;
     const original = (await products.findById(id))!;
@@ -547,13 +547,13 @@ describe('shop, product, and offer repositories', () => {
   test('bulk refresh persists one queued fetch run per active shop', async () => {
     const service = testingModule.get(ShopsService, { strict: false });
     const first = await service.upsert({
-      platform: '16688',
+      platform: 'market-a',
       url: 'https://refresh-1.invalid',
       name: 'One',
       enabled: true,
     });
     const second = await service.upsert({
-      platform: '16688',
+      platform: 'market-a',
       url: 'https://refresh-2.invalid',
       name: 'Two',
       enabled: true,
@@ -587,7 +587,7 @@ describe('shop, product, and offer repositories', () => {
         method: 'POST',
         url: '/v1/admin/shops',
         headers: { cookie: login.headers['set-cookie']?.[0] },
-        payload: { platform: '16688', url: 'not-a-url' },
+        payload: { platform: 'market-a', url: 'not-a-url' },
       });
       assert.equal(response.statusCode, 400);
       const count = await testingModule
@@ -624,7 +624,7 @@ describe('shop, product, and offer repositories', () => {
     const shops = testingModule.get(ShopsRepository);
     const products = testingModule.get(ProductsRepository);
     const shop = await shops.upsert({
-      platform: '16688',
+      platform: 'market-a',
       url: `https://seed-${Date.now()}-${Math.random()}.invalid`,
       name: 'Seed',
       enabled: true,

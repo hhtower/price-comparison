@@ -19,7 +19,7 @@ export type SettlementPolicy = (shop: Shop, adapter: PlatformAdapter, limits: { 
   { batchSize: number; forEachSettlement?: CrawlOptions['forEachSettlement'] } | undefined;
 
 export function settlementPlan(shop: Shop, adapter: PlatformAdapter, policy?: SettlementPolicy) {
-  const maxProducts = ['liandong', '16688'].includes(adapter.id) ? 100 : 10;
+  const maxProducts = adapter.maxSettlementProducts ?? 10;
   const plan = policy?.(shop, adapter, { requests: SETTLEMENT_FETCH_LIMIT, sliceMs: SETTLEMENT_SLICE_MS });
   const batchSize = plan?.batchSize ?? maxProducts;
   if (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > maxProducts) throw new Error('invalid settlement batch size');
@@ -150,7 +150,7 @@ export async function runSettlementRetry(
   try {
     if (products.length && adapter.settle && adapter.canVerifySettlement !== false) await adapter.settle(shop, products, boundedFetch, {
       signal, maxSettlementProducts: plan.maxProducts, beforeSettlement, forEachSettlement: plan.forEachSettlement,
-      ...(['prism', 'acg-faka'].includes(adapter.id) ? { cnyPerUsd: await latestCnyPerUsd(db) } : {}),
+      ...(adapter.usesExchangeRate ? { cnyPerUsd: await latestCnyPerUsd(db) } : {}),
       onSettlementResult: result => outcomes.set(result.externalId, result),
     });
   } finally { metrics.data.durations.settlement += Math.round(performance.now() - settlementStarted); }

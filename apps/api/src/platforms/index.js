@@ -1,19 +1,4 @@
-import liandong from './liandong.js';
-import platform16688 from './16688.js';
-import publicProducts from './public-products-v1.js';
-import acgFaka from './acg-faka.js';
-import orionKey from './orion-key.js';
-import dujiaoka from './dujiaoka.js';
-import emshop from './emshop.js';
-import catcard from './catcard.js';
-import acgFakaV5 from './acg-faka-v5.js';
-import prism from './prism.js';
-import xingbao from './xingbao.js';
-import catalogJson from './catalog-json-v1.js';
-import mengzeItems from './mengze-items.js';
-import { withSettlementEstimates } from './settlement-estimate.js';
-
-const platforms = [liandong, platform16688, publicProducts, acgFaka, orionKey, dujiaoka, emshop, catcard, acgFakaV5, prism, xingbao, catalogJson, mengzeItems].map(withSettlementEstimates);
+import { platforms } from './registry.js';
 
 export function platformForUrl(value, protocol) {
   let url;
@@ -31,4 +16,4 @@ export function platformForUrl(value, protocol) {
 }
 
 export { platforms };
-export { FX_URL, latestCnyPerUsd } from './prism.js';
+export { FX_URL, latestCnyPerUsd } from './exchange-rate.js';

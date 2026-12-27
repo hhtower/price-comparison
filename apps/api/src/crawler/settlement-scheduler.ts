@@ -4,7 +4,7 @@ import { defaultQuotePolicy } from '../catalog/quote-policy.js';
 import { settlementPayload, settlementPlan, type SettlementPolicy } from './settlement-retry.js';
 import type { Shop } from '../shops/shops.repository.js';
 import { platforms, platformForUrl } from '../platforms/index.js';
-import { canonicalPlatformHost, PLATFORM_16688_HOSTS } from '../platforms/platform-host.js';
+import { canonicalPlatformHost, hostAliases } from '../platforms/platform-host.js';
 
 const baseLeadMs = (ttlMs: number) => Math.min(300_000, Math.floor(ttlMs / 10));
 const maxLeadMs = (ttlMs: number) => Math.min(1_800_000, Math.floor(ttlMs / 4));
@@ -112,12 +112,13 @@ export async function enqueueDueSettlements(
 ): Promise<number> {
   if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('settlement scheduling limit must be positive');
   const adapters = platforms.filter(adapter => adapter.settle && adapter.canVerifySettlement !== false);
+  if (!adapters.length) return 0;
   const protocols = adapters.map(adapter => adapter.id);
   const hosts = adapters.flatMap(adapter => adapter.hosts);
   return db.transaction().setIsolationLevel('read committed').execute(async tx => {
     const leads = await queuedLeadTimes(tx, now, ttlMs);
     const rawHost = sql<string>`lower(rtrim(split_part(sh.url, '/', 3), '.'))`;
-    const host = sql<string>`case when ${rawHost} = any(${PLATFORM_16688_HOSTS}::text[]) then ${PLATFORM_16688_HOSTS[0]} else ${rawHost} end`;
+    const host = !hostAliases.length ? rawHost : sql<string>`case when ${rawHost} = any(${hostAliases}::text[]) then ${hostAliases[0]} else ${rawHost} end`;
     const leadMs = sql<number>`coalesce((${jsonb(Object.fromEntries(leads))}::jsonb ->> ${host})::integer, ${baseLeadMs(ttlMs)})`;
     const shops = (await sql<Shop & { refresh_lead_ms: number }>`
       select sh.*, ${leadMs} as refresh_lead_ms from shops sh

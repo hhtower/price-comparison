@@ -1235,7 +1235,7 @@ describe('AdminPage', () => {
     vi.stubGlobal('fetch', vi.fn(async (input, init) => {
       const url = new URL(input, 'http://localhost');
       if (url.pathname === '/api/auth/me') return jsonResponse({ ok: true });
-      if (url.pathname === '/api/admin/shops') return jsonResponse(paged([{ id: 1, name: '测试店', platform: 'liandong', enabled: 1 }]));
+      if (url.pathname === '/api/admin/shops') return jsonResponse(paged([{ id: 1, name: '测试店', platform: 'catalog-json-v1', enabled: 1 }]));
       if (url.pathname === '/api/admin/shop-submissions') return jsonResponse(paged([]));
       if (url.pathname === '/api/admin/products') return jsonResponse(paged([{ id: 3, name: '原始商品', shopName: '测试店', tags: [{ name: '旧条件', value: '旧值' }] }]));
       if (url.pathname === '/api/admin/products/3/tags') {
@@ -1275,13 +1275,13 @@ describe('AdminPage', () => {
         return authenticated ? jsonResponse({ ok: true }) : jsonResponse({ error: 'Invalid credentials' }, 401);
       }
       if (url.pathname === '/api/admin/shop-submissions') {
-        return jsonResponse(paged([{ id: 7, name: '新店', url: 'https://wzyp.cn/shop/new', created_at: '2026-09-07 08:00:00' }]));
+        return jsonResponse(paged([{ id: 7, name: '新店', url: 'https://shop.example/shop/new', created_at: '2026-09-07 08:00:00' }]));
       }
       if (url.pathname === '/api/admin/shop-submissions/7/approve') return jsonResponse({ ok: true, shopId: 9 }, 202);
-      if (url.pathname === '/api/admin/shop-submissions/protocols') return jsonResponse({ items: [{ id: 'liandong', name: '联动' }] });
-      if (url.pathname === '/api/admin/shop-submissions/7/detect') return jsonResponse({ status: 'matched', protocol: 'liandong', products: [] });
+      if (url.pathname === '/api/admin/shop-submissions/protocols') return jsonResponse({ items: [{ id: 'catalog-json-v1', name: '拾价标准 JSON v1' }] });
+      if (url.pathname === '/api/admin/shop-submissions/7/detect') return jsonResponse({ status: 'matched', protocol: 'catalog-json-v1', products: [] });
       if (url.pathname === '/api/admin/shops') {
-        return jsonResponse(paged([{ id: 1, name: '日刷plus', url: 'https://wzyp.cn/shop/a', platform: 'liandong', enabled: 1 }]));
+        return jsonResponse(paged([{ id: 1, name: '日刷plus', url: 'https://shop.example/shop/a', platform: 'catalog-json-v1', enabled: 1 }]));
       }
       if (url.pathname === '/api/admin/products') {
         return jsonResponse(paged([{ id: 3, name: '洗发水 500ml', spec: '500ml', shopId: 1, shopName: '日刷plus', standardProductName: null, updatedAt: '2026-09-07 08:00:00' }]));
@@ -1321,7 +1321,7 @@ describe('AdminPage', () => {
     });
 
     await user.click(screen.getByRole('button', { name: '商铺管理' }));
-    const shopLink = await screen.findByRole('link', { name: /wzyp\.cn\/shop\/a/ });
+    const shopLink = await screen.findByRole('link', { name: /shop\.example\/shop\/a/ });
     expect(shopLink.closest('td')).toHaveClass('shop-cell');
     expect(screen.getByText('启用')).toHaveClass('status-pill', 'is-enabled');
   });

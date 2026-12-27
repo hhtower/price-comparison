@@ -1,3 +1,4 @@
+import { sharedProtocols } from '../platforms/platform-host.js';
 import 'reflect-metadata';
 import '../config/env.js';
 import { randomUUID } from 'node:crypto';
@@ -48,7 +49,7 @@ function crawlerPlatformId(shop: Pick<Shop, 'url'>, adapter: PlatformAdapter): s
 }
 
 function usesPublicTransport(shop: Pick<Shop, 'url'>, adapter: PlatformAdapter): boolean {
-  return !['liandong', '16688'].includes(adapter.id) || !adapter.hosts.includes(new URL(shop.url).hostname);
+  return !sharedProtocols.includes(adapter.id) || !adapter.hosts.includes(new URL(shop.url).hostname);
 }
 
 type StorefrontRoute = Pick<ReturnType<typeof readCrawlerConfig>, 'publicProxyUrl' | 'selfHostedProxyUrl'>;
@@ -130,7 +131,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
         fetchImpl = async (url, options = {}) => {
           const target = new URL(url);
           const sameOrigin = target.origin === new URL(shop.url).origin;
-          if (!sameOrigin && !(['prism', 'acg-faka', 'catalog-json-v1'].includes(adapter.id) && String(url) === FX_URL)) throw new Error('crawler endpoint escaped shop origin');
+          if (!sameOrigin && !(adapter.usesExchangeRate && String(url) === FX_URL)) throw new Error('crawler endpoint escaped shop origin');
           // The shared transport bounds the actual network/body operation after admission.
           const response = await client.fetch(url, { ...options, signal: options.signal ? AbortSignal.any([signal, options.signal]) : signal });
           if (sameOrigin && deps.checkResponse) await deps.checkResponse(adapter.id, target, response);
@@ -166,7 +167,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
         ...(needsShopObservation(shop.shop_rating, shop, now(), ttlMs)
           ? { onShopObservation: (observation: ShopObservation) => { shopObservation = observation; } } : {}),
         onPartialList: error => { partialList = true; listError = error; },
-        ...(['prism', 'acg-faka', 'catalog-json-v1'].includes(adapter.id) ? { cnyPerUsd: await latestCnyPerUsd(database) } : {}),
+        ...(adapter.usesExchangeRate ? { cnyPerUsd: await latestCnyPerUsd(database) } : {}),
         settlementProductIds: new Set(),
         excludedListingIds: async listings => {
           blocked = await products.blockedListings(listings);

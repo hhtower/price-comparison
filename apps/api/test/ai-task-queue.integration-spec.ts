@@ -24,7 +24,7 @@ describe('normalization task queue over PostgreSQL', () => {
     process.env.PG_SCHEMA = schema;
     db = new Kysely<DatabaseSchema>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString, options: '-c search_path="' + schema + '",public', max: 4 }) }) });
     await migrateToLatest(db);
-    const shop = await db.insertInto('shops').values({ platform: '16688', url: 'https://example.test/queue', name: '队列测试店', enabled: true }).returning('id').executeTakeFirstOrThrow();
+    const shop = await db.insertInto('shops').values({ platform: 'market-a', url: 'https://example.test/queue', name: '队列测试店', enabled: true }).returning('id').executeTakeFirstOrThrow();
     const run = await db.insertInto('fetch_runs').values({ shop_id: shop.id, status: 'succeeded', started_at: new Date() }).returning('id').executeTakeFirstOrThrow();
     sourceRunId = run.id;
     const currentConfig = { prompt_version: STANDARDIZATION_PROMPT_VERSION, rule_version: STANDARDIZATION_POLICY_VERSION, pipeline_versions: jsonb(pipelineVersionSnapshot('mock')) };

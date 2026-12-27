@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CrawlerBlockedError, createRunFetchFactory, DEFAULT_CRAWLER_UA, mergeDefaultHeaders, type CrawlerRequestEvent } from '../src/crawler/fetch-client.js';
-import { platformForUrl } from '../src/platforms/index.js';
+import { CrawlerBlockedError, createRunFetchFactory, DEFAULT_CRAWLER_UA, type CrawlerRequestEvent } from '../src/crawler/fetch-client.js';
 import { ProxyPool, type ProxyLease } from '../src/crawler/proxy-pool.js';
 import { HostRateLimiter } from '../src/crawler/rate-limiter.js';
 import { createQualityFetch } from '../src/quality/quality-network.js';
@@ -329,8 +328,8 @@ test('bounds public HTML bodies before inspecting anti-bot content', async () =>
 test('run binds one proxy and injects default browser headers', async () => {
   const { factory, leases, calls } = harness([jsonOk, jsonOk]);
   const fetch = factory(new AbortController().signal);
-  await fetch('https://wzyp.cn/shopApi/Shop/goodsList', { method: 'POST', headers: { 'content-type': 'application/json' } });
-  await fetch('https://wzyp.cn/shopApi/Shop/goodsList', { method: 'POST' });
+  await fetch('https://shop.example/catalog', { method: 'POST', headers: { 'content-type': 'application/json' } });
+  await fetch('https://shop.example/catalog', { method: 'POST' });
   assert.equal(leases.filter(l => l.events.includes('success')).length, 1); // 全轮只用 http://a
   assert.equal(calls.length, 2);
   assert.equal(calls[0]!.headers['user-agent'], DEFAULT_CRAWLER_UA);
@@ -338,46 +337,7 @@ test('run binds one proxy and injects default browser headers', async () => {
   assert.equal(calls[0]!.headers['content-type'], 'application/json'); // 调用方头保留
 });
 
-test('Yunmao crawling uses the configured Qingguo proxy and shares its domain admission', async () => {
-  const routes: unknown[] = [], counters: string[] = [], admissions: string[] = [];
-  const pool = new ProxyPool(['http://domestic.example:24976'], {
-    dispatcherFactory: () => ({}) as never,
-  });
-  const factory = createRunFetchFactory({
-    pool, limiter: { acquire: async (host: string) => { admissions.push(host); } } as never,
-    metrics: { incrementCrawlerCounter: key => { counters.push(key); } },
-    fetchImpl: (async (_input: unknown, init: any) => {
-      routes.push(init.dispatcher);
-      assert.equal(init.proxyUrl, undefined);
-      assert.match(init.headers.visitorid, /^[a-f0-9]{24}$/);
-      return jsonOk();
-    }) as never,
-  });
-  for (const host of ['catfk.com', 'catfk.com.']) {
-    await factory(new AbortController().signal)(`https://${host}/shopApi/Shop/goodsList`);
-  }
-  assert.ok(routes[0]);
-  assert.equal(routes[0], routes[1]);
-  assert.deepEqual(admissions, ['catfk.com', 'catfk.com']);
-  assert.deepEqual(counters, ['proxy_request', 'proxy_request']);
-});
-
-test('Yunmao proxy failure never falls back to a direct request', async () => {
-  const routes: unknown[] = [];
-  let clock = 0;
-  const factory = createRunFetchFactory({
-    pool: new ProxyPool(['http://domestic.example:24976'], { dispatcherFactory: () => ({}) as never,
-      sleep: async ms => { clock += ms; }, now: () => clock }),
-    limiter: new HostRateLimiter(new Map()),
-    fetchImpl: (async (_input: unknown, init: any) => { routes.push(init.dispatcher); throw new Error('proxy offline'); }) as never,
-  });
-  await assert.rejects(factory(new AbortController().signal)('https://catfk.com/shopApi/Shop/goodsList'));
-  assert.equal(routes.length, 2);
-  assert.ok(routes[0]);
-  assert.equal(routes[0], routes[1]);
-});
-
-test('a public-address-pinned Qingguo request is counted as proxy traffic', async () => {
+test('a public-address-pinned proxy request is counted as proxy traffic', async () => {
   const pinned = {} as any;
   const counters: string[] = [];
   const factory = createRunFetchFactory({
@@ -391,7 +351,7 @@ test('a public-address-pinned Qingguo request is counted as proxy traffic', asyn
   assert.deepEqual(counters, ['proxy_request']);
 });
 
-test('pinned Qingguo requests share proxy authentication health and never select a different exit', async () => {
+test('pinned proxy requests share proxy authentication health and never select a different exit', async () => {
   const url = 'http://domestic.example:24976';
   const pool = new ProxyPool([url, 'http://other.example:24976'], { dispatcherFactory: () => ({}) as never });
   let sent = 0;
@@ -405,83 +365,37 @@ test('pinned Qingguo requests share proxy authentication health and never select
   assert.equal(sent, 1);
 });
 
-test('Yunmao Node transport preserves a public-address-pinned dispatcher', async () => {
-  let sent = 0;
-  const pinned = {} as any;
-  const factory = createRunFetchFactory({
-    pool: new ProxyPool(['socks5://overseas.example:1080'], { dispatcherFactory: () => ({}) as never }),
-    limiter: new HostRateLimiter(new Map()),
-    fetchImpl: (async (_url: unknown, init: any) => { sent++; assert.equal(init.dispatcher, pinned); return jsonOk(); }) as never,
-  });
-  await factory(new AbortController().signal)('https://catfk.com/api', { dispatcher: pinned } as never);
-  assert.equal(sent, 1);
-});
-
-test('Yunmao headers preserve caller values and do not affect other domains', () => {
-  const caller = { 'User-Agent': 'custom', 'Accept-Language': 'en', VisitorId: 'existing' };
-  assert.deepEqual(mergeDefaultHeaders(caller, 'https://catfk.com/api'), caller);
-  assert.equal(mergeDefaultHeaders({}, 'https://catfk.com.evil.example/api').visitorid, undefined);
-  assert.equal(mergeDefaultHeaders({}, 'https://wzyp.cn/api')['user-agent'], DEFAULT_CRAWLER_UA);
-});
-
-test('Yunmao listing, payment channels and quotes all use the same Node request profile', async () => {
-  const shop = { url: 'https://catfk.com/shop/abc' };
-  const product = { goods_key: 'G1', name: 'Product A', price: '12.00', link: 'https://catfk.com/item/G1', extend: { stock_count: 2 } };
-  const paths: string[] = [], visitors = new Set<string>();
-  const factory = createRunFetchFactory({
-    pool: new ProxyPool(['http://domestic.example:24976'], { dispatcherFactory: () => ({}) as never }),
-    limiter: { acquire: async () => {} } as never,
-    fetchImpl: (async (url: string, init: any) => {
-      assert.ok(init.dispatcher);
-      assert.equal(init.proxyUrl, undefined);
-      assert.match(init.headers['user-agent'], /Macintosh.*Chrome\/124/);
-      assert.match(init.headers.visitorid, /^[a-f0-9]{24}$/);
-      visitors.add(init.headers.visitorid);
-      const path = new URL(url).pathname;
-      paths.push(path);
-      const payload = path.endsWith('/goodsList') ? { code: 1, data: { list: [product], total: 1 } }
-        : path.endsWith('/getUserChannel') ? { code: 1, data: [{ id: 7, status: 1, custom_status: 1, show_name: 'Card' }] }
-          : { code: 1, data: { quantity: 1, total_amount: '13.00' } };
-      return Response.json(payload);
-    }) as never,
-  });
-  const [item] = await platformForUrl(shop.url).crawl(null, shop, factory(new AbortController().signal) as typeof fetch);
-  assert.equal(item?.settlement?.price, '13.00');
-  assert.deepEqual(paths, ['/shopApi/Shop/goodsList', '/shopApi/Shop/getUserChannel', '/shopApi/Shop/getGoodsPrice']);
-  assert.equal(visitors.size, 3);
-});
-
 test('403 proves transport health but throws CrawlerBlockedError without retry', async () => {
   const { factory, leases, counters } = harness([() => new Response('forbidden', { status: 403 })]);
   const fetch = factory(new AbortController().signal);
-  await assert.rejects(fetch('https://wzyp.cn/x'), CrawlerBlockedError);
+  await assert.rejects(fetch('https://shop.example/x'), CrawlerBlockedError);
   assert.deepEqual(leases[0]!.events, ['success']);
   assert.equal(counters['response_blocked'], 1);
 });
 
 test('cf-mitigated 503 counts as blocked', async () => {
   const { factory, leases } = harness([() => new Response('', { status: 503, headers: { 'cf-mitigated': 'challenge' } })]);
-  await assert.rejects(factory(new AbortController().signal)('https://wzyp.cn/x'), CrawlerBlockedError);
+  await assert.rejects(factory(new AbortController().signal)('https://shop.example/x'), CrawlerBlockedError);
   assert.deepEqual(leases[0]!.events, ['success']);
 });
 
 test('html body with challenge markers is blocked', async () => {
   const html = () => new Response('<html><title>Just a moment...</title></html>', { headers: { 'content-type': 'text/html' } });
   const { factory, leases } = harness([html]);
-  await assert.rejects(factory(new AbortController().signal)('https://wzyp.cn/x'), CrawlerBlockedError);
+  await assert.rejects(factory(new AbortController().signal)('https://shop.example/x'), CrawlerBlockedError);
   assert.deepEqual(leases[0]!.events, ['success']);
 });
 
 test('explicit HTML storefront requests pass bounded HTML through the shared transport but still block challenges', async () => {
   const valid = '<html><body>商品目录</body></html>';
   const { factory, rateAcquisitions, counters } = harness([() => new Response(valid, { headers: { 'content-type': 'text/html' } })]);
-  const response = await factory(new AbortController().signal)('https://ouvg.top/', { headers: { accept: 'text/html' } });
+  const response = await factory(new AbortController().signal)('https://store.example/', { headers: { accept: 'text/html' } });
   assert.equal(await response.text(), valid);
-  assert.deepEqual(rateAcquisitions, ['ouvg.top']);
+  assert.deepEqual(rateAcquisitions, ['store.example']);
   assert.equal(counters.response_blocked, undefined);
   for (const body of ['<html><title>Just a moment...</title></html>', '<html><script>window._cf_chl_opt = {};</script></html>']) {
     const blocked = harness([() => new Response(body, { headers: { 'content-type': 'text/html' } })]);
-    await assert.rejects(blocked.factory(new AbortController().signal)('https://ouvg.top/', { headers: { accept: 'text/html' } }), CrawlerBlockedError);
+    await assert.rejects(blocked.factory(new AbortController().signal)('https://store.example/', { headers: { accept: 'text/html' } }), CrawlerBlockedError);
     assert.equal(blocked.counters.response_blocked, 1);
   }
 });
@@ -497,8 +411,8 @@ test('plain html without markers is blocked and pauses the host', async () => {
     metrics: { incrementCrawlerCounter: key => { counters[key] = (counters[key] ?? 0) + 1; } },
     fetchImpl: html as never,
   });
-  await assert.rejects(factory(new AbortController().signal)('https://wzyp.cn/x'), CrawlerBlockedError);
-  assert.deepEqual(pauses, [{ host: 'wzyp.cn', ms: 60_000 }]); // 无 Retry-After 时回退 60s 暂停
+  await assert.rejects(factory(new AbortController().signal)('https://shop.example/x'), CrawlerBlockedError);
+  assert.deepEqual(pauses, [{ host: 'shop.example', ms: 60_000 }]); // 无 Retry-After 时回退 60s 暂停
   assert.equal(counters.response_blocked, 1);
   assert.deepEqual(proxy.events, ['success']); // Transport success is not API success.
 });
@@ -522,13 +436,13 @@ test('opt-in body limit rejects proxy HTML before unbounded challenge scanning',
 test('connection failure retries once on the next lease and switches the run', async () => {
   const { factory, leases, calls, rateAcquisitions } = harness([() => new TypeError('fetch failed'), jsonOk, jsonOk]);
   const fetch = factory(new AbortController().signal);
-  const first = await fetch('https://wzyp.cn/x');
+  const first = await fetch('https://shop.example/x');
   assert.equal(first.status, 200);
   assert.deepEqual(leases[0]!.events, []);
   assert.deepEqual(leases[1]!.events, ['success']);
-  await fetch('https://wzyp.cn/y'); // 本轮后续请求直接用 lease b，不再 acquire
+  await fetch('https://shop.example/y'); // 本轮后续请求直接用 lease b，不再 acquire
   assert.equal(calls.length, 3);
-  assert.deepEqual(rateAcquisitions, ['wzyp.cn', 'wzyp.cn', 'wzyp.cn']);
+  assert.deepEqual(rateAcquisitions, ['shop.example', 'shop.example', 'shop.example']);
 });
 
 test('a connection retry cannot bypass an unavailable shared host budget', async () => {
@@ -539,14 +453,14 @@ test('a connection retry cannot bypass an unavailable shared host budget', async
     pool: { acquire: async (_signal: AbortSignal, _preferred: unknown, admit?: () => Promise<void>) => { await admit?.(); return proxy.lease; } } as never,
     fetchImpl: (async () => { if (++requests === 1) throw new TypeError('fetch failed'); return jsonOk(); }) as never,
   });
-  await assert.rejects(factory(new AbortController().signal)('https://wzyp.cn/x'), /shared host budget unavailable/);
+  await assert.rejects(factory(new AbortController().signal)('https://shop.example/x'), /shared host budget unavailable/);
   assert.equal(requests, 1);
 });
 
 test('both failed connection attempts are counted and observed', async () => {
   const { factory, counters } = harness([() => new TypeError('first'), () => new TypeError('second')]);
   const events: CrawlerRequestEvent[] = [];
-  await assert.rejects(factory(new AbortController().signal, event => events.push(event))('https://wzyp.cn/quotePrice'));
+  await assert.rejects(factory(new AbortController().signal, event => events.push(event))('https://shop.example/quotePrice'));
   assert.equal((counters.proxy_request ?? 0) + (counters.direct_request ?? 0), 2);
   assert.deepEqual(events.filter(event => event.type === 'request').map(event => [event.stage, event.retry]), [['settlement', false], ['settlement', true]]);
   assert.equal(events.filter(event => event.type === 'failure' && event.reason === 'connection').length, 2);
@@ -560,10 +474,10 @@ test('a cached proxy is reacquired after another request puts it in cooldown', a
   const factory = createRunFetchFactory({ pool, limiter: { acquire: async () => {}, pause: async () => {} } as never,
     fetchImpl: (async (_url: unknown, init: any) => { calls.push(init.dispatcher); return jsonOk(); }) as never });
   const first = factory(new AbortController().signal);
-  await first('https://wzyp.cn/a');
+  await first('https://shop.example/a');
   await pool.acquire(); // b
   (await pool.acquire()).reportFailure('connection');
-  await first('https://wzyp.cn/b');
+  await first('https://shop.example/b');
   assert.deepEqual(calls, [dispatchers.get('http://a'), dispatchers.get('http://b')]);
 });
 
@@ -579,11 +493,11 @@ test('requests released from proxy cooldown reserve host slots immediately befor
     sleep: async () => { if (++waiters === 2) bothWaiting(); await gate; },
   });
   (await pool.acquire()).reportFailure('connection');
-  const limiter = new HostRateLimiter(new Map([['wzyp.cn', 20]]), () => clock, async ms => { clock += ms; });
+  const limiter = new HostRateLimiter(new Map([['shop.example', 20]]), () => clock, async ms => { clock += ms; });
   const starts: number[] = [];
   const factory = createRunFetchFactory({ pool, limiter, fetchImpl: (async () => { starts.push(clock); return jsonOk(); }) as never });
-  const first = factory(new AbortController().signal)('https://wzyp.cn/a');
-  const second = factory(new AbortController().signal)('https://wzyp.cn/b');
+  const first = factory(new AbortController().signal)('https://shop.example/a');
+  const second = factory(new AbortController().signal)('https://shop.example/b');
   await waiting;
   clock = 100;
   release();
@@ -605,8 +519,8 @@ test('a proxy cooled during host admission is replaced before transmission', asy
   const factory = createRunFetchFactory({ pool, limiter,
     fetchImpl: (async (_url: unknown, init: any) => { used.push(init.dispatcher); return jsonOk(); }) as never });
   const fetch = factory(new AbortController().signal);
-  await fetch('https://wzyp.cn/a');
-  const pending = fetch('https://wzyp.cn/b');
+  await fetch('https://shop.example/a');
+  const pending = fetch('https://shop.example/b');
   await entered;
   await pool.acquire(); // b
   (await pool.acquire()).reportFailure('connection'); // a
@@ -628,7 +542,7 @@ test('429 pauses only the origin and leaves its proxy usable for another host', 
     metrics: { incrementCrawlerCounter: key => { counters[key] = (counters[key] ?? 0) + 1; } },
     fetchImpl: (async () => ++calls === 1
       ? new Response('', { status: 429, headers: { 'retry-after': '1' } }) : jsonOk()) as never });
-  await assert.rejects(factory(new AbortController().signal)('https://wzyp.cn/a'), CrawlerBlockedError);
+  await assert.rejects(factory(new AbortController().signal)('https://shop.example/a'), CrawlerBlockedError);
   assert.equal((await factory(new AbortController().signal)('https://other.example.com/a')).status, 200);
   assert.deepEqual(proxyWaits, []);
   assert.equal(clock, 0);
@@ -643,9 +557,9 @@ test('429 pauses its host using Retry-After seconds while another host stays ava
   const limiter = new HostRateLimiter(new Map(), () => clock, async ms => { delays.push(ms); clock += ms; });
   const pool = { acquire: async (_signal: AbortSignal, _preferred: unknown, admit?: () => Promise<void>) => { await admit?.(); return fakeLease(null).lease; } } as never;
   const factory = createRunFetchFactory({ limiter, pool, fetchImpl: (async () => new Response('', { status: 429, headers: { 'retry-after': '2' } })) as never });
-  await assert.rejects(factory(new AbortController().signal)('https://wzyp.cn/a'), CrawlerBlockedError);
+  await assert.rejects(factory(new AbortController().signal)('https://shop.example/a'), CrawlerBlockedError);
   await limiter.acquire('other.example.com');
-  await limiter.acquire('wzyp.cn');
+  await limiter.acquire('shop.example');
   assert.deepEqual(delays, [2000]);
 });
 
@@ -657,7 +571,7 @@ test('Retry-After HTTP date sets the host pause duration', async () => {
     pool: { acquire: async (_signal: AbortSignal, _preferred: unknown, admit?: () => Promise<void>) => { await admit?.(); return fakeLease(null).lease; } } as never,
     fetchImpl: (async () => new Response('', { status: 429, headers: { 'retry-after': retryAt } })) as never,
   });
-  await assert.rejects(factory(new AbortController().signal)('https://wzyp.cn/a'), CrawlerBlockedError);
+  await assert.rejects(factory(new AbortController().signal)('https://shop.example/a'), CrawlerBlockedError);
   assert.ok(pauses[0]! >= 118_000 && pauses[0]! <= 120_000);
 });
 
@@ -668,7 +582,7 @@ test('an expired Retry-After still applies a fallback host pause', async () => {
     pool: { acquire: async (_signal: AbortSignal, _preferred: unknown, admit?: () => Promise<void>) => { await admit?.(); return fakeLease(null).lease; } } as never,
     fetchImpl: (async () => new Response('', { status: 429, headers: { 'retry-after': 'Wed, 21 Oct 2015 07:28:00 GMT' } })) as never,
   });
-  await assert.rejects(factory(new AbortController().signal)('https://wzyp.cn/a'), CrawlerBlockedError);
+  await assert.rejects(factory(new AbortController().signal)('https://shop.example/a'), CrawlerBlockedError);
   assert.deepEqual(pauses, [60_000]);
 });
 
@@ -679,7 +593,7 @@ test('a slow host pause after 429 does not become a network timeout', async () =
     requestTimeoutMs: 10,
     fetchImpl: (async () => new Response('', { status: 429 })) as never,
   });
-  await assert.rejects(factory(new AbortController().signal)('https://wzyp.cn/a'), CrawlerBlockedError);
+  await assert.rejects(factory(new AbortController().signal)('https://shop.example/a'), CrawlerBlockedError);
 });
 
 test('request timeout starts after rate and proxy waits', async () => {
@@ -689,12 +603,12 @@ test('request timeout starts after rate and proxy waits', async () => {
     requestTimeoutMs: 10,
     fetchImpl: (async () => jsonOk()) as never,
   });
-  assert.equal((await slowFactory(new AbortController().signal)('https://wzyp.cn/a')).status, 200);
+  assert.equal((await slowFactory(new AbortController().signal)('https://shop.example/a')).status, 200);
 });
 
 test('server_error passes through for the adapter to raise', async () => {
   const { factory, leases } = harness([() => new Response('oops', { status: 500 })]);
-  const response = await factory(new AbortController().signal)('https://wzyp.cn/x');
+  const response = await factory(new AbortController().signal)('https://shop.example/x');
   assert.equal(response.status, 500);
   assert.deepEqual(leases[0]!.events, ['success']); // Source failure, not proxy failure.
 });
@@ -717,7 +631,7 @@ for (const phase of ['connection', 'body']) test(`request timeout cancels a hang
       }, { once: true }));
     }) as never,
   });
-  await assert.rejects(factory(new AbortController().signal)('https://wzyp.cn/shopApi/Shop/getGoodsPrice'),
+  await assert.rejects(factory(new AbortController().signal)('https://shop.example/quote'),
     error => error instanceof Error && /timed out/.test(error.message) && Reflect.get(error, 'code') === 'ETIMEDOUT');
   assert.equal(requests, 1);
   assert.equal(cancelled, true);

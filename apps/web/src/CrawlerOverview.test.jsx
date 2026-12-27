@@ -6,7 +6,7 @@ import CrawlerOverview from './CrawlerOverview.jsx';
 afterEach(cleanup);
 
 const fresh = {
-  host: 'www.16688.store', activeShops: 3, lastSuccessAt: '2026-12-03T10:00:00.000Z',
+  host: 'second.example', activeShops: 3, lastSuccessAt: '2026-12-03T10:00:00.000Z',
   oldestSuccessAt: '2026-12-03T09:50:00.000Z', staleShops: 0, neverSucceededShops: 0,
   listSucceeded: 3, listFailed: 0, settlementFailed: 0, topErrors: [],
   publicOffers: 12, staleOffers: 0, status: 'fresh',
@@ -25,13 +25,13 @@ test('alerts on platform outage even with an online worker and explains the quot
     topErrors: [{ cause: '缺少店铺编号', list: 14, settlement: 2 }],
   }])} />);
   expect(screen.getByText('1 个进程在线')).toBeInTheDocument();
-  expect(screen.getByRole('alert')).toHaveTextContent('www.16688.store');
+  expect(screen.getByRole('alert')).toHaveTextContent('second.example');
   expect(screen.getByRole('alert')).toHaveTextContent('超过两个目标周期无列表成功');
   const health = screen.getByRole('region', { name: '平台新鲜度' });
   expect(health).toHaveTextContent('目标周期 45 分 0 秒');
   expect(health).toHaveTextContent('抓取时间');
   expect(health).toHaveTextContent('1 小时 30 分');
-  const row = within(health).getByRole('row', { name: /www\.16688\.store/ });
+  const row = within(health).getByRole('row', { name: /second\.example/ });
   expect(row).toHaveTextContent('过期 11 / 12');
   expect(row).toHaveTextContent('缺少店铺编号：列表 14 / 补采 2');
   expect(row).toHaveTextContent('最近成功');
@@ -47,7 +47,7 @@ test('alerts when a majority of shops is stale despite a recent success', () => 
 test('alerts on mostly stale public offers despite fresh list successes with an accurate cause', () => {
   render(<CrawlerOverview status={snapshot([{ ...fresh, staleOffers: 7, status: 'stale_offers' }])} />);
   expect(screen.getByRole('alert')).toHaveTextContent('多数公开报价未及时更新');
-  const row = screen.getByRole('row', { name: /www\.16688\.store/ });
+  const row = screen.getByRole('row', { name: /second\.example/ });
   expect(row).toHaveTextContent('过期 7 / 12');
   expect(row).not.toHaveTextContent('正常');
   expect(screen.getByRole('alert')).not.toHaveTextContent('店铺未及时更新');
@@ -79,12 +79,12 @@ test('shows fresh success and empty states without false alarms', () => {
 
 test('labels list-only round estimates and excludes verification and queue waits from capacity advice', () => {
   render(<CrawlerOverview status={snapshot([], [
-    { host: 'wzyp.cn', sampledShops: 2, requests: 20, estimatedMs: 7_200_000 },
+    { host: 'shop.example', sampledShops: 2, requests: 20, estimatedMs: 7_200_000 },
     { host: 'fresh.example', sampledShops: 1, requests: 1, estimatedMs: 60_000 },
   ])} />);
   const table = screen.getByRole('table', { name: '域名抓取负载' });
   expect(within(table).getByRole('columnheader', { name: '预计列表一轮 ↓' })).toHaveAttribute('aria-sort', 'descending');
-  expect(within(table).getByRole('row', { name: /wzyp\.cn/ })).toHaveTextContent('超出目标周期');
+  expect(within(table).getByRole('row', { name: /shop\.example/ })).toHaveTextContent('超出目标周期');
   expect(within(table).getByRole('row', { name: /fresh\.example/ })).not.toHaveTextContent('超出目标周期');
   expect(screen.getByText(/仅作容量参考/)).toBeInTheDocument();
   expect(screen.getByText(/仅作容量参考/)).toHaveTextContent('最近成功列表样本');

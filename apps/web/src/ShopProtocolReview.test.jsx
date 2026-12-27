@@ -5,8 +5,8 @@ import ShopProtocolReview from './ShopProtocolReview.jsx';
 
 const render = component => renderComponent(<table><tbody>{component}</tbody></table>);
 
-const item = { id: '7', name: '速启AI', url: 'https://suqiai.cc/', created_at: '2026-09-26' };
-const protocols = [{ id: 'public-products-v1', name: 'Public Products v1（速启AI）' }, { id: '16688', name: '16688' }];
+const item = { id: '7', name: '示例商铺', url: 'https://merchant.example/', created_at: '2026-09-26' };
+const protocols = [{ id: 'catalog-json-v1', name: '拾价标准 JSON v1' }];
 
 test('renders without protocol probing and approves with automatic detection', async () => {
   const user = userEvent.setup();
@@ -23,9 +23,9 @@ test('approves with the manually selected protocol', async () => {
   const user = userEvent.setup();
   const review = vi.fn().mockResolvedValue();
   render(<ShopProtocolReview item={item} protocols={protocols} onReview={review} />);
-  await user.selectOptions(screen.getByLabelText('采集协议'), '16688');
+  await user.selectOptions(screen.getByLabelText('采集协议'), 'catalog-json-v1');
   await user.click(screen.getByRole('button', { name: '通过并抓取' }));
-  expect(review).toHaveBeenCalledWith('7', 'approve', '16688');
+  expect(review).toHaveBeenCalledWith('7', 'approve', 'catalog-json-v1');
 });
 
 test('disables the row while a review request is in flight', async () => {

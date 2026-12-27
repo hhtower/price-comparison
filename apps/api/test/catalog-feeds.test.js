@@ -3,9 +3,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import standard, { crawl, probe, catalogFeedSchema } from '../src/platforms/catalog-json-v1.js';
-import mengze from '../src/platforms/mengze-items.js';
-import { platformForUrl } from '../src/platforms/index.js';
-import { feedItem, feedPage, mengzeItem, mengzePage } from './fixtures/catalog-feed.js';
+import { platformForUrl, platforms } from '../src/platforms/index.js';
+import { feedItem, feedPage } from './fixtures/catalog-feed.js';
 import { FX_URL } from '../src/platforms/exchange-rate.js';
 
 const shop = { url: 'https://shop.example/' };
@@ -137,48 +136,17 @@ test('optional Bearer keys stay in headers on the fixed endpoint with redirects 
   });
 });
 
-test('mengze requests unfiltered inventory and retains merchant provenance and prefixed IDs', async () => {
-  const rows = await mengze.crawl(null, { url: 'https://compare.mengzeshop.com/' }, async input => {
-    const url = new URL(input);
-    assert.equal(url.pathname, '/api/items');
-    assert.equal(url.searchParams.get('stockMode'), 'all');
-    assert.equal(url.searchParams.get('compact'), '0');
-    return Response.json(mengzePage({ total: 2, totalBeforeCompact: 2, items: [
-      mengzeItem(), mengzeItem({ uid: '16688:abc', shopId: '16688', stockStatus: 'unknown', stockCount: null, price: 12, priceDisplay: '12' }),
-    ] }));
-  });
-  assert.deepEqual(rows.map(row => [row.externalId, row.price, row.inStock]), [['liandong:abc', '12.50', true], ['16688:abc', '12.00', false]]);
-  assert.equal(rows[0].url, 'https://shop.example/item/abc');
-  assert.equal(rows[0].sourceData.sourceShopName, 'Example merchant');
-  assert.equal(rows[0].description, 'One month.\nMerchant description.');
-});
-
-test('mengze refuses filtered, folded, ambiguous or inconsistent source records', async () => {
-  for (const patch of [
-    { stockMode: 'available' }, { compactMode: true }, { compactFoldedCount: 1 }, { totalBeforeCompact: 2 },
-    { items: [mengzeItem({ price: 13 })] }, { items: [mengzeItem({ uid: 'abc' })] },
-    { items: [mengzeItem({ stockStatus: 'available' })] }, { items: [mengzeItem({ priceDisplay: '12.500' })] },
-  ]) await assert.rejects(mengze.crawl(null, shop, network(mengzePage(patch))));
-});
-
-test('mengze stock below the minimum order quantity is not purchasable', async () => {
-  const [product] = await mengze.crawl(null, shop, network(mengzePage({
-    items: [mengzeItem({ stockCount: 1, minPurchase: 10 })],
-  })));
-  assert.equal(product.inStock, false);
-  assert.equal(product.stockQuantity, 1);
-  assert.equal(product.sourceData.minPurchase, 10);
-});
-
-test('mengze retains an explicit available status when its source hides the quantity', async () => {
-  const [product] = await mengze.crawl(null, shop, network(mengzePage({ items: [mengzeItem({ stockCount: null })] })));
-  assert.equal(product.inStock, true);
-  assert.equal(product.stockQuantity, null);
-  assert.equal(product.soldCount, null);
+test('only the standard catalog is registered and legacy selections fail closed', () => {
+  assert.deepEqual(platforms.map(adapter => adapter.id), ['catalog-json-v1']);
+  assert.deepEqual(platforms[0].hosts, []);
+  assert.throws(() => platformForUrl(shop.url, 'unknown'), RangeError);
+  assert.throws(() => platformForUrl(shop.url, null), RangeError);
+  for (const url of ['http://shop.example', 'https://user@shop.example', 'https://shop.example:8080']) {
+    assert.throws(() => platformForUrl(url, standard.id), TypeError);
+  }
 });
 
 test('registered feeds use the existing estimate policy without claiming payment verification', async () => {
-  assert.equal(platformForUrl('https://compare.mengzeshop.com/').id, 'mengze-items');
   const adapter = platformForUrl(shop.url, standard.id);
   assert.equal(adapter.canVerifySettlement, false);
   const [product] = await adapter.crawl(null, shop, network(feedPage()));

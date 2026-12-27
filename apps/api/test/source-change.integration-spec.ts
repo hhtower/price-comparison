@@ -41,7 +41,7 @@ afterEach(async () => {
 
 async function fixture(assignment: 'human' | 'ai' = 'human', textReview = false) {
   const shop = await db.insertInto('shops').values({ name: 'Source change', platform: 'test',
-    protocol: 'public-products-v1', url: `https://${randomUUID()}.invalid`, enabled: true }).returningAll().executeTakeFirstOrThrow();
+    protocol: 'catalog-json-v1', url: `https://${randomUUID()}.invalid`, enabled: true }).returningAll().executeTakeFirstOrThrow();
   const repository = new ProductsRepository(db);
   const input = { shopId: shop.id, externalId: randomUUID(), name: 'ChatGPT Plus 账号',
     spec: '订阅: 1个月', normalizedKey: randomUUID(), url: shop.url,

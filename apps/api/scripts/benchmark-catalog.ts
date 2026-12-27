@@ -36,8 +36,8 @@ const app = await NestFactory.create({ module: BenchmarkModule, controllers: [Ca
 try {
   await migrateToLatest(database);
   await sql`insert into shops (name, platform, protocol, url, rating_manifest)
-    select 'Merchant ' || n, 'alpha', 'dujiaoka', 'https://bench-' || n || '.invalid',
-      jsonb_build_object('sourceUrl', 'https://bench-' || n || '.invalid', 'sourceProtocol', 'dujiaoka',
+    select 'Merchant ' || n, 'alpha', 'catalog-json-v1', 'https://bench-' || n || '.invalid',
+      jsonb_build_object('sourceUrl', 'https://bench-' || n || '.invalid', 'sourceProtocol', 'catalog-json-v1',
         'sourcePlatform', 'alpha', 'observedAt', (extract(epoch from now()) * 1000)::bigint,
         'units', (select jsonb_agg(jsonb_build_object('unitId', u::text, 'hash', md5(u::text) || md5((u+1)::text)))
           from generate_series(1, 2000) u))

@@ -86,7 +86,7 @@ describe('catalog SQL read model', () => {
     await database.updateTable('catalog_cache_versions').set({ version: 1n }).where('id', '=', 1).execute();
 
     const shop = await database.insertInto('shops').values({
-      platform: 'alpha', protocol: 'dujiaoka', url: 'https://catalog-shop.invalid', name: 'Catalog shop', enabled: true,
+      platform: 'alpha', protocol: 'catalog-json-v1', url: 'https://catalog-shop.invalid', name: 'Catalog shop', enabled: true,
       last_fetch_at: null, last_error: null, deleted_at: null,
     }).returning('id').executeTakeFirstOrThrow();
     shopOne = shop.id;
@@ -136,7 +136,7 @@ describe('catalog SQL read model', () => {
   });
 
   test('all quotes group equal names across shops before pagination and expand within the filtered standard', async () => {
-    const shop = await database.insertInto('shops').values({ name: 'Another shop', platform: 'alpha', protocol: 'dujiaoka',
+    const shop = await database.insertInto('shops').values({ name: 'Another shop', platform: 'alpha', protocol: 'catalog-json-v1',
       url: 'https://another-shop.invalid', enabled: true }).returning('id').executeTakeFirstOrThrow();
     await database.updateTable('products').set({ name: 'ＷＩＤＧＥＴ   one source', shop_id: shop.id }).where('id', '=', productThree).execute();
     await database.updateTable('offers').set({ stock_available: true }).where('idempotency_key', '=', 'three-out').execute();
@@ -732,7 +732,7 @@ describe('catalog SQL read model', () => {
   });
 
   test('cold queries read published scores without transmitting source manifests or reviews', async () => {
-    const source = { url: 'https://catalog-shop.invalid', protocol: 'dujiaoka', platform: 'alpha' };
+    const source = { url: 'https://catalog-shop.invalid', protocol: 'catalog-json-v1', platform: 'alpha' };
     await database.updateTable('shops').set({ rating_manifest: jsonb({
       sourceUrl: source.url, sourceProtocol: source.protocol, sourcePlatform: source.platform,
       observedAt: Date.now() - 30 * 86_400_000,
@@ -751,7 +751,7 @@ describe('catalog SQL read model', () => {
   });
 
   test('failed score publication keeps the old score and pending work for retry', async () => {
-    const source = { url: 'https://catalog-shop.invalid', protocol: 'dujiaoka' };
+    const source = { url: 'https://catalog-shop.invalid', protocol: 'catalog-json-v1' };
     const state = (volume: number) => jsonb(mergeShopObservation(null, source, { deposit: null, volume,
       observedAt: new Date().toISOString(), counterDefinition: 'count' }, Date.now()));
     await database.updateTable('shops').set({ shop_rating: state(1000) }).where('id', '=', shopOne).execute();
@@ -771,7 +771,7 @@ describe('catalog SQL read model', () => {
   });
 
   test('scores do not activate or expire solely because wall clock time advances', async t => {
-    const source = { url: 'https://catalog-shop.invalid', protocol: 'dujiaoka' };
+    const source = { url: 'https://catalog-shop.invalid', protocol: 'catalog-json-v1' };
     const future = Date.now() + 1000;
     const state = mergeShopObservation(null, source, { deposit: null, volume: 1000,
       observedAt: new Date(future).toISOString(), counterDefinition: 'count' }, future);
@@ -789,7 +789,7 @@ describe('catalog SQL read model', () => {
   });
 
   test('background scoring deduplicates reviews and retains conflicting judgments', async () => {
-    const source = { url: 'https://catalog-shop.invalid', protocol: 'dujiaoka', platform: 'alpha' };
+    const source = { url: 'https://catalog-shop.invalid', protocol: 'catalog-json-v1', platform: 'alpha' };
     const text = { unitId: 'shared-parent', name: '套餐', description: 'x'.repeat(32768), hash: 'a'.repeat(64) };
     const review = {
       answers: Object.fromEntries(['L1','L2','L3','R1','R2','R3','A1','A2'].map(key => [key, true])),
@@ -890,10 +890,10 @@ describe('catalog SQL read model', () => {
   });
 
   test('shop rating migration retains observed facts and rebuilds one score per shop', async () => {
-    const source = { url: 'https://catalog-shop.invalid', protocol: 'dujiaoka' };
+    const source = { url: 'https://catalog-shop.invalid', protocol: 'catalog-json-v1' };
     const state = mergeShopObservation(null, source, { deposit: { amountMinor: 10000, currency: 'CNY', purpose: null },
       volume: 1000, counterDefinition: 'public_display_count', observedAt: new Date().toISOString() }, Date.now(),
-    summarizeProductSales('dujiaoka', [{ externalId: 'parent', price: '100', soldCount: 100 }]));
+    summarizeProductSales('catalog-json-v1', [{ externalId: 'parent', price: '100', soldCount: 100 }]));
     // 073 往返测试使用当时的六字段状态，不携带后续增加的资料缓存时间。
     delete state.shopObservedAt;
     await database.updateTable('shops').set({ shop_rating: jsonb(state) }).where('id', '=', shopOne).execute();
@@ -913,11 +913,11 @@ describe('catalog SQL read model', () => {
   });
 
   test('published shop scores stay identical across time and catalog shapes without exposing observations', async () => {
-    const source = { url: 'https://catalog-shop.invalid', protocol: 'dujiaoka' };
+    const source = { url: 'https://catalog-shop.invalid', protocol: 'catalog-json-v1' };
     const now = Date.now();
     const state = mergeShopObservation(null, source, { deposit: { amountMinor: 10000, currency: 'CNY', purpose: null },
       volume: 1000, counterDefinition: 'public_display_count', observedAt: new Date(now - 86_370_000).toISOString() }, now,
-    summarizeProductSales('dujiaoka', [{ externalId: 'rated-product', price: '100', soldCount: 100 }]));
+    summarizeProductSales('catalog-json-v1', [{ externalId: 'rated-product', price: '100', soldCount: 100 }]));
     await database.updateTable('shops').set({ shop_rating: jsonb(state) }).where('id', '=', shopOne).execute();
     for (const input of [{}, { search: 'Widget' }, {},
       { standardProductId: String(standardOne), detailKind: 'offers' as const },
@@ -940,12 +940,12 @@ describe('catalog SQL read model', () => {
     assert.ok((await later.search({ tags: [], limit: 10 })).items.every(item => item.offers.every(offer => offer.shopScore === '30.42' && offer.shopScoreExpiresAt === null)));
     await database.updateTable('shops').set({ name: 'Renamed' }).where('id', '=', shopOne).execute();
     assert.notEqual((await database.selectFrom('shops').select('shop_rating').where('id', '=', shopOne).executeTakeFirstOrThrow()).shop_rating, null);
-    await database.updateTable('shops').set({ protocol: '16688' }).where('id', '=', shopOne).execute();
+    await database.updateTable('shops').set({ protocol: 'other' }).where('id', '=', shopOne).execute();
     assert.equal((await database.selectFrom('shops').select('shop_rating').where('id', '=', shopOne).executeTakeFirstOrThrow()).shop_rating, null);
   });
 
   test('text rating uses the complete source manifest across searches and invalidates changed content', async () => {
-    const source = { url: 'https://catalog-shop.invalid', protocol: 'dujiaoka', platform: 'alpha' };
+    const source = { url: 'https://catalog-shop.invalid', protocol: 'catalog-json-v1', platform: 'alpha' };
     const text = { unitId: 'source-product', name: '月度套餐', description: '交付账号', hash: 'a'.repeat(64) };
     const review = { answers: Object.fromEntries(['L1','L2','L3','R1','R2','R3','A1','A2'].map(key => [key, true])),
       consistency: Object.fromEntries(['C1','C2','C3','C4','C5','C6'].map(key => [key, false])) };
@@ -976,12 +976,12 @@ describe('catalog SQL read model', () => {
     await database.updateTable('products').set({ content_version: product.content_version + 1n }).where('shop_id', '=', shopOne).execute();
     const changed = await readPublished({ tags: [], limit: 10 });
     assert.ok(changed.items.every(item => item.offers.every(offer => offer.shopScore === '0.00')));
-    await database.updateTable('shops').set({ protocol: '16688' }).where('id', '=', shopOne).execute();
+    await database.updateTable('shops').set({ protocol: 'other' }).where('id', '=', shopOne).execute();
     assert.equal((await database.selectFrom('shops').select('rating_manifest').where('id', '=', shopOne).executeTakeFirstOrThrow()).rating_manifest, null);
   });
 
   test('background publication is atomic and preserves changes arriving during calculation', async () => {
-    const source = { url: 'https://catalog-shop.invalid', protocol: 'dujiaoka', platform: 'alpha' };
+    const source = { url: 'https://catalog-shop.invalid', protocol: 'catalog-json-v1', platform: 'alpha' };
     const text = { unitId: 'one', name: '套餐', description: '账号', hash: 'a'.repeat(64) };
     const product = await database.updateTable('products').set({ source_data: jsonb({ ratingText: text }),
       content_fingerprint: 'b'.repeat(64) }).where('id', '=', productOne).returningAll().executeTakeFirstOrThrow();
@@ -1203,9 +1203,9 @@ describe('catalog SQL read model', () => {
         assert.equal(offer.settlementTotalAmount, quantity > 1 ? total : undefined);
       }
     }
-    await database.updateTable('shops').set({ protocol: '16688' }).where('id', '=', shopOne).execute();
-    const marketplace = await readPublished({ sort: 'price', tags: [], limit: 20 });
-    assert.ok(marketplace.items[0]!.offers.every(offer => offer.independentShop === false), 'marketplace protocols drop the risk marker');
+    await database.updateTable('shops').set({ protocol: 'other' }).where('id', '=', shopOne).execute();
+    const changedSource = await readPublished({ sort: 'price', tags: [], limit: 20 });
+    assert.ok(changedSource.items[0]!.offers.every(offer => offer.independentShop === true), 'unknown protocols retain the risk marker');
   });
 
   test('checkout totals require the latest offer to match the published quote', async () => {
@@ -2368,7 +2368,7 @@ describe('catalog SQL read model', () => {
     for (const state of ['disabled', 'deleted']) {
       const shop = await database.insertInto('shops').values({
         platform: 'alpha', url: `https://${state}.invalid`, name: state, enabled: state !== 'disabled',
-        last_fetch_at: null, last_error: state === 'fetch-failed' ? 'liandong goods API: 店铺链接不存在' : null, deleted_at: state === 'deleted' ? new Date() : null,
+        last_fetch_at: null, last_error: state === 'fetch-failed' ? 'catalog feed: HTTP 404' : null, deleted_at: state === 'deleted' ? new Date() : null,
       }).returning('id').executeTakeFirstOrThrow();
       await addSku(shop.id, state, '1.00', [{ name: 'access_channel', value: 'web' }]);
     }

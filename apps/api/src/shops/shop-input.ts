@@ -1,3 +1,4 @@
+import { hostAliases } from '../platforms/platform-host.js';
 import { DomainValidationError } from '../common/errors.js';
 import { normalizeShopUrl } from './shop-url.js';
 
@@ -10,9 +11,9 @@ export function requiredText(value: string, field: string): string {
 export function normalizeHttpUrl(value: string): string {
   try {
     const url = new URL(value);
-    if (['www.16688.com.cn', 'www.16688.store'].includes(url.hostname.replace(/\.$/, ''))) {
+    if (hostAliases.includes(url.hostname.replace(/\.$/, ''))) {
       const normalized = normalizeShopUrl(value);
-      if (!normalized) throw new Error('Invalid 16688 storefront');
+      if (!normalized) throw new Error('Invalid storefront');
       return normalized;
     }
     if (url.protocol === 'http:' || url.protocol === 'https:') return url.toString();

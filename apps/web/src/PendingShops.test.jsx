@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import AdminPage from './AdminPage.jsx';
 
 const shops = [
-  { id: '7', name: '速启AI', url: 'https://suqiai.cc/', createdAt: '2026-10-03T08:00:00Z' },
+  { id: '7', name: '示例商铺', url: 'https://merchant.example/', createdAt: '2026-10-03T08:00:00Z' },
   { id: '8', name: '新商铺', url: 'https://example.com/', createdAt: '2026-10-03T09:00:00Z' },
 ];
 
@@ -14,7 +14,7 @@ function mockApi({ items = shops, review = () => Response.json({ ok: true }) } =
   vi.stubGlobal('fetch', vi.fn(async (input, init) => {
     const url = new URL(input, 'http://localhost');
     if (url.pathname === '/api/auth/me') return Response.json({ ok: true });
-    if (url.pathname.endsWith('/protocols')) return Response.json({ items: [{ id: '16688', name: '16688' }, { id: 'liandong', name: '联动' }] });
+    if (url.pathname.endsWith('/protocols')) return Response.json({ items: [{ id: 'catalog-json-v1', name: '拾价标准 JSON v1' }] });
     if (url.pathname === '/api/admin/shop-submissions') {
       const page = Number(url.searchParams.get('page'));
       return Response.json({ items: pending.slice((page - 1) * 10, page * 10), total: pending.length, page, pageSize: 10 });
@@ -47,7 +47,7 @@ test('lists shops without probing protocols and batch approves with server-side 
   const table = await screen.findByRole('table', { name: '待审核商铺' });
   expect(within(table).getAllByRole('row')).toHaveLength(3);
   expect((await screen.findAllByRole('button', { name: '通过并抓取' })).every(button => !button.disabled)).toBe(true);
-  await user.click(screen.getByRole('checkbox', { name: '选择商铺 速启AI' }));
+  await user.click(screen.getByRole('checkbox', { name: '选择商铺 示例商铺' }));
   expect(screen.getByRole('checkbox', { name: '选择本页商铺' })).toBePartiallyChecked();
   await user.click(screen.getByRole('checkbox', { name: '选择本页商铺' }));
   await user.click(screen.getByRole('button', { name: '批量通过并抓取' }));
@@ -56,7 +56,7 @@ test('lists shops without probing protocols and batch approves with server-side 
     { id: '7', action: 'approve', body: {} },
     { id: '8', action: 'approve', body: {} },
   ]);
-  expect(screen.queryByRole('checkbox', { name: '选择商铺 速启AI' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('checkbox', { name: '选择商铺 示例商铺' })).not.toBeInTheDocument();
   expect(screen.getByRole('checkbox', { name: '选择商铺 新商铺' })).toBeChecked();
   expect(screen.getByText('已选 1 家')).toBeInTheDocument();
 });
@@ -65,11 +65,11 @@ test('single-row approval submits the manually selected protocol without prior v
   const user = userEvent.setup();
   const reviews = mockApi();
   render(<AdminPage />);
-  const row = await screen.findByRole('row', { name: /速启AI/ });
-  await user.selectOptions(within(row).getByLabelText('采集协议'), 'liandong');
+  const row = await screen.findByRole('row', { name: /示例商铺/ });
+  await user.selectOptions(within(row).getByLabelText('采集协议'), 'catalog-json-v1');
   await user.click(within(row).getByRole('button', { name: '通过并抓取' }));
   expect(await screen.findByText('商铺已通过，正在抓取数据')).toBeInTheDocument();
-  expect(reviews).toEqual([{ id: '7', action: 'approve', body: { protocol: 'liandong' } }]);
+  expect(reviews).toEqual([{ id: '7', action: 'approve', body: { protocol: 'catalog-json-v1' } }]);
 });
 
 test('requires confirmation, prevents duplicate submissions and disables paging while reviewing', async () => {

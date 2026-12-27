@@ -4,7 +4,7 @@ import { DATABASE } from '../database/database.providers.js';
 import type { DatabaseSchema, ShopTable } from '../database/types.js';
 import { DomainConflictError, DomainNotFoundError } from '../common/errors.js';
 import { bumpCatalogVersion } from '../catalog/catalog-version.repository.js';
-import { isUnavailableShopError } from '../crawler/shop-failure.js';
+import { isUnavailableShopError } from '../platforms/platform-host.js';
 import { encryptCrawlKey } from './crawl-key.js';
 
 export type Shop = Selectable<ShopTable>;

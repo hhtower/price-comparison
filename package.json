@@ -7,6 +7,7 @@
     "start:dev": "tsx watch apps/api/src/main.ts",
     "dev": "tsx scripts/dev.ts",
     "dev:ai-standardization": "concurrently -k -n ai,standardization \"tsx apps/api/src/workers/ai.worker.ts\" \"tsx apps/api/src/workers/standardization-entrypoint.ts\"",
+    "prebuild": "node -e \"require('node:fs').rmSync('dist/server', { recursive: true, force: true })\"",
     "build": "npm run build:shared && tsc -p apps/api/tsconfig.json && vite build --config apps/web/vite.config.js",
     "db:migrate": "tsx apps/api/scripts/migrate.ts",
     "db:prepare-settlements": "tsx apps/api/scripts/prepare-settlements.ts",

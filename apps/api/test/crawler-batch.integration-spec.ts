@@ -53,7 +53,7 @@ describe('crawler product batch persistence', () => {
 
   async function shop() {
     return db.insertInto('shops').values({
-      platform: '16688', url: `https://example.invalid/${randomUUID()}`,
+      platform: 'market-a', url: `https://example.invalid/${randomUUID()}`,
       name: randomUUID(), enabled: true,
     }).returning('id').executeTakeFirstOrThrow();
   }

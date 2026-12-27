@@ -1,2 +1,12 @@
-export const PLATFORM_16688_HOSTS: string[];
+export const hostAliases: string[];
+export const sharedProtocols: string[];
+export const defaultHostIntervals: Readonly<Record<string, number>>;
+export function storefrontUrl(url: URL): string | null | undefined;
+export function requestHeaders(host: string): Record<string, string>;
+export function retryProbe(host: string, error: unknown): boolean;
+export function isUnavailableShopError(error: string): boolean;
+export function listingId(protocol: string, value: string): string;
+export function supportsManifest(protocol: string): boolean;
+export function ratingParent(protocol: string, item: import('./index.js').CrawlProduct): string | number;
+export function hasMinimum(protocol: string): boolean;
 export function canonicalPlatformHost(host: string): string;

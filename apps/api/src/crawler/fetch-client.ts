@@ -1,5 +1,4 @@
 import { fetch as undiciFetch } from 'undici';
-import { randomBytes } from 'node:crypto';
 import type { HostRateLimiter, PrepareHostSlot } from './rate-limiter.js';
 import { ProxyAuthenticationError, type ProxyLease, type ProxyPool } from './proxy-pool.js';
 import { classifyResponse, isChallengeHtml } from './response-guard.js';
@@ -7,7 +6,7 @@ import { boundedResponse } from './response-body.js';
 import { isProxyEndpointFailure, transportDetails, transportError } from '../common/transport-error.js';
 import { createQualityFetch, getQualityRequest, resolvePublicAddresses, type QualityLookup } from '../quality/quality-network.js';
 import { createRedirectFetch, type RedirectContext, type RedirectOriginStore, type RouteHint } from './redirect-fetch.js';
-import { canonicalPlatformHost } from '../platforms/platform-host.js';
+import { canonicalPlatformHost, requestHeaders } from '../platforms/platform-host.js';
 
 export type CrawlerFetch = (url: string | URL, init?: RequestInit) => Promise<Response>;
 export type CrawlerRequestEvent =
@@ -18,7 +17,6 @@ export type CrawlerRequestEvent =
 export const DEFAULT_CRAWLER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const DEFAULT_ACCEPT_LANGUAGE = 'zh-CN,zh;q=0.9';
-const YUNMAO_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 
 export class CrawlerBlockedError extends Error {
   constructor(message: string) {
@@ -249,9 +247,9 @@ export function mergeDefaultHeaders(input: RequestInit['headers'], url?: string 
     else for (const [key, value] of Object.entries(input)) merged[key] = String(value);
   }
   const has = (name: string) => Object.keys(merged).some(key => key.toLowerCase() === name);
-  const yunmao = url !== undefined && new URL(url).hostname.replace(/\.$/, '') === 'catfk.com';
-  if (!has('user-agent')) merged['user-agent'] = yunmao ? YUNMAO_UA : DEFAULT_CRAWLER_UA;
-  if (!has('accept-language')) merged['accept-language'] = yunmao ? 'zh-CN,zh;q=0.9,en;q=0.6' : DEFAULT_ACCEPT_LANGUAGE;
-  if (yunmao && !has('visitorid')) merged.visitorid = randomBytes(12).toString('hex');
+  const defaults = url === undefined ? {} : requestHeaders(new URL(url).hostname.replace(/\.$/, ''));
+  for (const [name, value] of Object.entries(defaults)) if (!has(name)) merged[name] = value;
+  if (!has('user-agent')) merged['user-agent'] = DEFAULT_CRAWLER_UA;
+  if (!has('accept-language')) merged['accept-language'] = DEFAULT_ACCEPT_LANGUAGE;
   return merged;
 }

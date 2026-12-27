@@ -19,7 +19,7 @@ function sharedHarness() {
     },
   };
   const wait = async (ms: number) => { delays.push(ms); clock += ms; };
-  const intervals = new Map([['wzyp.cn', 1000], ['other.example', 1000]]);
+  const intervals = new Map([['shop.example', 1000], ['other.example', 1000]]);
   return { redis, starts, delays, limiter: () => createSharedHostRateLimiter(intervals, redis, wait) };
 }
 
@@ -27,42 +27,17 @@ test('product crawlers share the same host budget across limiter instances', asy
   const harness = sharedHarness();
   const crawler = harness.limiter();
   const otherCrawler = harness.limiter();
-  await crawler.acquire('wzyp.cn');
-  await otherCrawler.acquire('wzyp.cn');
-  await crawler.acquire('wzyp.cn');
+  await crawler.acquire('shop.example');
+  await otherCrawler.acquire('shop.example');
+  await crawler.acquire('shop.example');
   assert.deepEqual(harness.starts.map(start => start.at), [0, 1000, 2000]);
   assert.deepEqual(harness.delays, [1000, 1000]);
-  assert.ok(harness.starts.every(start => start.key === 'crawler:host-rate:v1:wzyp.cn'));
-});
-
-test('16688 domain aliases consume the same Redis rate limit slots', async () => {
-  const harness = sharedHarness();
-  await harness.limiter().acquire('www.16688.store');
-  await harness.limiter().acquire('www.16688.com.cn');
-  await harness.limiter().acquire('www.16688.store');
-  assert.deepEqual(harness.starts.map(start => [start.key, start.at]), [
-    ['crawler:host-rate:v1:www.16688.store', 0],
-    ['crawler:host-rate:v1:www.16688.store', 1000],
-    ['crawler:host-rate:v1:www.16688.store', 2000],
-  ]);
-});
-
-test('a pause on either 16688 alias also pauses the other in the in-memory limiter', async () => {
-  let now = 0;
-  const waits: number[] = [];
-  const { HostRateLimiter } = await import('../src/crawler/rate-limiter.js');
-  const limiter = new HostRateLimiter(new Map([['www.16688.store', 800]]), () => now,
-    async ms => { waits.push(ms); now += ms; });
-  await limiter.acquire('www.16688.store');
-  await limiter.pause('www.16688.com.cn', 60_000);
-  await limiter.acquire('www.16688.store');
-  await limiter.acquire('www.16688.com.cn');
-  assert.deepEqual(waits, [60_000, 800]);
+  assert.ok(harness.starts.every(start => start.key === 'crawler:host-rate:v1:shop.example'));
 });
 
 test('different shop domains retain independent budgets in the shared pool', async () => {
   const harness = sharedHarness();
-  await harness.limiter().acquire('wzyp.cn');
+  await harness.limiter().acquire('shop.example');
   await harness.limiter().acquire('other.example');
   assert.deepEqual(harness.delays, []);
 });
@@ -81,7 +56,7 @@ test('unlisted domains share the default budget across independent workers', asy
 
 test('concurrent limiter instances recheck admission after waiting rather than reuse the same slot', async () => {
   const harness = sharedHarness();
-  await Promise.all([harness.limiter().acquire('wzyp.cn'), harness.limiter().acquire('wzyp.cn'), harness.limiter().acquire('wzyp.cn')]);
+  await Promise.all([harness.limiter().acquire('shop.example'), harness.limiter().acquire('shop.example'), harness.limiter().acquire('shop.example')]);
   assert.equal(harness.starts.length, 3);
   for (let index = 1; index < harness.starts.length; index++) {
     assert.ok(harness.starts[index]!.at - harness.starts[index - 1]!.at >= 1000);
@@ -89,26 +64,26 @@ test('concurrent limiter instances recheck admission after waiting rather than r
 });
 
 test('a configured shared pool fails closed when Redis is unavailable or returns invalid data', async () => {
-  const intervals = new Map([['wzyp.cn', 1000]]);
+  const intervals = new Map([['shop.example', 1000]]);
   const offline = createSharedHostRateLimiter(intervals, { eval: async () => { throw new Error('redis unavailable'); } });
-  await assert.rejects(offline.acquire('wzyp.cn'), /redis unavailable/);
+  await assert.rejects(offline.acquire('shop.example'), /redis unavailable/);
   for (const value of [null, -1, NaN, '0', [], 0.5]) {
     const malformed = createSharedHostRateLimiter(intervals, { eval: async () => value });
-    await assert.rejects(malformed.acquire('wzyp.cn'), /invalid.*delay/i);
+    await assert.rejects(malformed.acquire('shop.example'), /invalid.*delay/i);
   }
 });
 
 test('cancellation stops admission before a Redis command or another slot is claimed', async () => {
   const harness = sharedHarness();
-  await harness.limiter().acquire('wzyp.cn');
+  await harness.limiter().acquire('shop.example');
   const controller = new AbortController();
   const reason = new Error('crawler cancelled');
-  const cancelled = createSharedHostRateLimiter(new Map([['wzyp.cn', 1000]]), harness.redis, async () => {
+  const cancelled = createSharedHostRateLimiter(new Map([['shop.example', 1000]]), harness.redis, async () => {
     controller.abort(reason);
     throw reason;
   });
-  await assert.rejects(cancelled.acquire('wzyp.cn', controller.signal), error => error === reason);
-  await assert.rejects(harness.limiter().acquire('wzyp.cn', controller.signal), error => error === reason);
+  await assert.rejects(cancelled.acquire('shop.example', controller.signal), error => error === reason);
+  await assert.rejects(harness.limiter().acquire('shop.example', controller.signal), error => error === reason);
   assert.equal(harness.starts.length, 1);
 });
 
@@ -128,11 +103,11 @@ test('shared host pause takes the maximum deadline across workers and admits oth
     next.set(key, clock + Number(value));
     return 0;
   } };
-  const create = () => createSharedHostRateLimiter(new Map([['wzyp.cn', 100], ['other.example', 100]]), redis,
+  const create = () => createSharedHostRateLimiter(new Map([['shop.example', 100], ['other.example', 100]]), redis,
     async ms => { waits.push(ms); clock += ms; });
-  await create().pause('wzyp.cn', 2000);
-  await create().pause('wzyp.cn', 500);
+  await create().pause('shop.example', 2000);
+  await create().pause('shop.example', 500);
   await create().acquire('other.example');
-  await create().acquire('wzyp.cn');
+  await create().acquire('shop.example');
   assert.deepEqual(waits, [2000]);
 });

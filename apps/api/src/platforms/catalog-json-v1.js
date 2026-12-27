@@ -116,4 +116,4 @@ async function readPage(shop, page, fetchImpl, signal) {
 export const purchaseQuantity = product => product.sourceData?.minPurchase;
 export const crawl = (_page, shop, fetchImpl = globalThis.fetch, options = {}) => collectFeed(shop, fetchImpl, options, readPage);
 export const probe = (shop, fetchImpl = globalThis.fetch) => collectFeed(shop, fetchImpl, {}, readPage, true);
-export default { id, name: '拾价标准 JSON v1', hosts: [], crawl, probe, purchaseQuantity };
+export default { id, usesExchangeRate: true, name: '拾价标准 JSON v1', hosts: [], crawl, probe, purchaseQuantity };

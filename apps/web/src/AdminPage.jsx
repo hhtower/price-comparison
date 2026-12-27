@@ -147,7 +147,7 @@ function PendingShops({ setMessage }) {
     <section id="pending-shops" className="admin-section active-section" aria-busy={disabled}>
       <div className="product-toolbar pending-shops-toolbar">
         <strong>待审核商铺 <span>{data.total}</span></strong>
-        <small>已支持协议的商铺自动通过，其余商铺需人工审核并验证采集协议</small>
+        <small>审核通过前会验证商铺的采集协议</small>
       </div>
       {selectedIds.length ? <div className="batch-actions">
         <span>已选 {selectedIds.length} 家{reviewing ? ` · 正在审核 ${reviewing.done} / ${reviewing.total}` : ''}</span>
@@ -319,7 +319,7 @@ function ConnectedShops({ setMessage, initialStandardProduct = null, onViewProdu
                     <strong title={shop.name}>{shop.name}</strong>
                     <a className="table-url" href={shop.url} target="_blank" rel="noreferrer" title={shop.url}>{shop.url.replace(/^https?:\/\//, '')}</a>
                   </td>
-                  <td><span className='platform-pill'>{shop.platform}</span><small className='shop-protocol-label'>{shop.protocol ?? '历史域名匹配'}</small></td>
+                  <td><span className='platform-pill'>{shop.platform}</span><small className='shop-protocol-label'>{shop.protocol ?? '未绑定协议'}</small></td>
                   <td><span className={`status-pill ${shop.deletedAt ? 'is-deleted' : shop.enabled ? 'is-enabled' : 'is-disabled'}`}>{shop.deletedAt ? '已删除' : shop.enabled ? '启用' : '停用'}</span></td>
                   <td className="table-time">{formatTime(shop.lastFetchAt)}</td>
                   <td><div className="row-actions">
@@ -349,7 +349,7 @@ function ConnectedShops({ setMessage, initialStandardProduct = null, onViewProdu
           <label>商铺地址<input name="url" type="url" defaultValue={editing?.url || ''} required /></label>
           <label>只读采集密钥<input name="crawlKey" type="password" autoComplete="off" maxLength={514} placeholder={editing?.id ? '留空保留原密钥' : '公开接口无需填写'} /></label>
           <label className="check-line"><input name="clearCrawlKey" type="checkbox" />清除已保存的采集密钥</label>
-          <label>平台<input name="platform" defaultValue={editing?.platform || ''} placeholder="如 16688" required /></label>
+          <label>平台<input name="platform" defaultValue={editing?.platform || ''} placeholder="如：独立商铺" required /></label>
           <label>采集协议<select name='protocol' defaultValue={editing?.protocol ?? ''}>
             <option value=''>自动识别并验证</option>
             {editing?.protocol && !protocols.some(protocol => protocol.id === editing.protocol) ? <option value={editing.protocol}>{editing.protocol}</option> : null}

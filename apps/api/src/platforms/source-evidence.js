@@ -1,24 +1,5 @@
+import { listingId, ratingParent, supportsManifest } from './platform-host.js';
 import { createHash } from 'node:crypto';
-import { normalizeProductEvidence } from '../standardization/fingerprint.js';
-export { specificationText } from '../products/product-spec.js';
-
-/** Settlement compares the same full description stored by product persistence. */
-export function settlementEvidence(product) {
-  return normalizeProductEvidence({
-    ...product,
-    sourceData: { ...product.sourceData, evidence: product.description ?? product.sourceData?.evidence ?? '' },
-  });
-}
-
-/** Only explicit public counters qualify; missing or malformed values stay unknown. */
-export function publicSoldCount(value, initial = 0) {
-  const counts = [value, initial].map(part => {
-    if (!['string', 'number'].includes(typeof part) || !/^\d+$/.test(String(part).trim())) return NaN;
-    return Number(part);
-  });
-  const total = counts[0] + counts[1];
-  return counts.every(Number.isSafeInteger) && Number.isSafeInteger(total) ? total : null;
-}
 
 /** Source bytes for content change detection, before display/evidence processing. */
 export function rawProductContent(name, ...bodies) {
@@ -37,25 +18,20 @@ export function captureRatingText(unitId, name, ...bodies) {
     hash: createHash('sha256').update(JSON.stringify([name, description])).digest('hex') };
 }
 
-const SKU_PROTOCOLS = new Set(['public-products-v1', 'acg-faka', 'orion-key', 'dujiaoka', 'emshop', 'acg-faka-v5']);
-
 export function sourceListingId(protocol, externalId) {
   const value = String(externalId);
-  return SKU_PROTOCOLS.has(protocol) ? value.split(':', 1)[0] : value;
+  return listingId(protocol, value);
 }
 
 /** Consume the complete adapter return, before settlement/publication filtering. */
 export function buildRatingManifest(shop, protocol, products, observedAt) {
-  // shortcut: acg-faka tolerates partial pagination; enable text scores after complete catalogs can be established.
-  if (protocol === 'acg-faka') return null;
+  if (!supportsManifest(protocol)) return null;
   const units = new Map();
   const add = (unitId, hash) => units.set(unitId, units.has(unitId) && units.get(unitId) !== hash ? null : hash);
   // Optional parent inventory survives SKU expansion, including parents with no active SKUs.
   for (const unit of products.ratingUnits ?? []) add(unit.unitId, unit.hash);
   for (const item of products) {
-    // Catcard expands a catalog parent into independently numbered detail rows.
-    const parentId = protocol === 'catcard' && typeof item.sourceData?.ratingUnitId === 'string'
-      ? item.sourceData.ratingUnitId : item.externalId;
+    const parentId = ratingParent(protocol, item);
     const unitId = item.ratingText?.unitId ?? sourceListingId(protocol, parentId);
     const hash = item.ratingText?.hash ?? null;
     add(unitId, hash);

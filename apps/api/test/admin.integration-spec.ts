@@ -95,7 +95,7 @@ describe('admin lists over real PostgreSQL', () => {
       const server = app.getHttpAdapter().getInstance();
       const product = await server.inject('/v1/catalog/products/' + ids.standardBackup);
       assert.equal(product.statusCode, 200);
-      assert.deepEqual(product.json(), { id: String(ids.standardBackup), name: 'Alpha Backup', platform: '16688',
+      assert.deepEqual(product.json(), { id: String(ids.standardBackup), name: 'Alpha Backup', platform: 'market-a',
         identity: { family: '', product: '', tier: '' }, kind: '其他', isAiMembership: false });
       const list = await server.inject('/v1/catalog/products');
       assert.equal(list.statusCode, 200);
@@ -140,10 +140,10 @@ describe('admin lists over real PostgreSQL', () => {
   });
 
   test('standard products use database filtering and stable keyset cursors', async () => {
-    const firstQuery = new URLSearchParams({ keyword: 'alpha', platform: '16688', limit: '1' });
+    const firstQuery = new URLSearchParams({ keyword: 'alpha', platform: 'market-a', limit: '1' });
     const first = await get(`standard-products?${firstQuery}`);
     assert.equal(first.items.length, 1);
-    assert.deepEqual(first.items[0], { id: ids.standardAlpha!.toString(), name: 'Alpha Standard', platform: '16688', canonicalFamily: null, canonicalProduct: null, canonicalTier: null, aliases: [], sortOrder: '10', standardKey: 'alpha-key', hidden: false, mergedIntoId: null, memberCount: '1', shopCount: '1' });
+    assert.deepEqual(first.items[0], { id: ids.standardAlpha!.toString(), name: 'Alpha Standard', platform: 'market-a', canonicalFamily: null, canonicalProduct: null, canonicalTier: null, aliases: [], sortOrder: '10', standardKey: 'alpha-key', hidden: false, mergedIntoId: null, memberCount: '1', shopCount: '1' });
     assert.ok(first.nextCursor);
 
     const second = await get(`standard-products?${new URLSearchParams({ ...Object.fromEntries(firstQuery), cursor: first.nextCursor! })}`);
@@ -258,9 +258,9 @@ describe('admin lists over real PostgreSQL', () => {
     const before = await database.selectFrom('products').select('standardization_revision').where('id', '=', ids.productAlpha!).executeTakeFirstOrThrow();
     const versionBefore = await database.selectFrom('catalog_cache_versions').select('version').where('id', '=', 1).executeTakeFirstOrThrow();
 
-    const collision = await mutate('PATCH', '/platforms/16688', { name: 'liandong' }, 400);
+    const collision = await mutate('PATCH', '/platforms/market-a', { name: 'market-b' }, 400);
     assert.equal(collision.statusCode, 400);
-    const renamed = await mutate('PATCH', '/platforms/16688', { name: 'marketx' });
+    const renamed = await mutate('PATCH', '/platforms/market-a', { name: 'marketx' });
     assert.equal(renamed.payload.name, 'marketx');
     const afterRename = await database.selectFrom('products').select('standardization_revision').where('id', '=', ids.productAlpha!).executeTakeFirstOrThrow();
     assert.equal(afterRename.standardization_revision, before.standardization_revision + 1n);
@@ -386,7 +386,7 @@ describe('admin lists over real PostgreSQL', () => {
   test('edits canonical family, product and tier and persists the reviewed identity', async () => {
     const database = testingModule.get<Kysely<DatabaseSchema>>(DATABASE);
     const candidate = await database.insertInto('products').values({ shop_id: ids.shopAlpha!, external_id: 'identity-edit', name: 'Identity Edit', normalized_key: 'identity-edit', url: 'https://alpha.invalid/identity-edit', source_data: jsonb({}) }).returning('id').executeTakeFirstOrThrow();
-    const created = await mutate('POST', '/standard-products', { family: 'edit-vendor', product: 'edit-service', tier: 'standard', platform: 'liandong', productIds: [candidate.id.toString()] }, 201);
+    const created = await mutate('POST', '/standard-products', { family: 'edit-vendor', product: 'edit-service', tier: 'standard', platform: 'market-b', productIds: [candidate.id.toString()] }, 201);
     const identity = { canonicalFamily: 'edit-vendor', canonicalProduct: 'edit-service', canonicalTier: 'standard' };
     const before = await database.selectFrom('product_standardization_decisions').select('id').where('product_id', '=', candidate.id).execute();
     const unchanged = await mutate('PATCH', '/standard-products/' + created.payload.id, identity);
@@ -394,7 +394,7 @@ describe('admin lists over real PostgreSQL', () => {
     assert.deepEqual(await database.selectFrom('product_standardization_decisions').select('id').where('product_id', '=', candidate.id).execute(), before);
     for (const [field, value] of [['canonicalFamily', 'edited-vendor'], ['canonicalProduct', 'edited-service'], ['canonicalTier', 'premium']] as const) {
       identity[field] = value;
-      const updated = await mutate('PATCH', `/standard-products/${created.payload.id}`, { ...identity, platform: 'liandong' });
+      const updated = await mutate('PATCH', `/standard-products/${created.payload.id}`, { ...identity, platform: 'market-b' });
       assert.equal(updated.payload[field], value);
       const stored = await database.selectFrom('standard_products').selectAll().where('id', '=', BigInt(created.payload.id)).executeTakeFirstOrThrow();
       assert.equal(stored.canonical_family, identity.canonicalFamily);
@@ -418,7 +418,7 @@ describe('admin lists over real PostgreSQL', () => {
       { family: 'openai', product: 'tutorial_video', tier: 'standard', hidden: true },
     ];
     const standards = await database.insertInto('standard_products').values(identities.map(identity => ({
-      name: `${identity.family} / ${identity.product} / ${identity.tier}`, platform: 'liandong',
+      name: `${identity.family} / ${identity.product} / ${identity.tier}`, platform: 'market-b',
       canonical_family: identity.family, canonical_product: identity.product, canonical_tier: identity.tier,
       standard_key: buildCanonicalStandardKey(identity), hidden: identity.hidden,
     }))).returning('id').execute();
@@ -483,7 +483,7 @@ describe('admin lists over real PostgreSQL', () => {
   test('normalizes a manually reviewed course to the tutorial tier', async () => {
     const database = testingModule.get<Kysely<DatabaseSchema>>(DATABASE);
     const candidate = await database.insertInto('products').values({ shop_id: ids.shopAlpha!, external_id: 'manual-course', name: 'Claude 使用课程', normalized_key: 'manual-course', url: 'https://alpha.invalid/manual-course', source_data: jsonb({}) }).returning('id').executeTakeFirstOrThrow();
-    const created = await mutate('POST', '/standard-products', { family: 'anthropic', product: 'claude', tier: 'course', platform: 'liandong', productIds: [candidate.id.toString()] }, 201);
+    const created = await mutate('POST', '/standard-products', { family: 'anthropic', product: 'claude', tier: 'course', platform: 'market-b', productIds: [candidate.id.toString()] }, 201);
     assert.equal(created.payload.canonicalFamily, 'anthropic');
     assert.equal(created.payload.canonicalProduct, 'claude');
     assert.equal(created.payload.canonicalTier, 'tutorial');
@@ -494,7 +494,7 @@ describe('admin lists over real PostgreSQL', () => {
   test('creates a standard product with canonical identity and a pending member', async () => {
     const database = testingModule.get<Kysely<DatabaseSchema>>(DATABASE);
     const candidate = await database.insertInto('products').values({ shop_id: ids.shopAlpha!, external_id: 'pending-create', name: 'Pending Create', normalized_key: 'pending-create', url: 'https://alpha.invalid/pending-create', source_data: jsonb({}) }).returningAll().executeTakeFirstOrThrow();
-    const body = { family: 'OpenAI', product: 'ChatGPT', tier: 'Plus', platform: 'liandong', productIds: [candidate.id.toString()] };
+    const body = { family: 'OpenAI', product: 'ChatGPT', tier: 'Plus', platform: 'market-b', productIds: [candidate.id.toString()] };
     await mutate('POST', '/standard-products', { ...body, membershipKind: 'short_term' }, 400);
     const created = await mutate('POST', '/standard-products', body, 201);
     assert.equal(created.payload.name, 'ChatGPT Plus');
@@ -543,7 +543,7 @@ describe('admin lists over real PostgreSQL', () => {
   test('known identity writes use friendly names and unchanged identity preserves a manual name', async () => {
     const database = testingModule.get<Kysely<DatabaseSchema>>(DATABASE);
     const candidate = await database.insertInto('products').values({ shop_id: ids.shopAlpha!, external_id: 'friendly-name', name: 'ChatGPT 普通账号', normalized_key: 'friendly-name', url: 'https://alpha.invalid/friendly-name' }).returning('id').executeTakeFirstOrThrow();
-    const created = await mutate('POST', '/standard-products', { family: 'openai', product: 'chatgpt', tier: 'free', platform: 'liandong', productIds: [candidate.id.toString()] }, 201);
+    const created = await mutate('POST', '/standard-products', { family: 'openai', product: 'chatgpt', tier: 'free', platform: 'market-b', productIds: [candidate.id.toString()] }, 201);
     assert.equal(created.payload.name, 'ChatGPT 普通账号');
     await mutate('PATCH', '/standard-products/' + created.payload.id, { name: '人工编辑的普通账号' });
     const unchanged = await mutate('PATCH', '/standard-products/' + created.payload.id, { canonicalFamily: 'OpenAI', canonicalProduct: 'ChatGPT', canonicalTier: 'Free' });
@@ -583,7 +583,7 @@ describe('admin lists over real PostgreSQL', () => {
       const revisionBeforeCreate = await database.selectFrom('products').select('standardization_revision').where('id', '=', candidate.id).executeTakeFirstOrThrow();
       const versionBefore = await database.selectFrom('catalog_cache_versions').select('version').where('id', '=', 1).executeTakeFirstOrThrow();
       const created = await mutate('POST', '/standard-products', {
-        family: 'manual', product: `create-from-${source}`, tier: 'standard', platform: 'liandong',
+        family: 'manual', product: `create-from-${source}`, tier: 'standard', platform: 'market-b',
         productIds: [candidate.id.toString(), candidate.id.toString()],
       }, 201);
       assert.equal(created.payload.memberCount, '1');
@@ -615,7 +615,7 @@ describe('admin lists over real PostgreSQL', () => {
     const versionBefore = await database.selectFrom('catalog_cache_versions').select('version').where('id', '=', 1).executeTakeFirstOrThrow();
     for (const invalidId of [deleted.id.toString(), '999999']) {
       const response = await mutate('POST', '/standard-products', {
-        family: 'manual', product: 'create-rollback', tier: 'standard', platform: 'liandong',
+        family: 'manual', product: 'create-rollback', tier: 'standard', platform: 'market-b',
         productIds: [candidate.id.toString(), invalidId],
       }, 400);
       assert.equal(response.payload.error.code, 'PRODUCT_STATE_CHANGED');
@@ -693,28 +693,28 @@ describe('admin lists over real PostgreSQL', () => {
 
   test('protocol review HTTP routes validate input and support automatic approval without a body', async () => {
     const protocols = await get('shop-submissions/protocols');
-    assert.ok(protocols.items.some(item => item.id === 'public-products-v1'));
+    assert.ok(protocols.items.some(item => item.id === 'catalog-json-v1'));
     const submission = await app.get(ShopSubmissionsService).create({ name: 'Protocol HTTP Shop', url: 'https://protocol-http.example/' });
     const path = `shop-submissions/${submission.id}`;
     const unauthorized = await app.getHttpAdapter().getInstance().inject({ method: 'POST', url: `/v1/admin/${path}/detect` });
     assert.equal(unauthorized.statusCode, 401);
     await mutate('POST', `${path}/detect`, { protocol: 123 }, 400);
-    await mutate('POST', `${path}/approve`, { protocol: 'public-products-v1', unexpected: true }, 400);
+    await mutate('POST', `${path}/approve`, { protocol: 'catalog-json-v1', unexpected: true }, 400);
     const detector = app.get(ProtocolDetectionService);
     const originalDetect = detector.detect;
     const selections: Array<string | undefined> = [];
     detector.detect = async (_url, protocol) => {
       selections.push(protocol);
-      return { status: 'matched', protocol: 'public-products-v1', products: [], candidates: [], attempts: [] };
+      return { status: 'matched', protocol: 'catalog-json-v1', products: [], candidates: [], attempts: [] };
     };
     try {
       const detected = await mutate('POST', `${path}/detect`, undefined, 201);
-      assert.equal(detected.payload.protocol, 'public-products-v1');
+      assert.equal(detected.payload.protocol, 'catalog-json-v1');
       const approved = await mutate('POST', `${path}/approve`, undefined, 201);
       assert.equal(approved.payload.status, 'approved');
       const database = testingModule.get<Kysely<DatabaseSchema>>(DATABASE);
       const shop = await database.selectFrom('shops').select('protocol').where('id', '=', BigInt(approved.payload.shopId)).executeTakeFirstOrThrow();
-      assert.equal(shop.protocol, 'public-products-v1');
+      assert.equal(shop.protocol, 'catalog-json-v1');
       assert.deepEqual(selections, [undefined, undefined]);
       await mutate('POST', `${path}/approve`, {}, 409);
     } finally { detector.detect = originalDetect; }
@@ -795,7 +795,7 @@ describe('admin lists over real PostgreSQL', () => {
   test('batch management routes authenticate and reject malformed requests before changing data', async () => {
     for (const [path, payload] of [
       ['standard-products/batch-visibility', { ids: [ids.standardAlpha!.toString()], hidden: true }],
-      ['platforms/batch-status', { names: ['liandong'], enabled: false }],
+      ['platforms/batch-status', { names: ['market-b'], enabled: false }],
     ] as const) {
       const response = await app.getHttpAdapter().getInstance().inject({ method: 'POST', url: `/v1/admin/${path}`, payload });
       assert.equal(response.statusCode, 401);
@@ -803,7 +803,7 @@ describe('admin lists over real PostgreSQL', () => {
     for (const payload of [{ ids: [], hidden: true }, { ids: ['1'], hidden: 'false' }, { ids: ['1', '0'], hidden: true }, { ids: ['1'], hidden: null }, { ids: Array(1001).fill('1'), hidden: true }]) {
       await mutate('POST', '/standard-products/batch-visibility', payload, 400);
     }
-    for (const payload of [{ names: [], enabled: false }, { names: ['liandong', ' '], enabled: false }, { names: ['liandong'], enabled: 'false' }, { names: ['x'.repeat(51)], enabled: false }, { names: Array(1001).fill('liandong'), enabled: false }]) {
+    for (const payload of [{ names: [], enabled: false }, { names: ['market-b', ' '], enabled: false }, { names: ['market-b'], enabled: 'false' }, { names: ['x'.repeat(51)], enabled: false }, { names: Array(1001).fill('market-b'), enabled: false }]) {
       await mutate('POST', '/platforms/batch-status', payload, 400);
     }
     for (const path of ['platforms', 'standard-products']) {
@@ -955,9 +955,9 @@ describe('admin lists over real PostgreSQL', () => {
     const database = testingModule.get<Kysely<DatabaseSchema>>(DATABASE);
     await sql`truncate table shops, product_standardization_decisions restart identity cascade`.execute(database);
     const shops = await database.insertInto('shops').values([
-      { platform: '16688', url: 'https://alpha.invalid', name: 'Alpha Shop', enabled: true },
-      { platform: 'liandong', url: 'https://disabled.invalid', name: 'Disabled Shop', enabled: false },
-      { platform: 'liandong', url: 'https://deleted.invalid', name: 'Deleted Shop', enabled: false, deleted_at: new Date() },
+      { platform: 'market-a', url: 'https://alpha.invalid', name: 'Alpha Shop', enabled: true },
+      { platform: 'market-b', url: 'https://disabled.invalid', name: 'Disabled Shop', enabled: false },
+      { platform: 'market-b', url: 'https://deleted.invalid', name: 'Deleted Shop', enabled: false, deleted_at: new Date() },
     ]).returning(['id', 'name']).execute();
     ids.shopAlpha = shops[0]!.id;
     ids.shopDeleted = shops[2]!.id;
@@ -972,12 +972,12 @@ describe('admin lists over real PostgreSQL', () => {
     await database.insertInto('offers').values({ idempotency_key: 'admin-test-alpha-offer', product_id: ids.productAlpha, price: '12.50' }).execute();
 
     const standards = await database.insertInto('standard_products').values([
-      { name: 'Alpha Standard', platform: '16688', sort_order: 10n, standard_key: 'alpha-key' },
-      { name: 'Alpha Backup', platform: '16688', sort_order: 20n, standard_key: 'alpha-backup' },
+      { name: 'Alpha Standard', platform: 'market-a', sort_order: 10n, standard_key: 'alpha-key' },
+      { name: 'Alpha Backup', platform: 'market-a', sort_order: 20n, standard_key: 'alpha-backup' },
     ]).returning(['id']).execute();
     ids.standardAlpha = standards[0]!.id;
     ids.standardBackup = standards[1]!.id;
-    await database.insertInto('product_platforms').values([{ name: '16688', enabled: true }, { name: 'liandong', enabled: true }]).execute();
+    await database.insertInto('product_platforms').values([{ name: 'market-a', enabled: true }, { name: 'market-b', enabled: true }]).execute();
     await database.insertInto('standard_product_members').values({ standard_product_id: ids.standardAlpha, product_id: ids.productAlpha }).execute();
     await database.insertInto('standard_product_members').values({ standard_product_id: ids.standardBackup, product_id: ids.productBeta }).execute();
 

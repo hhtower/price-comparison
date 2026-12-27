@@ -8,12 +8,7 @@ test('readCrawlerConfig returns defaults when env is empty', () => {
   assert.equal(config.targetIntervalMs, 3_600_000);
   assert.equal(config.concurrency, 2);
   assert.equal(config.hostConcurrency, 2);
-  assert.equal(config.hostMinIntervalMs.get('wzyp.cn'), 500);
-  assert.equal(config.hostMinIntervalMs.get('www.16688.store'), 1000);
-  assert.equal(config.hostMinIntervalMs.get('catfk.com'), 10000);
-  for (const host of ['ldxp.cn', 'www.ldxp.cn', 'pay.ldxp.cn', 'pay.qxvx.cn']) {
-    assert.equal(config.hostMinIntervalMs.get(host), 1000);
-  }
+  assert.equal(config.hostMinIntervalMs.size, 0);
 });
 
 test('readCrawlerConfig validates independent host concurrency', () => {
@@ -54,25 +49,12 @@ test('readCrawlerConfig parses the self-hosted proxy override', () => {
 });
 
 test('readCrawlerConfig overrides host intervals and rejects malformed entries', () => {
-  const config = readCrawlerConfig({ CRAWLER_HOST_MIN_INTERVAL_MS: 'wzyp.cn:2000, example.com:100' });
-  assert.equal(config.hostMinIntervalMs.get('wzyp.cn'), 2000);
+  const config = readCrawlerConfig({ CRAWLER_HOST_MIN_INTERVAL_MS: 'shop.example:2000, example.com:100' });
+  assert.equal(config.hostMinIntervalMs.get('shop.example'), 2000);
   assert.equal(config.hostMinIntervalMs.get('example.com'), 100);
-  assert.equal(config.hostMinIntervalMs.get('www.16688.store'), 1000);
-  assert.throws(() => readCrawlerConfig({ CRAWLER_HOST_MIN_INTERVAL_MS: 'wzyp.cn' }), /invalid entry/);
-  assert.throws(() => readCrawlerConfig({ CRAWLER_HOST_MIN_INTERVAL_MS: 'wzyp.cn:abc' }), /invalid entry/);
+  assert.throws(() => readCrawlerConfig({ CRAWLER_HOST_MIN_INTERVAL_MS: 'shop.example' }), /invalid entry/);
+  assert.throws(() => readCrawlerConfig({ CRAWLER_HOST_MIN_INTERVAL_MS: 'shop.example:abc' }), /invalid entry/);
   for (const value of ['0', '9007199254740992']) {
-    assert.throws(() => readCrawlerConfig({ CRAWLER_HOST_MIN_INTERVAL_MS: `wzyp.cn:${value}` }), /CRAWLER_HOST_MIN_INTERVAL_MS/);
-  }
-});
-
-test('16688 aliases configure one shared budget using the stricter explicit interval', () => {
-  for (const hosts of [
-    'www.16688.com.cn:800',
-    'www.16688.store:600,www.16688.com.cn:800',
-    'www.16688.com.cn:800,www.16688.store:600',
-  ]) {
-    const config = readCrawlerConfig({ CRAWLER_HOST_MIN_INTERVAL_MS: hosts });
-    assert.equal(config.hostMinIntervalMs.get('www.16688.store'), 800);
-    assert.equal(config.hostMinIntervalMs.has('www.16688.com.cn'), false);
+    assert.throws(() => readCrawlerConfig({ CRAWLER_HOST_MIN_INTERVAL_MS: `shop.example:${value}` }), /CRAWLER_HOST_MIN_INTERVAL_MS/);
   }
 });
