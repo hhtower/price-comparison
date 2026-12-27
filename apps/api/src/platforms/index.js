@@ -1,4 +1,4 @@
-import { platforms } from './registry.js';
+import { platforms } from '#source-registry';
 
 export function platformForUrl(value, protocol) {
   let url;
@@ -16,5 +16,5 @@ export function platformForUrl(value, protocol) {
 }
 
 export { platforms };
-export { probePlatforms } from './registry.js';
+export { probePlatforms } from '#source-registry';
 export { FX_URL, latestCnyPerUsd } from './exchange-rate.js';

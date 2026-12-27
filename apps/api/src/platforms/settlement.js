@@ -1,4 +1,4 @@
-import { hasMinimum } from './platform-host.js';
+import { hasMinimum } from '#source-hosts';
 
 export function verifiedSettlement(totalAmount, paymentMethod, quantity = 1) {
   if (!Number.isInteger(quantity) || quantity < 1 || quantity > 2147483647) return undefined;

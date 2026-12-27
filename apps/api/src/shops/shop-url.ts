@@ -1,5 +1,5 @@
 import { isIP } from 'node:net';
-import { canonicalPlatformHost, storefrontUrl } from '../platforms/platform-host.js';
+import { canonicalPlatformHost, storefrontUrl } from '#source-hosts';
 
 /** Keep tenant identities; only discard tracking parameters, never arbitrary query keys. */
 export function normalizeShopUrl(value: string): string | null {

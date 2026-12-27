@@ -1,4 +1,4 @@
-import { sharedProtocols } from '../platforms/platform-host.js';
+import { sharedProtocols } from '#source-hosts';
 import { tagConditions } from './tag-conditions.js';
 import { Inject, Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { sql, type Kysely, type RawBuilder } from 'kysely';

@@ -1,5 +1,5 @@
 import { sql, type Kysely } from 'kysely';
-import { canonicalPlatformHost } from '../platforms/platform-host.js';
+import { canonicalPlatformHost } from '#source-hosts';
 import type { DatabaseSchema } from '../database/types.js';
 import type { RedirectOriginStore } from './redirect-fetch.js';
 

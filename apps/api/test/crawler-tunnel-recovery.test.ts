@@ -84,6 +84,8 @@ test('CONNECT 429 is a proxy failure, not a source-domain pause', async () => {
       if (++calls === 1) throw new TypeError('fetch failed', { cause: new Error('Proxy response (429) !== 200 when HTTP Tunneling') });
       return Response.json({});
     }) as never });
+  await assert.rejects(factory(new AbortController().signal)('https://shop.test/list'), /connection error/);
+  assert.deepEqual(waits, []);
   await factory(new AbortController().signal)('https://shop.test/list');
   assert.deepEqual(waits, [5000]);
   assert.deepEqual(pauses, []);
@@ -102,7 +104,7 @@ test('transport logs contain safe cause codes and stage, not arbitrary error mes
       });
       return Response.json({});
     }) as never });
-  await factory(new AbortController().signal)('https://shop.test/list?token=private');
+  await assert.rejects(factory(new AbortController().signal)('https://shop.test/list?token=private'), /connection error/);
   const text = JSON.stringify(logs);
   assert.match(text, /ECONNRESET/);
   assert.match(text, /connect/);

@@ -1,4 +1,4 @@
-import { listingId, ratingParent, supportsManifest } from './platform-host.js';
+import { listingId, ratingParent, supportsManifest } from '#source-hosts';
 import { createHash } from 'node:crypto';
 
 /** Source bytes for content change detection, before display/evidence processing. */

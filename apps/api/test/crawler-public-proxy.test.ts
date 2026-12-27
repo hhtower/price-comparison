@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createCrawlerHandler } from '../src/workers/crawler.worker.js';
 import { readCrawlerConfig } from '../src/config/env.js';
-import { createCrawlerTransport } from '../src/crawler/transport.js';
+import { catalogEngine } from '../src/crawler/transport.js';
 
 test('the default transport uses the configured proxy without exposing credentials', async () => {
   const config = readCrawlerConfig({ CRAWLER_PROXIES: 'http://user:secret@proxy.example' });
   assert.equal(config.publicProxyUrl, config.proxies[0]);
-  const { pool } = createCrawlerTransport(config, undefined, {});
+  const { pool } = catalogEngine(config, undefined, {});
   const lease = await pool.acquire();
   assert.equal(lease.proxyUrl, config.proxies[0]);
   lease.release();

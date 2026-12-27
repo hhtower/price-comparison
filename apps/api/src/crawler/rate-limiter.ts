@@ -1,5 +1,5 @@
 import { sleep as defaultSleep } from '../common/sleep.js';
-import { canonicalPlatformHost } from '../platforms/platform-host.js';
+import { canonicalPlatformHost } from '#source-hosts';
 
 export interface HostRateLimitRedis {
   eval(script: string, numberOfKeys: number, ...args: string[]): Promise<unknown>;

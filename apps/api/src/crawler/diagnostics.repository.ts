@@ -5,7 +5,7 @@ import { readCrawlerConfig } from '../config/env.js';
 import { DATABASE } from '../database/database.providers.js';
 import type { DatabaseSchema } from '../database/types.js';
 import { platformForUrl } from '../platforms/index.js';
-import { canonicalPlatformHost } from '../platforms/platform-host.js';
+import { canonicalPlatformHost } from '#source-hosts';
 import type { CrawlHostMetrics, CrawlMetricsData } from './run-metrics.js';
 
 type RequestCounts = Pick<CrawlHostMetrics, 'requests' | 'retries' | 'list' | 'channel' | 'settlement'>;

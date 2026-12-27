@@ -4,7 +4,6 @@ import { CrawlerBlockedError, createRunFetchFactory, DEFAULT_CRAWLER_UA, type Cr
 import { ProxyPool, type ProxyLease } from '../src/crawler/proxy-pool.js';
 import { HostRateLimiter } from '../src/crawler/rate-limiter.js';
 import { createQualityFetch } from '../src/quality/quality-network.js';
-import { ProxyEndpointError } from '../src/common/transport-error.js';
 
 function fakeLease(url: string | null) {
   const events: string[] = [];
@@ -42,36 +41,13 @@ function harness(responses: Array<() => Response | Error>) {
 
 const jsonOk = () => new Response('{"code":1}', { headers: { 'content-type': 'application/json' } });
 
-for (const scenario of ['single-address', 'ipv4-with-ipv6', 'proxy-endpoint'] as const) {
-  test(`${scenario} preserves the original pinned dispatcher on recovery`, async t => {
-    const proxy = fakeLease('http://proxy');
-    const used: unknown[] = [];
-    const addresses = [{ address: '172.67.195.96', family: 4 }];
-    if (scenario === 'ipv4-with-ipv6') addresses.push({ address: '2606:4700:4700::1111', family: 6 });
-    if (scenario === 'proxy-endpoint') addresses.push({ address: '104.21.52.46', family: 4 });
-    const run = createRunFetchFactory({
-      publicProxyUrl: 'http://proxy',
-      pool: { acquire: async (_signal: AbortSignal, _preferred: unknown, admit?: () => Promise<void>) => { await admit?.(); return proxy.lease; } } as never,
-      limiter: { acquire: async () => {}, pause: async () => {} } as never,
-      fetchImpl: (async (_url: unknown, init: any) => {
-        used.push(init.dispatcher);
-        if (used.length === 1) {
-          const error = Object.assign(new Error('connection secret'), { code: 'ECONNRESET' });
-          throw scenario === 'proxy-endpoint' ? new ProxyEndpointError(error) : error;
-        }
-        return jsonOk();
-      }) as never,
-    })(new AbortController().signal);
-    const client = await createQualityFetch(undefined, {
-      lookup: async () => addresses, serverProxyUrl: 'http://proxy', fetchImpl: run as typeof fetch,
-    });
-    t.after(() => client.close());
-    assert.equal((await client.fetch('https://shop.example/goods')).status, 200);
-    assert.equal(used.length, 2);
-    assert.equal(used[0], used[1]);
-    assert.deepEqual(proxy.events, scenario === 'proxy-endpoint' ? ['failure:connection', 'success'] : ['success']);
-  });
-}
+test('a failed catalog request leaves retries to the worker', async () => {
+  const { factory, calls } = harness([() => new TypeError('failed'), jsonOk]);
+  const events: CrawlerRequestEvent[] = [];
+  await assert.rejects(factory(new AbortController().signal, event => events.push(event))('https://shop.example/catalog'), /connection error/);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(events.filter(event => event.type === 'request').map(event => [event.stage, event.retry]), [['list', false]]);
+});
 
 for (const status of [403, 407, 429, 500]) test(`pinned HTTP ${status} never rotates verified addresses`, async t => {
   let sent = 0;
@@ -173,47 +149,6 @@ for (const action of ['cancel', 'timeout'] as const) test(`pinned ${action} does
   assert.equal(sent, 1);
 });
 
-test('the admitted lease handles each target pause without treating a block as a broken endpoint', async () => {
-  const pauses: string[] = [];
-  const leases = ['first', 'second', 'third', 'fourth'].map(name => ({
-    ...fakeLease(`http://${name}`).lease,
-    pauseTarget: async (host: string, ms: number) => { pauses.push(`${name}:${host}:${ms}`); },
-    reportSuccess: (blocked?: boolean) => assert.ok(!blocked),
-  }));
-  let attempt = 0;
-  const request = createRunFetchFactory({
-    pool: { acquire: async () => leases[attempt++] } as never,
-    limiter: { pause: async () => assert.fail('unexpected host pause') } as never,
-    fetchImpl: (async () => {
-      if (attempt === 1) throw new Error('target connection failed');
-      if (attempt === 2) return Response.json({}, { status: 503 });
-      return Response.json({}, { status: attempt === 3 ? 503 : 429, headers: { 'retry-after': '12' } });
-    }) as never,
-  })(new AbortController().signal);
-  assert.equal((await request('https://a.invalid')).status, 503);
-  assert.equal((await request('https://a.invalid')).status, 503);
-  await assert.rejects(request('https://a.invalid'), CrawlerBlockedError);
-  assert.deepEqual(pauses, ['first:a.invalid:5000', 'second:a.invalid:5000', 'third:a.invalid:12000', 'fourth:a.invalid:12000']);
-});
-
-test('an unproven target connection failure pauses only its domain without poisoning the proxy', async () => {
-  const proxy = fakeLease('http://proxy');
-  const paused: string[] = [];
-  let calls = 0;
-  const fetch = createRunFetchFactory({
-    limiter: { acquire: async () => {}, pause: async (host: string) => { paused.push(host); } } as never,
-    pool: { acquire: async () => proxy.lease } as never,
-    fetchImpl: (async () => {
-      if (calls++ === 0) throw Object.assign(new Error('target reset'), { code: 'ECONNRESET' });
-      return jsonOk();
-    }) as never,
-  })(new AbortController().signal);
-  assert.equal((await fetch('https://a.invalid/goods')).status, 200);
-  assert.equal((await fetch('https://b.invalid/goods')).status, 200);
-  assert.deepEqual(proxy.events, ['success', 'success']);
-  assert.deepEqual(paused, ['a.invalid']);
-});
-
 test('ordinary captcha widgets do not block an explicitly requested shop HTML page', async () => {
   const proxy = fakeLease('http://proxy');
   const html = '<title>Shop</title><h1>ChatGPT Plus</h1><script>const trade_captcha = 0;</script>';
@@ -242,7 +177,7 @@ for (const phase of ['connect', 'body'] as const) test(`${phase} errors expose s
       return new Response(new ReadableStream({ start(controller) { controller.error(wrapped); } }));
     }) as never,
   });
-  await assert.rejects(factory(new AbortController().signal)('https://shop.example/quotePrice?token=request-secret'), error => {
+  await assert.rejects(factory(new AbortController().signal)('https://shop.example/catalog?token=request-secret'), error => {
     assert.ok(error instanceof Error);
     assert.match(error.message, /ECONNRESET/);
     assert.match(error.message, new RegExp(phase));
@@ -250,12 +185,12 @@ for (const phase of ['connect', 'body'] as const) test(`${phase} errors expose s
     assert.equal(error.cause, wrapped);
     return true;
   });
-  assert.equal(sent, phase === 'connect' ? 2 : 1);
+  assert.equal(sent, 1);
   assert.deepEqual(proxy.events, []);
   assert.match(JSON.stringify(logs), /ECONNRESET/);
   assert.doesNotMatch(JSON.stringify(logs), /secret|password|private|PRIVATE_TOKEN|https?:/);
   for (const [, details] of logs as Array<[string, { stage: string; phase: string }]>) {
-    assert.equal(details.stage, 'settlement');
+    assert.equal(details.stage, 'list');
     assert.equal(details.phase, phase);
   }
 });
@@ -431,40 +366,6 @@ test('opt-in body limit rejects proxy HTML before unbounded challenge scanning',
   await assert.rejects(factory(new AbortController().signal)('https://apps.apple.com/api/apps'), /大小限制/);
   assert.equal(cancelled, true);
   assert.deepEqual(proxy.events, []);
-});
-
-test('connection failure retries once on the next lease and switches the run', async () => {
-  const { factory, leases, calls, rateAcquisitions } = harness([() => new TypeError('fetch failed'), jsonOk, jsonOk]);
-  const fetch = factory(new AbortController().signal);
-  const first = await fetch('https://shop.example/x');
-  assert.equal(first.status, 200);
-  assert.deepEqual(leases[0]!.events, []);
-  assert.deepEqual(leases[1]!.events, ['success']);
-  await fetch('https://shop.example/y'); // 本轮后续请求直接用 lease b，不再 acquire
-  assert.equal(calls.length, 3);
-  assert.deepEqual(rateAcquisitions, ['shop.example', 'shop.example', 'shop.example']);
-});
-
-test('a connection retry cannot bypass an unavailable shared host budget', async () => {
-  let admissions = 0, requests = 0;
-  const proxy = fakeLease(null);
-  const factory = createRunFetchFactory({
-    limiter: { acquire: async () => { if (++admissions === 2) throw new Error('shared host budget unavailable'); }, pause: async () => {} } as never,
-    pool: { acquire: async (_signal: AbortSignal, _preferred: unknown, admit?: () => Promise<void>) => { await admit?.(); return proxy.lease; } } as never,
-    fetchImpl: (async () => { if (++requests === 1) throw new TypeError('fetch failed'); return jsonOk(); }) as never,
-  });
-  await assert.rejects(factory(new AbortController().signal)('https://shop.example/x'), /shared host budget unavailable/);
-  assert.equal(requests, 1);
-});
-
-test('both failed connection attempts are counted and observed', async () => {
-  const { factory, counters } = harness([() => new TypeError('first'), () => new TypeError('second')]);
-  const events: CrawlerRequestEvent[] = [];
-  await assert.rejects(factory(new AbortController().signal, event => events.push(event))('https://shop.example/quotePrice'));
-  assert.equal((counters.proxy_request ?? 0) + (counters.direct_request ?? 0), 2);
-  assert.deepEqual(events.filter(event => event.type === 'request').map(event => [event.stage, event.retry]), [['settlement', false], ['settlement', true]]);
-  assert.equal(events.filter(event => event.type === 'failure' && event.reason === 'connection').length, 2);
-  assert.equal(events.filter(event => event.type === 'duration' && event.phase === 'network').length, 2);
 });
 
 test('a cached proxy is reacquired after another request puts it in cooldown', async () => {

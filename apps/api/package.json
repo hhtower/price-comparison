@@ -3,6 +3,11 @@
   "version": "2027.1.1",
   "private": true,
   "type": "module",
+  "imports": {
+    "#source-hosts": "./src/platforms/platform-host.js",
+    "#source-registry": "./src/platforms/registry.js",
+    "#source-proxies": "./src/crawler/proxy-settings.js"
+  },
   "license": "GPL-3.0-only",
   "dependencies": {
     "@keyv/redis": "^6.1.0",

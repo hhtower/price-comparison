@@ -13,7 +13,7 @@ import { readCrawlerConfig } from '../config/env.js';
 import { readAiStandardizationFeatures } from '../ai/ai-standardization-features.js';
 import { claimAssistantTurns, completeAssistantTurn, failAssistantTurn, heartbeatAssistantTurn } from './assistant-queue.js';
 import { protocolRepairFeedback } from '../ai/protocol-repair.js';
-import { canonicalPlatformHost } from '../platforms/platform-host.js';
+import { canonicalPlatformHost } from '#source-hosts';
 import type { PlatformAdapter } from '../platforms/index.js';
 import { cancelledFetch } from '../crawler/crawl-report.js';
 import { fetchFields, selectFetchTasks } from '../crawler/fetch-selection.js';
@@ -22,8 +22,10 @@ import { CRAWLER_METRICS_REDIS, type CrawlerRedisClient } from '../crawler/crawl
 import type { Shop } from '../shops/shops.repository.js';
 import { refreshAdapter } from '../shops/refresh-source.js';
 
-type FetchAdmission = (shop: Pick<Shop, 'url' | 'protocol'>, adapter: PlatformAdapter) => boolean | number;
+export type FetchAdmission = (shop: Pick<Shop, 'url' | 'protocol'>, adapter: PlatformAdapter) => boolean | number;
 export interface FetchPolicy {
+  fields?: typeof fetchFields;
+  select?: typeof selectFetchTasks;
   prepare?(db: Kysely<DatabaseSchema>): Promise<void>;
 }
 
@@ -79,7 +81,7 @@ async function fetchClaimIds(transaction: Transaction<DatabaseSchema>, limit: nu
         )
       order by q.shop_id, q.task_type, q.available_at, q.id
     )
-    select ${fetchFields}
+    select ${policy?.fields ?? fetchFields}
     from heads h join fetch_runs q on q.id = h.id join shops s on s.id = q.shop_id
     order by q.available_at, q.id
     for update of q skip locked
@@ -111,7 +113,7 @@ async function fetchClaimIds(transaction: Transaction<DatabaseSchema>, limit: nu
       from (values ${sql.join(paused.map(row => sql`(${row.id}::bigint, ${new Date(pausedHosts.get(row.host)!)}::timestamptz)`))})
         as pause(id, until_at) where q.id = pause.id`.execute(transaction);
   }
-  return selectFetchTasks(candidates.filter(row => !pausedHosts.has(row.host)),
+  return (policy?.select ?? selectFetchTasks)(candidates.filter(row => !pausedHosts.has(row.host)),
     running.map(row => ({ ...row, host: fetchHost(row.url) })), limit, policy);
 }
 

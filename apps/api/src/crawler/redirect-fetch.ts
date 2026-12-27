@@ -1,4 +1,4 @@
-import { canonicalPlatformHost, hostAliases } from '../platforms/platform-host.js';
+import { canonicalPlatformHost, hostAliases } from '#source-hosts';
 
 export interface RedirectContext {
   readonly sourceUrl: URL;

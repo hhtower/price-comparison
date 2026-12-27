@@ -6,7 +6,7 @@ import { boundedResponse } from './response-body.js';
 import { isProxyEndpointFailure, transportDetails, transportError } from '../common/transport-error.js';
 import { createQualityFetch, getQualityRequest, resolvePublicAddresses, type QualityLookup } from '../quality/quality-network.js';
 import { createRedirectFetch, type RedirectContext, type RedirectOriginStore, type RouteHint } from './redirect-fetch.js';
-import { canonicalPlatformHost, requestHeaders } from '../platforms/platform-host.js';
+import { canonicalPlatformHost, requestHeaders } from '#source-hosts';
 
 export type CrawlerFetch = (url: string | URL, init?: RequestInit) => Promise<Response>;
 export type CrawlerRequestEvent =
@@ -25,7 +25,16 @@ export class CrawlerBlockedError extends Error {
   }
 }
 
+type RequestStage = Extract<CrawlerRequestEvent, { type: 'request' }>['stage'];
+type Addresses = Awaited<ReturnType<QualityLookup>>;
+type ConnectionFailure = {
+  error: Error; proxyFailure: boolean; stage?: string;
+  addresses?: Addresses; firstAddress?: Addresses[number];
+};
+type SendRequest = (stage: RequestStage, retry?: { address?: string }) => Promise<Response | ConnectionFailure>;
+
 export interface RunFetchFactoryOptions {
+  readonly dispatch?: (source: URL, send: SendRequest) => Promise<Response | ConnectionFailure>;
   readonly redirectOrigins?: RedirectOriginStore;
   readonly limiter: HostRateLimiter;
   readonly pool: ProxyPool;
@@ -59,9 +68,6 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions) {
       const host = target.host.replace(/\.(?=:|$)/, '');
       const sourceHost = context.sourceUrl.host.replace(/\.(?=:|$)/, '');
       const budgetHosts = canonicalPlatformHost(sourceHost) === canonicalPlatformHost(host) ? [sourceHost] : [sourceHost, host];
-      const path = context.sourceUrl.pathname.toLowerCase();
-      const stage = /\/payment\/list|\/getuserchannel/.test(path) ? 'channel'
-        : /\/quoteprice|\/getgoodsprice/.test(path) ? 'settlement' : 'list';
       const headers = mergeDefaultHeaders(init.headers, target);
       // A public-address-pinned transport must not be replaced by proxy-side DNS.
       const pinnedDispatcher = (init as Parameters<typeof undiciFetch>[1])?.dispatcher;
@@ -74,9 +80,14 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions) {
       const addresses = context.redirected
         ? await resolvePublicAddresses(target.hostname, quality?.lookup ?? options.lookup, requestSignal) : quality?.addresses;
       const firstAddress = context.redirected ? addresses?.[0] : addresses?.find(item => item.address === quality?.address);
-      let retryAddress: string | undefined;
       const send = options.fetchImpl ?? undiciFetch;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
+      const result = await (options.dispatch ? options.dispatch(context.sourceUrl, attempt) : attempt('list'));
+      if ('error' in result) throw result.error;
+      return result;
+
+      async function attempt(stage: RequestStage, retry?: { address?: string }): Promise<Response | ConnectionFailure> {
+        const retryAddress = retry?.address;
+        if (retryAddress && !addresses?.some(item => item.address === retryAddress)) throw new Error('unverified target address');
         requestSignal.throwIfAborted();
         let current: ProxyLease | undefined;
         try {
@@ -117,7 +128,7 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions) {
           const started = Date.now();
           let phase: 'connect' | 'body' = 'connect';
           let checked!: Response;
-          observe?.({ type: 'request', host, stage, retry: attempt > 0 });
+          observe?.({ type: 'request', host, stage, retry: !!retry });
           const viaProxy = !!(quality?.proxy || quality?.serverProxyUrl || current?.proxyUrl);
           options.metrics?.incrementCrawlerCounter(viaProxy ? 'proxy_request' : 'direct_request');
           let redirectClient: Awaited<ReturnType<typeof createQualityFetch>> | undefined;
@@ -168,15 +179,8 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions) {
               observe?.({ type: 'failure', host, reason: 'connection' });
               options.metrics?.incrementCrawlerCounter(proxyFailure ? 'proxy_connection_failure' : 'target_connection_failure');
               preferredProxy = undefined;
-              if (attempt === 0) {
-                // Keep the validated DNS snapshot; an IPv4 failure must not fall back to IPv6.
-                if (!proxyFailure && details.transportStage === 'connect') {
-                  retryAddress = addresses?.find(item => item.address !== firstAddress?.address && item.family === 4)?.address
-                    ?? (firstAddress?.family === 6 ? addresses?.find(item => item.address !== firstAddress.address)?.address : undefined);
-                }
-                continue;
-              }
-              throw transportError('crawler transport connection error', error, 'connect');
+              return { error: transportError('crawler transport connection error', error, 'connect'), proxyFailure,
+                stage: details.transportStage, addresses, firstAddress };
             }
             if (error instanceof Error && error.message === '接口响应超过大小限制') throw new Error(error.message);
             throw transportError('crawler transport body error', error, 'body');
@@ -197,7 +201,6 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions) {
           return checked;
         } finally { current?.release(); }
       }
-      throw new Error('crawler request attempts exhausted');
     }
 
   async function handle(response: Response, host: string, budgetHosts: readonly string[], expectsHtml: boolean, lease?: ProxyLease): Promise<Response> {

@@ -8,7 +8,7 @@ import { boundedResponse } from '../crawler/response-body.js';
 import { mergeDefaultHeaders, retryAfterMs } from '../crawler/fetch-client.js';
 import { platforms, probePlatforms, FX_URL, type CrawlProduct } from './index.js';
 import { createRedirectFetch, type RedirectOriginStore } from '../crawler/redirect-fetch.js';
-import { canonicalPlatformHost, retryProbe } from './platform-host.js';
+import { canonicalPlatformHost, retryProbe } from '#source-hosts';
 import { validateCrawlKey } from '../shops/crawl-key.js';
 import { catalogPath } from './catalog-json-v1.js';
 

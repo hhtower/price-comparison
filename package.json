@@ -2,6 +2,11 @@
   "name": "product-price-comparison",
   "version": "2027.1.1",
   "type": "module",
+  "imports": {
+    "#source-hosts": "./dist/server/platforms/platform-host.js",
+    "#source-registry": "./dist/server/platforms/registry.js",
+    "#source-proxies": "./dist/server/crawler/proxy-settings.js"
+  },
   "scripts": {
     "start": "node dist/server/main.js",
     "start:dev": "tsx watch apps/api/src/main.ts",

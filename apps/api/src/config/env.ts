@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { readProxySettings } from '../crawler/proxy-settings.js';
+import { readProxySettings } from '#source-proxies';
 import type { CrawlerRedisClient } from '../crawler/crawler-redis.module.js';
 import type { ProxyPool } from '../crawler/proxy-pool.js';
-import { canonicalPlatformHost, defaultHostIntervals } from '../platforms/platform-host.js';
+import { canonicalPlatformHost, defaultHostIntervals } from '#source-hosts';
 
 function findProjectEnvFile(startDirectory: string = process.cwd()): string | undefined {
   let directory = path.resolve(startDirectory);

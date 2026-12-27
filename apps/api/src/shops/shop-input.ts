@@ -1,4 +1,4 @@
-import { hostAliases } from '../platforms/platform-host.js';
+import { hostAliases } from '#source-hosts';
 import { DomainValidationError } from '../common/errors.js';
 import { normalizeShopUrl } from './shop-url.js';
 
