@@ -174,6 +174,29 @@ for (const action of ['cancel', 'timeout'] as const) test(`pinned ${action} does
   assert.equal(sent, 1);
 });
 
+test('the admitted lease handles each target pause without treating a block as a broken endpoint', async () => {
+  const pauses: string[] = [];
+  const leases = ['first', 'second', 'third', 'fourth'].map(name => ({
+    ...fakeLease(`http://${name}`).lease,
+    pauseTarget: async (host: string, ms: number) => { pauses.push(`${name}:${host}:${ms}`); },
+    reportSuccess: (blocked?: boolean) => assert.ok(!blocked),
+  }));
+  let attempt = 0;
+  const request = createRunFetchFactory({
+    pool: { acquire: async () => leases[attempt++] } as never,
+    limiter: { pause: async () => assert.fail('unexpected host pause') } as never,
+    fetchImpl: (async () => {
+      if (attempt === 1) throw new Error('target connection failed');
+      if (attempt === 2) return Response.json({}, { status: 503 });
+      return Response.json({}, { status: attempt === 3 ? 503 : 429, headers: { 'retry-after': '12' } });
+    }) as never,
+  })(new AbortController().signal);
+  assert.equal((await request('https://a.invalid')).status, 503);
+  assert.equal((await request('https://a.invalid')).status, 503);
+  await assert.rejects(request('https://a.invalid'), CrawlerBlockedError);
+  assert.deepEqual(pauses, ['first:a.invalid:5000', 'second:a.invalid:5000', 'third:a.invalid:12000', 'fourth:a.invalid:12000']);
+});
+
 test('an unproven target connection failure pauses only its domain without poisoning the proxy', async () => {
   const proxy = fakeLease('http://proxy');
   const paused: string[] = [];

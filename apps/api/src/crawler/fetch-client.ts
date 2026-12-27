@@ -44,6 +44,7 @@ export interface RunFetchFactoryOptions {
 /** Keep run affinity, but lease each request separately so only one recovery probe can run. */
 export function createRunFetchFactory(options: RunFetchFactoryOptions) {
   const redirectHints = new Map<string, RouteHint>();
+  const pauseTarget = (host: string, lease?: ProxyLease) => lease?.pauseTarget?.(host, 5_000) ?? options.limiter.pause(host, 5_000);
   return (signal: AbortSignal, observe?: (event: CrawlerRequestEvent) => void, platformId?: string): CrawlerFetch => {
     let preferredProxy: string | null | undefined;
     const redirectedFetch = createRedirectFetch((url, init, context) =>
@@ -155,7 +156,7 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions) {
             });
             if (controller.signal.aborted) {
               observe?.({ type: 'failure', host, reason: 'timeout' });
-              await options.limiter.pause(host, 5_000);
+              await pauseTarget(host, current);
               throw controller.signal.reason;
             }
             if (error instanceof ProxyAuthenticationError) throw error;
@@ -166,7 +167,7 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions) {
             if (phase === 'connect') {
               const proxyFailure = viaProxy && (isProxyEndpointFailure(error) || details.proxyStatus === 429);
               if (proxyFailure) current?.reportFailure('connection');
-              else await options.limiter.pause(host, 5_000);
+              else await pauseTarget(host, current);
               observe?.({ type: 'failure', host, reason: 'connection' });
               options.metrics?.incrementCrawlerCounter(proxyFailure ? 'proxy_connection_failure' : 'target_connection_failure');
               preferredProxy = undefined;
@@ -189,10 +190,10 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions) {
           }
           try {
             if (init.redirect !== 'manual' || ![301, 302, 303, 307, 308].includes(checked.status)) {
-              await handle(checked, host, budgetHosts, new Headers(headers).get('accept') === 'text/html');
+              await handle(checked, host, budgetHosts, new Headers(headers).get('accept') === 'text/html', current);
             }
           } catch (error) {
-            if (error instanceof CrawlerBlockedError) current?.reportSuccess(true);
+            if (error instanceof CrawlerBlockedError && !current?.pauseTarget) current?.reportSuccess(true);
             throw error;
           }
           current?.reportSuccess(false, checked.status);
@@ -202,10 +203,13 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions) {
       throw new Error('crawler request attempts exhausted');
     }
 
-  async function handle(response: Response, host: string, budgetHosts: readonly string[], expectsHtml: boolean): Promise<Response> {
+  async function handle(response: Response, host: string, budgetHosts: readonly string[], expectsHtml: boolean, lease?: ProxyLease): Promise<Response> {
     const headers: Record<string, string | null> = {};
     response.headers.forEach((value, key) => { headers[key.toLowerCase()] = value; });
-    const pause = () => Promise.all(budgetHosts.map(budgetHost => options.limiter.pause(budgetHost, retryAfterMs(headers['retry-after']))));
+    const pause = () => {
+      const delayMs = retryAfterMs(headers['retry-after']);
+      return lease?.pauseTarget?.(host, delayMs) ?? Promise.all(budgetHosts.map(target => options.limiter.pause(target, delayMs)));
+    };
     const classification = classifyResponse(response.status, headers);
     if (classification === 'blocked') {
       await pause();
@@ -224,6 +228,7 @@ export function createRunFetchFactory(options: RunFetchFactoryOptions) {
       throw new CrawlerBlockedError('unexpected html response from goods API');
     }
     if (response.status >= 400 && headers['retry-after']) await pause();
+    else if (response.status >= 500) await lease?.pauseTarget?.(host, 5_000);
     return response;
   }
   };
