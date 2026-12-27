@@ -259,6 +259,28 @@ describe('shop protocol approval and complete snapshots', () => {
     return shop;
   }
 
+  test('quote-only snapshots do not rewrite products or wait on another shop’s name lock', async () => {
+    const read = () => database.selectFrom('products').select(['id', 'name', sql<string>`xmin::text`.as('version')]).executeTakeFirstOrThrow();
+    await crawlBoundShop();
+    await crawlBoundShop();
+    const before = await read();
+    const blocker = await admin.connect();
+    try {
+      await blocker.query('begin');
+      await blocker.query(`select pg_advisory_xact_lock(hashtextextended('product-name:' || lower($1), 0))`, [before.name]);
+      const timer = setTimeout(() => void blocker.query('rollback'), 2500);
+      try {
+        await crawlBoundShop(async () => Response.json(feedPage({ items: [feedItem({ price: '13.50' })] })));
+        assert.deepEqual(await read(), before);
+        assert.equal((await blocker.query('select count(*)::int as count from pg_locks where pid=pg_backend_pid() and locktype=\'advisory\'')).rows[0].count, 1);
+      } finally { clearTimeout(timer); }
+    } finally { await blocker.query('rollback'); blocker.release(); }
+    const offer = await database.selectFrom('offers').select('price').where('product_id', '=', before.id).executeTakeFirstOrThrow();
+    assert.equal(Number(offer.price), 13.5);
+    await crawlBoundShop(async () => Response.json(feedPage({ items: [feedItem({ name: 'Renamed' })] })));
+    assert.equal((await read()).name, 'Renamed');
+  });
+
   test('merchant keys remain encrypted through submission, approval and revocation', async t => {
     const previous = process.env.CRAWLER_KEY_ENCRYPTION_KEY;
     process.env.CRAWLER_KEY_ENCRYPTION_KEY = '7'.repeat(64);

@@ -1,8 +1,9 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { isDeepStrictEqual } from 'node:util';
 import type { PurchaseTag } from '@price-comparison/catalog/purchase-attributes';
 import { validateProductTags } from './product-tags.js';
 import { advanceAdminDisplayRevision } from '../admin/membership-tag-edit.js';
-import { sql, type Kysely, type Selectable, type Updateable } from 'kysely';
+import { sql, type Kysely, type Selectable, type Transaction, type Updateable } from 'kysely';
 import { DATABASE } from '../database/database.providers.js';
 import type { CrawlProduct } from '../platforms/index.js';
 import { recordManualDecisions, recordSourceChangeReuse, suppressManualDecisionTrigger } from '../standardization/decision-history.js';
@@ -75,6 +76,44 @@ export function productMapKey(shopId: bigint, externalId: string): string {
   return `${shopId.toString()}:${externalId}`;
 }
 
+function fetchedEvidence(input: FetchedProduct) {
+  const sourceName = input.sourceName || input.name;
+  const normalized = normalizeProductEvidence({ ...input, sourceData: input.description === undefined ? input.sourceData
+    : { ...(input.sourceData ?? {}) as Record<string, JsonValue>, evidence: input.description } });
+  return { sourceName, normalized, fingerprint: productContentFingerprint({ ...input, name: sourceName, description: input.description }) };
+}
+
+export function prepareQuoteSnapshot(inputs: readonly FetchedProduct[]) {
+  const byExternal = new Map(inputs.map(input => {
+    const { sourceName, normalized, fingerprint } = fetchedEvidence(input);
+    const rating = (input.sourceData as Record<string, JsonValue> | undefined)?.ratingText;
+    const data = rating ? { ...normalized.sourceData, ratingText: rating } : normalized.sourceData;
+    return [input.externalId, { input, sourceName, normalized, fingerprint, data }] as const;
+  }));
+  if (inputs.length && byExternal.size === inputs.length) return byExternal;
+}
+
+export async function matchQuoteSnapshot(tx: Transaction<DatabaseSchema>, shopId: bigint,
+  byExternal: NonNullable<ReturnType<typeof prepareQuoteSnapshot>>) {
+  await sql`savepoint quote_snapshot`.execute(tx);
+  const rows = await tx.selectFrom('products as p').select(['id', 'external_id', 'name', 'spec', 'source_category',
+    'source_name', 'source_description', 'source_data', 'content_fingerprint', 'normalized_key', 'url', 'image_url',
+    hasBlockingProductNameDeletion('p', true).as('blocked')])
+    .where('shop_id', '=', shopId).where('deleted_at', 'is', null).orderBy('id').forNoKeyUpdate().execute();
+  const matches = rows.length === byExternal.size && rows.every(row => {
+    const expected = byExternal.get(row.external_id);
+    if (!expected || row.blocked) return false;
+    const { input, sourceName, normalized, fingerprint, data } = expected;
+    return input.shopId === shopId && row.source_name === sourceName && row.source_description === (input.description ?? '')
+      && row.normalized_key === input.normalizedKey && row.url === input.url && row.image_url === (input.imageUrl ?? null)
+      && row.name === normalized.name && row.spec === normalized.spec && row.source_category === normalized.sourceCategory
+      && row.content_fingerprint === fingerprint && isDeepStrictEqual(row.source_data, data);
+  });
+  if (!matches) await sql`rollback to savepoint quote_snapshot`.execute(tx);
+  await sql`release savepoint quote_snapshot`.execute(tx);
+  if (matches) return new Map(rows.map(row => [productMapKey(shopId, row.external_id), row.id]));
+}
+
 @Injectable()
 export class ProductsRepository {
   constructor(@Inject(DATABASE) private readonly database: Kysely<DatabaseSchema>) {}
@@ -133,10 +172,7 @@ export class ProductsRepository {
         continue;
       }
       const previous = existing.get(key)!;
-      const sourceName = row.sourceName || row.name, description = row.description ?? '';
-      const fingerprint = productContentFingerprint({ ...row, name: sourceName, description: row.description });
-      const normalized = normalizeProductEvidence({ ...row, sourceData: row.description === undefined ? row.sourceData
-        : { ...(row.sourceData ?? {}) as Record<string, JsonValue>, evidence: row.description } });
+      const { sourceName, normalized, fingerprint } = fetchedEvidence(row);
       const id = previous.id;
       const changed = previous.content_fingerprint !== fingerprint;
       const current = latestOffers.get(id);
@@ -151,7 +187,7 @@ export class ProductsRepository {
       updates.push({
         id, normalizedKey: row.normalizedKey, url: row.url, imageUrl: row.imageUrl ?? null,
         name: normalized.name, spec: normalized.spec, sourceCategory: normalized.sourceCategory,
-        sourceData: normalized.sourceData as JsonValue, sourceName, description, fingerprint, changed,
+        sourceData: normalized.sourceData as JsonValue, sourceName, description: row.description ?? '', fingerprint, changed,
       });
       ids.set(key, id);
     }

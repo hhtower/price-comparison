@@ -14,7 +14,7 @@ import { StructuredLogger } from '../observability/request-context.js';
 import { refreshAdapter } from '../shops/refresh-source.js';
 import { purchaseEvidence } from '../platforms/settlement.js';
 import { buildRatingManifest } from '../platforms/source-evidence.js';
-import { ProductsRepository } from '../products/products.repository.js';
+import { matchQuoteSnapshot, prepareQuoteSnapshot, ProductsRepository } from '../products/products.repository.js';
 import { lockProductRowNames, softDeleteProductNames } from '../products/product-name-deletion.js';
 import type { Kysely, Transaction } from 'kysely';
 import type { DatabaseSchema } from '../database/types.js';
@@ -99,15 +99,20 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
         description: item.description ?? '', spec: String(item.spec ?? ''), sourceCategory: String(item.sourceCategory ?? ''),
         sourceData: { ...purchaseEvidence(adapter, item), ...(item.ratingText ? { ratingText: item.ratingText } : {}) },
         normalizedKey: String(item.name).trim().toLowerCase(), url: String(item.url), imageUrl: item.imageUrl ?? undefined, price: String(item.price), stockAvailable: item.inStock }));
+      const snapshot = !partialList && !blocked.size ? prepareQuoteSnapshot(inputs) : undefined;
       transactionStarted = performance.now();
       await database.transaction().execute(async (transaction) => {
         await assertCurrentCrawl(transaction, job, shop);
-        const shopProducts = await transaction.selectFrom('products').select(['id', 'external_id']).where('shop_id', '=', shopId).execute();
-        await lockProductRowNames(transaction, shopProducts.map(row => row.id), inputs.map(row => row.name));
-        await softDeleteProductNames(transaction, shopProducts.filter(row => blocked.has(row.external_id)).map(row => row.id), 'order_blocked');
-        const changes = await products.upsertFetchedProducts(transaction, inputs);
+        const quoteIds = snapshot && await matchQuoteSnapshot(transaction, shopId, snapshot);
+        if (!quoteIds) {
+          const shopProducts = await transaction.selectFrom('products').select(['id', 'external_id']).where('shop_id', '=', shopId).execute();
+          await lockProductRowNames(transaction, shopProducts.map(row => row.id), inputs.map(row => row.name));
+          await softDeleteProductNames(transaction, shopProducts.filter(row => blocked.has(row.external_id)).map(row => row.id), 'order_blocked');
+        }
+        const changes = quoteIds ? { productIds: quoteIds, changedProducts: [], restoredProducts: [] }
+          : await products.upsertFetchedProducts(transaction, inputs);
         // Rating evidence is stored separately from goods normalization, under the same locks and transaction fence.
-        const captured = crawled.filter(item => item.ratingText);
+        const captured = quoteIds ? [] : crawled.filter(item => item.ratingText);
         for (let start = 0; start < captured.length; start += 500) {
           const values = captured.slice(start, start + 500).map(item => sql`(
             ${changes.productIds.get(`${shopId}:${item.externalId}`)!}::bigint,
@@ -135,7 +140,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
         }));
         await insertOffersInTransaction(transaction, shopId, offersInput, partialList);
         // Only a successful complete snapshot can retire missing listings; stock does not affect presence.
-        if (!partialList) {
+        if (!partialList && !quoteIds) {
           const presentProductIds = [...changes.productIds.values()].map(String);
           const missing = await transaction.selectFrom('products').select('id')
             .where('shop_id', '=', shopId).where('deleted_at', 'is', null)

@@ -14,10 +14,11 @@ export async function publishNextCatalogChange(database: Kysely<DatabaseSchema>,
       hashtext(current_schema()), hashtext('catalog-projection')) as acquired`.execute(tx);
     if (!lock.rows[0]!.acquired) return false;
     // Publish browsing results before optional scores so initial backfills do not hide the catalog.
-    let change = (await sql<{ shop_id: bigint | null; standard_product_id: bigint | null }>`
+    const pending = (await sql<{ shop_id: bigint | null; standard_product_id: bigint | null }>`
       select shop_id, standard_product_id from catalog_projection_changes
       ${standardProductId === undefined ? sql`` : sql`where standard_product_id = ${standardProductId}`}
-      order by ${oldestFirst ? sql`` : sql`(shop_id is not null),`} id limit 1`.execute(tx)).rows[0];
+      order by ${oldestFirst ? sql`` : sql`(shop_id is not null),`} id limit 32`.execute(tx)).rows;
+    let change = pending[0];
     if (!change || change.standard_product_id === null) {
       const missing = (await sql<{ standard_product_id: bigint }>`select standard_product_id
         from catalog_read_shop_totals where (membership_policy_version is distinct from ${membershipGroupingVersion()}
@@ -30,8 +31,11 @@ export async function publishNextCatalogChange(database: Kysely<DatabaseSchema>,
       }
     }
     if (!change) return false;
+    const ids = new Set(pending.map(row => row.standard_product_id).filter(id => id !== null));
+    if (change.standard_product_id !== null) ids.add(change.standard_product_id);
+    const standards = sql`any(${[...ids].map(String)}::bigint[])`;
     const predicate = change.shop_id !== null ? sql`shop_id = ${change.shop_id}`
-      : change.standard_product_id !== null ? sql`standard_product_id = ${change.standard_product_id}` : sql`coverage`;
+      : change.standard_product_id !== null ? sql`standard_product_id = ${standards}` : sql`coverage`;
     // Only acknowledge events visible to this snapshot, including out-of-order commits.
     const events = (await sql<{ id: bigint }>`select id from catalog_projection_changes where ${predicate}`.execute(tx)).rows;
     if (change.shop_id !== null) {
@@ -65,8 +69,10 @@ export async function publishNextCatalogChange(database: Kysely<DatabaseSchema>,
             computed_at = excluded.computed_at`.execute(tx);
       }
     } else if (change.standard_product_id !== null) {
-      const id = change.standard_product_id!;
-      await sql`delete from catalog_read_shop_totals where standard_product_id = ${id}`.execute(tx);
+      const scope = sql`standard_product_id = ${standards} and (
+        standard_product_id in (select standard_product_id from catalog_projection_changes where ${predicate} and affected_shop_id is null)
+        or (standard_product_id, shop_id) in (select standard_product_id, affected_shop_id from catalog_projection_changes where ${predicate}))`;
+      await sql`delete from catalog_read_shop_totals where ${scope}`.execute(tx);
       await sql`insert into catalog_read_shop_totals
           (standard_product_id, shop_id, currency, min_price, latest_captured_at, product_count, winner_id,
             membership_policy_version, sales_winner_id, sales_count, sales_price)
@@ -75,9 +81,9 @@ export async function publishNextCatalogChange(database: Kysely<DatabaseSchema>,
           (array_agg(product_id order by sold_count desc nulls last, price, product_id))[1],
           (array_agg(sold_count order by sold_count desc nulls last, price, product_id))[1],
           (array_agg(price order by sold_count desc nulls last, price, product_id))[1]
-        from catalog_read_offer_prices where standard_product_id = ${id} and available
+        from catalog_read_offer_prices where ${scope} and available
         group by standard_product_id, shop_id, currency`.execute(tx);
-      await sql`delete from catalog_read_membership_totals where standard_product_id = ${id}`.execute(tx);
+      await sql`delete from catalog_read_membership_totals where ${scope}`.execute(tx);
       await sql`insert into catalog_read_membership_totals
           (standard_product_id, shop_id, currency, membership_kind, min_price, max_price,
             latest_captured_at, product_count, winner_id, sales_winner_id, sales_count, sales_price)
@@ -93,7 +99,7 @@ export async function publishNextCatalogChange(database: Kysely<DatabaseSchema>,
         left join catalog_membership_kinds mk on mk.product_id = r.product_id
           and mk.policy_version = ${MEMBERSHIP_POLICY_VERSION}
         cross join lateral (select ${catalogFeature('sp', membershipGroupKind(sql<MembershipKind | null>`mk.kind`))} as kind) grouped
-        where r.standard_product_id = ${id} and r.available
+        where ${scope} and r.available
           and (grouped.kind is not null or (select ${failedMembershipFeatures()}
             from products p join shops sh on sh.id = p.shop_id where p.id = r.product_id))
         group by r.standard_product_id, r.shop_id, r.currency, grouped.kind`.execute(tx);

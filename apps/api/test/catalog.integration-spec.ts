@@ -19,6 +19,7 @@ import { defaultQuotePolicy } from '../src/catalog/quote-policy.js';
 import { mergeShopObservation, summarizeProductSales } from '../src/shops/shop-rating.js';
 import { up as upgradeShopSalesRating, down as downgradeShopSalesRating } from '../src/database/migrations/073_shop_product_sales_rating_20261203.js';
 import { publishNextCatalogChange } from '../src/catalog/catalog-projection.js';
+import * as catalogScope from '../src/database/migrations/104_catalog_change_scope_20261227.js';
 import { up as addAntigravityAccount } from '../src/database/migrations/084_antigravity_account_20261216.js';
 import { up as projectClients, down as restoreClients } from '../src/database/migrations/087_client_evidence_20261217.js';
 import { up as projectFeatures, down as restoreFeatures } from '../src/database/migrations/088_feature_evidence_20261217.js';
@@ -700,6 +701,48 @@ describe('catalog SQL read model', () => {
     await sql`insert into catalog_projection_changes (standard_product_id) values (${standardOne})`.execute(database);
     await publishChanges();
     assert.equal((await repository.search({ tags: [], limit: 20 })).items.length, 1);
+  });
+
+  test('old pending work survives the shop scope migration as full refreshes', async () => {
+    await catalogScope.down(database);
+    await sql`update catalog_read_offer_prices set sold_count = 123 where product_id = ${productOne}`.execute(database);
+    await catalogScope.up(database);
+    const result = await sql`select standard_product_id, affected_shop_id, queued_at is not null as dated
+      from catalog_projection_changes`.execute(database);
+    assert.deepEqual(result.rows, [{ standard_product_id: standardOne, affected_shop_id: null, dated: true }]);
+    await publishChanges();
+  });
+
+  test('one catalog transaction refreshes multiple pending standards but not unrelated ratings', async () => {
+    await sql`delete from catalog_read_shop_totals`.execute(database);
+    await sql`insert into catalog_projection_changes (standard_product_id) values (${standardOne}), (${standardTwo}), (${standardOne})`.execute(database);
+    await sql`insert into catalog_projection_changes (shop_id) values (${shopOne})`.execute(database);
+    assert.equal(await publishNextCatalogChange(database), true);
+    assert.deepEqual((await sql`select shop_id from catalog_projection_changes`.execute(database)).rows, [{ shop_id: shopOne }]);
+    assert.deepEqual((await sql`select standard_product_id from catalog_read_shop_totals order by 1`.execute(database)).rows,
+      [{ standard_product_id: standardOne }, { standard_product_id: standardTwo }]);
+  });
+
+  test('a price change preserves other shops for the same standard unless full work is pending', async () => {
+    const other = await database.insertInto('shops').values({ platform: 'alpha', name: 'Second',
+      url: 'https://other-shop.example/', enabled: true }).returning('id').executeTakeFirstOrThrow();
+    await database.updateTable('products').set({ shop_id: other.id }).where('id', '=', productThree).execute();
+    await database.updateTable('offers').set({ stock_available: true }).where('idempotency_key', '=', 'three-out').execute();
+    await publishChanges();
+    const version = async () => (await sql`select xmin::text as version from catalog_read_shop_totals
+      where standard_product_id = ${standardOne} and shop_id = ${other.id}`.execute(database)).rows[0];
+    const before = await version();
+    assert.ok(before);
+    await database.updateTable('offers').set({ price: '9.00', settlement_price: '9.00', settlement_total_amount: '9.00' }).where('idempotency_key', '=', 'one-new').execute();
+    await publishChanges();
+    assert.deepEqual(await version(), before);
+    const row = await sql<{ price: number }>`select min_price::int price from catalog_read_shop_totals
+      where standard_product_id = ${standardOne} and shop_id = ${shopOne}`.execute(database);
+    assert.equal(row.rows[0]?.price, 9);
+    await database.updateTable('offers').set({ price: '8.00', settlement_price: '8.00', settlement_total_amount: '8.00' }).where('idempotency_key', '=', 'one-new').execute();
+    await sql`insert into catalog_projection_changes (standard_product_id) values (${standardOne})`.execute(database);
+    await publishChanges();
+    assert.notDeepEqual(await version(), before);
   });
 
   test('initial catalog publication does not wait for the shop rating backlog', async () => {
