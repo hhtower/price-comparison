@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { readProxySettings } from '#source-proxies';
+import { crawlerDefaults, readProxySettings } from '#source-proxies';
 import type { CrawlerRedisClient } from '../crawler/crawler-redis.module.js';
 import type { ProxyPool } from '../crawler/proxy-pool.js';
 import { canonicalPlatformHost, defaultHostIntervals } from '#source-hosts';
@@ -87,8 +87,8 @@ export function readCrawlerConfig(environment: NodeJS.ProcessEnv = process.env):
     selfHostedProxyUrl,
     targetIntervalMs,
     hostMinIntervalMs,
-    concurrency: positiveEnv('CRAWLER_CONCURRENCY', 2, environment),
-    hostConcurrency: positiveEnv('CRAWLER_HOST_CONCURRENCY', 2, environment),
+    concurrency: positiveEnv('CRAWLER_CONCURRENCY', crawlerDefaults.concurrency, environment),
+    hostConcurrency: positiveEnv('CRAWLER_HOST_CONCURRENCY', crawlerDefaults.hostConcurrency, environment),
   };
 }
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ProxyPool } from '../src/crawler/proxy-pool.js';
+import { FixedProxy } from '../src/crawler/proxy-pool.js';
 import { createRunFetchFactory, CrawlerBlockedError } from '../src/crawler/fetch-client.js';
 import { HostRateLimiter } from '../src/crawler/rate-limiter.js';
 import { createServer } from 'node:http';
@@ -10,7 +10,7 @@ import { ProxyAgent } from 'undici';
 function clockPool() {
   let now = 0;
   const waits: number[] = [];
-  const pool = new ProxyPool(['http://key:secret@proxy.test:8000'], {
+  const pool = new FixedProxy('http://key:secret@proxy.test:8000', {
     now: () => now, dispatcherFactory: () => ({}) as never,
     sleep: async ms => { waits.push(ms); now += ms; },
   });
@@ -29,15 +29,6 @@ test('duplicate failure reports do not extend a fixed cooldown', async () => {
   assert.equal(pool.snapshot().proxy_cooldown_count, 1);
   advance(1000);
   assert.equal(pool.snapshot().proxy_unavailable_ms, 5000);
-});
-
-test('one cooling entry does not count as a whole-pool outage when another is healthy', async () => {
-  let now = 0;
-  const pool = new ProxyPool(['http://a', 'http://b'], { now: () => now, dispatcherFactory: () => ({}) as never });
-  (await pool.acquire()).reportFailure('connection');
-  now = 5000;
-  assert.equal(pool.snapshot().proxy_unavailable_ms, 0);
-  assert.equal((await pool.acquire()).proxyUrl, 'http://b');
 });
 
 for (const status of [403, 429, 503]) test(`origin blocking ${status} pauses only its host, not the shared proxy`, async () => {
@@ -89,7 +80,7 @@ test('CONNECT 429 is a proxy failure, not a source-domain pause', async () => {
   await factory(new AbortController().signal)('https://shop.test/list');
   assert.deepEqual(waits, [5000]);
   assert.deepEqual(pauses, []);
-  assert.equal(pool.hasReadyEndpoint(), true);
+  assert.equal(pool.ready(), true);
 });
 
 test('transport logs contain safe cause codes and stage, not arbitrary error messages', async () => {
@@ -146,7 +137,7 @@ test('real undici CONNECT 407 is recognized without reaching the target', async 
   const url = `http://127.0.0.1:${address.port}`;
   const dispatcher = new ProxyAgent(url);
   try {
-    const pool = new ProxyPool([url], { dispatcherFactory: () => dispatcher });
+    const pool = new FixedProxy(url, { dispatcherFactory: () => dispatcher });
     const factory = createRunFetchFactory({ pool, limiter: new HostRateLimiter(new Map()) });
     await assert.rejects(factory(AbortSignal.timeout(2000))('https://never-contact.invalid/'), error =>
       error instanceof Error && error.name === 'ProxyAuthenticationError');
@@ -156,19 +147,6 @@ test('real undici CONNECT 407 is recognized without reaching the target', async 
     await dispatcher.destroy();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
-});
-
-test('request leases preserve run affinity but independent runs rotate', async () => {
-  const dispatchers = new Map(['http://a', 'http://b'].map(url => [url, { url }]));
-  const pool = new ProxyPool([...dispatchers.keys()], { dispatcherFactory: url => dispatchers.get(url) as never });
-  const seen: unknown[] = [];
-  const factory = createRunFetchFactory({ pool, limiter: new HostRateLimiter(new Map()),
-    fetchImpl: (async (_url: unknown, init: any) => { seen.push(init.dispatcher); return Response.json({}); }) as never });
-  const first = factory(new AbortController().signal);
-  await first('https://shop.test/list');
-  await first('https://shop.test/quotePrice');
-  await factory(new AbortController().signal)('https://shop.test/list');
-  assert.deepEqual(seen, [dispatchers.get('http://a'), dispatchers.get('http://a'), dispatchers.get('http://b')]);
 });
 
 test('a timed-out recovery request releases the lease and does not retry the request locally', async () => {

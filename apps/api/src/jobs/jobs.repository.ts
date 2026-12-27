@@ -17,13 +17,12 @@ import { canonicalPlatformHost } from '#source-hosts';
 import type { PlatformAdapter } from '../platforms/index.js';
 import { cancelledFetch } from '../crawler/crawl-report.js';
 import { fetchFields, selectFetchTasks } from '../crawler/fetch-selection.js';
-import { readBlockedCrawlerHosts } from '../crawler/rate-limiter.js';
-import { CRAWLER_METRICS_REDIS, type CrawlerRedisClient } from '../crawler/crawler-redis.module.js';
 import type { Shop } from '../shops/shops.repository.js';
 import { refreshAdapter } from '../shops/refresh-source.js';
 
 export type FetchAdmission = (shop: Pick<Shop, 'url' | 'protocol'>, adapter: PlatformAdapter) => boolean | number;
 export interface FetchPolicy {
+  readPausedHosts?(): Promise<ReadonlyMap<string, number>>;
   fields?: typeof fetchFields;
   select?: typeof selectFetchTasks;
   prepare?(db: Kysely<DatabaseSchema>): Promise<void>;
@@ -173,7 +172,6 @@ export class JobsRepository {
   constructor(
     @Inject(DATABASE) private readonly database: Kysely<DatabaseSchema>,
     @Optional() @Inject(PG_POOL) private readonly pool?: Pool,
-    @Optional() @Inject(CRAWLER_METRICS_REDIS) private readonly crawlerRedis?: CrawlerRedisClient,
   ) {}
 
   /** Claim a bounded batch in one transaction so a worker never serializes one-row polls. */
@@ -196,7 +194,8 @@ export class JobsRepository {
       and (q.status = 'queued' or (q.status = 'running' and (q.lease_until is null or q.lease_until <= now())))
       and ${activeStandardizationBatch(windowSize)}`;
     if (queue === 'fetch') await this.fetchPolicy?.prepare?.(this.database);
-    const pausedHosts = queue === 'fetch' ? await readBlockedCrawlerHosts(this.crawlerRedis) : new Map<string, number>();
+    const pausedHosts = queue === 'fetch' && this.fetchPolicy?.readPausedHosts
+      ? await this.fetchPolicy.readPausedHosts() : new Map<string, number>();
     const claimTransaction = this.database.transaction();
     return (queue === 'fetch' ? claimTransaction.setIsolationLevel('read committed') : claimTransaction).execute(async (transaction) => {
       const fetchIds = queue === 'fetch' ? await fetchClaimIds(transaction, limit, pausedHosts, this.fetchAdmission, this.fetchPolicy) : [];

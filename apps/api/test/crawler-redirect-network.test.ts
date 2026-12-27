@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createRunFetchFactory } from '../src/crawler/fetch-client.js';
-import { ProxyPool } from '../src/crawler/proxy-pool.js';
+import { FixedProxy } from '../src/crawler/proxy-pool.js';
 import { createQualityFetch, getQualityRequest } from '../src/quality/quality-network.js';
 import { HostRateLimiter } from '../src/crawler/rate-limiter.js';
 const proxy = 'http://user:secret@proxy.example:8080';
 function fixture(reply: (url: URL, init: any) => Response, address = '8.8.8.8', maxResponseBytes?: number) {
   const admitted: string[] = [], lookedUp: string[] = [], paused: string[] = [], sent: string[] = [];
   const originalDispatcher = {};
-  const pool = new ProxyPool([proxy], { dispatcherFactory: () => originalDispatcher as never });
+  const pool = new FixedProxy(proxy, { dispatcherFactory: () => originalDispatcher as never });
   const options = {
     pool, publicProxyUrl: proxy, maxResponseBytes,
     limiter: { acquire: async (host: string) => { admitted.push(host); }, pause: async (host: string) => { paused.push(host); } } as never,
@@ -129,7 +129,7 @@ test('different sources converging on one host honor its interval and Retry-Afte
   const limiter = new HostRateLimiter(new Map([['target.example', 10_000]]), () => clock,
     async ms => { clock += ms; });
   const factory = createRunFetchFactory({
-    limiter, pool: new ProxyPool([]), lookup: async () => [{ address: '8.8.8.8', family: 4 }],
+    limiter, pool: new FixedProxy(), lookup: async () => [{ address: '8.8.8.8', family: 4 }],
     fetchImpl: (async (input: string) => {
       if (new URL(input).hostname !== 'target.example') return new Response(null, {
         status: 301, headers: { location: 'https://target.example/list' },

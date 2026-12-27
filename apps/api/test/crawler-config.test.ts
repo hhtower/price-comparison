@@ -6,14 +6,14 @@ test('readCrawlerConfig returns defaults when env is empty', () => {
   const config = readCrawlerConfig({});
   assert.deepEqual(config.proxies, []);
   assert.equal(config.targetIntervalMs, 3_600_000);
-  assert.equal(config.concurrency, 2);
-  assert.equal(config.hostConcurrency, 2);
+  assert.equal(config.concurrency, 1);
+  assert.equal(config.hostConcurrency, 1);
   assert.equal(config.hostMinIntervalMs.size, 0);
 });
 
 test('readCrawlerConfig validates independent host concurrency', () => {
   assert.equal(readCrawlerConfig({ CRAWLER_HOST_CONCURRENCY: '3' }).hostConcurrency, 3);
-  assert.equal(readCrawlerConfig({ CRAWLER_HOST_CONCURRENCY: ' ' }).hostConcurrency, 2);
+  assert.equal(readCrawlerConfig({ CRAWLER_HOST_CONCURRENCY: ' ' }).hostConcurrency, 1);
   for (const value of ['0', '-1', '1.5', 'NaN', 'Infinity', '9007199254740992']) {
     assert.throws(() => readCrawlerConfig({ CRAWLER_HOST_CONCURRENCY: value }), /CRAWLER_HOST_CONCURRENCY/);
   }

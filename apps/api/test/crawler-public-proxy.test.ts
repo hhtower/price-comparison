@@ -1,17 +1,27 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createCrawlerHandler } from '../src/workers/crawler.worker.js';
+import { createCrawlerHandler, createCrawlerWorker } from '../src/workers/crawler.worker.js';
 import { readCrawlerConfig } from '../src/config/env.js';
 import { catalogEngine } from '../src/crawler/transport.js';
 
+test('the default worker handles one shop at a time', async () => {
+  const worker = createCrawlerWorker({} as never);
+  assert.equal(worker.concurrency, 1);
+  await worker.stop();
+});
+
 test('the default transport uses the configured proxy without exposing credentials', async () => {
-  const config = readCrawlerConfig({ CRAWLER_PROXIES: 'http://user:secret@proxy.example' });
+  const config = readCrawlerConfig({ CRAWLER_PROXIES: 'http://user:secret@proxy.example,http://other.example' });
   assert.equal(config.publicProxyUrl, config.proxies[0]);
+  assert.ok(catalogEngine);
   const { pool } = catalogEngine(config, undefined, {});
   const lease = await pool.acquire();
   assert.equal(lease.proxyUrl, config.proxies[0]);
   lease.release();
+  const next = await pool.acquire();
+  assert.equal(next.proxyUrl, config.proxies[0]);
+  next.release();
   await pool.close();
   assert.throws(() => readCrawlerConfig({ CRAWLER_PROXIES: 'wrong:secret' }),
     (error: Error) => error.message.includes('CRAWLER_PROXIES') && !error.message.includes('secret'));

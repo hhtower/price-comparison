@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CrawlerBlockedError, createRunFetchFactory, DEFAULT_CRAWLER_UA, type CrawlerRequestEvent } from '../src/crawler/fetch-client.js';
-import { ProxyPool, type ProxyLease } from '../src/crawler/proxy-pool.js';
+import { FixedProxy, type ProxyLease } from '../src/crawler/proxy-pool.js';
 import { HostRateLimiter } from '../src/crawler/rate-limiter.js';
 import { createQualityFetch } from '../src/quality/quality-network.js';
 
@@ -278,7 +278,7 @@ test('a public-address-pinned proxy request is counted as proxy traffic', async 
   const factory = createRunFetchFactory({
     publicProxyUrl: 'http://domestic.example:24976',
     limiter: { acquire: async () => {} } as any,
-    pool: new ProxyPool(['http://domestic.example:24976'], { dispatcherFactory: () => ({}) as never }),
+    pool: new FixedProxy('http://domestic.example:24976', { dispatcherFactory: () => ({}) as never }),
     metrics: { incrementCrawlerCounter: key => { counters.push(key); } },
     fetchImpl: (async (_url: unknown, init: any) => { assert.equal(init.dispatcher, pinned); return jsonOk(); }) as any,
   });
@@ -288,7 +288,7 @@ test('a public-address-pinned proxy request is counted as proxy traffic', async 
 
 test('pinned proxy requests share proxy authentication health and never select a different exit', async () => {
   const url = 'http://domestic.example:24976';
-  const pool = new ProxyPool([url, 'http://other.example:24976'], { dispatcherFactory: () => ({}) as never });
+  const pool = new FixedProxy(url, { dispatcherFactory: () => ({}) as never });
   let sent = 0;
   const factory = createRunFetchFactory({ publicProxyUrl: url, pool,
     limiter: { acquire: async () => {} } as never,
@@ -368,20 +368,6 @@ test('opt-in body limit rejects proxy HTML before unbounded challenge scanning',
   assert.deepEqual(proxy.events, []);
 });
 
-test('a cached proxy is reacquired after another request puts it in cooldown', async () => {
-  const dispatchers = new Map(['http://a', 'http://b'].map(url => [url, { url }]));
-  const pool = new ProxyPool(['http://a', 'http://b'], { dispatcherFactory: url => dispatchers.get(url) as never });
-  const calls: unknown[] = [];
-  const factory = createRunFetchFactory({ pool, limiter: { acquire: async () => {}, pause: async () => {} } as never,
-    fetchImpl: (async (_url: unknown, init: any) => { calls.push(init.dispatcher); return jsonOk(); }) as never });
-  const first = factory(new AbortController().signal);
-  await first('https://shop.example/a');
-  await pool.acquire(); // b
-  (await pool.acquire()).reportFailure('connection');
-  await first('https://shop.example/b');
-  assert.deepEqual(calls, [dispatchers.get('http://a'), dispatchers.get('http://b')]);
-});
-
 test('requests released from proxy cooldown reserve host slots immediately before transmission', async () => {
   let clock = 0;
   let release!: () => void;
@@ -389,8 +375,8 @@ test('requests released from proxy cooldown reserve host slots immediately befor
   let waiters = 0;
   const gate = new Promise<void>(resolve => { release = resolve; });
   const waiting = new Promise<void>(resolve => { bothWaiting = resolve; });
-  const pool = new ProxyPool(['http://a'], {
-    now: () => clock, cooldownMs: 100, dispatcherFactory: () => ({}) as never,
+  const pool = new FixedProxy('http://a', {
+    now: () => clock, dispatcherFactory: () => ({}) as never,
     sleep: async () => { if (++waiters === 2) bothWaiting(); await gate; },
   });
   (await pool.acquire()).reportFailure('connection');
@@ -400,41 +386,24 @@ test('requests released from proxy cooldown reserve host slots immediately befor
   const first = factory(new AbortController().signal)('https://shop.example/a');
   const second = factory(new AbortController().signal)('https://shop.example/b');
   await waiting;
-  clock = 100;
+  clock = 5000;
   release();
   await Promise.all([first, second]);
   assert.equal(starts.length, 2);
   assert.ok(starts[1]! - starts[0]! >= 20, `request starts were ${starts.join(', ')}`);
 });
 
-test('a proxy cooled during host admission is replaced before transmission', async () => {
-  const dispatchers = new Map(['http://a', 'http://b'].map(url => [url, { url }]));
-  const pool = new ProxyPool(['http://a', 'http://b'], { dispatcherFactory: url => dispatchers.get(url) as never });
-  let release!: () => void;
-  let waiting!: () => void;
-  const gate = new Promise<void>(resolve => { release = resolve; });
-  const entered = new Promise<void>(resolve => { waiting = resolve; });
-  let admissions = 0;
-  const limiter = { acquire: async () => { if (++admissions === 2) { waiting(); await gate; } } } as never;
-  const used: unknown[] = [];
-  const factory = createRunFetchFactory({ pool, limiter,
-    fetchImpl: (async (_url: unknown, init: any) => { used.push(init.dispatcher); return jsonOk(); }) as never });
-  const fetch = factory(new AbortController().signal);
-  await fetch('https://shop.example/a');
-  const pending = fetch('https://shop.example/b');
-  await entered;
-  await pool.acquire(); // b
-  (await pool.acquire()).reportFailure('connection'); // a
-  release();
-  await pending;
-  assert.deepEqual(used, [dispatchers.get('http://a'), dispatchers.get('http://b')]);
-  assert.equal(admissions, 3);
+test('a proxy disabled during host admission cannot send a request', async () => {
+  const pool = new FixedProxy('http://a', { dispatcherFactory: () => ({}) as never });
+  const earlier = await pool.acquire();
+  await assert.rejects(pool.acquire(undefined, undefined, async () => earlier.reportFailure('authentication')),
+    { name: 'ProxyAuthenticationError' });
 });
 
 test('429 pauses only the origin and leaves its proxy usable for another host', async () => {
   let clock = 0;
   const proxyWaits: number[] = [];
-  const pool = new ProxyPool(['http://a'], { now: () => clock, cooldownMs: 500,
+  const pool = new FixedProxy('http://a', { now: () => clock,
     sleep: async ms => { proxyWaits.push(ms); clock += ms; }, dispatcherFactory: () => ({}) as never });
   const limiter = new HostRateLimiter(new Map(), () => clock, async ms => { clock += ms; });
   const counters: Record<string, number> = {};

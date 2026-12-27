@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { REFERENCE_WEBSITES } from '@price-comparison/catalog/official-reference';
 import { fetchWebsiteReference, parseWebsiteReference } from '../src/official-reference/official-reference.website.js';
 import { createRunFetchFactory } from '../src/crawler/fetch-client.js';
-import { ProxyPool } from '../src/crawler/proxy-pool.js';
+import { FixedProxy } from '../src/crawler/proxy-pool.js';
 import { HostRateLimiter } from '../src/crawler/rate-limiter.js';
 
 // Small excerpts preserve the heading wrappers and price blocks in the saved pages.
@@ -168,7 +168,7 @@ test('fetch uses the registered URL and bounded redirect policy for both sites',
 test('website collection opts into HTML in the real shared crawler transport', async () => {
   const signal = new AbortController().signal;
   const fetcher = createRunFetchFactory({
-    pool: new ProxyPool([]), limiter: new HostRateLimiter(new Map()),
+    pool: new FixedProxy(), limiter: new HostRateLimiter(new Map()),
     fetchImpl: (async () => new Response(cursor, { headers: { 'content-type': 'text/html; charset=utf-8' } })) as never,
   })(signal);
   const snapshot = await fetchWebsiteReference('cursor', fetcher, signal);
@@ -181,7 +181,7 @@ test('shared crawler leaves manual HTML redirects to the source origin validator
     const urls: string[] = [];
     const signal = new AbortController().signal;
     const fetcher = createRunFetchFactory({
-      pool: new ProxyPool([]), limiter: new HostRateLimiter(new Map()),
+      pool: new FixedProxy(), limiter: new HostRateLimiter(new Map()),
       fetchImpl: (async (url: string | URL) => {
         urls.push(String(url));
         return urls.length === 1 ? new Response('<p>Moved</p>', {

@@ -9,11 +9,11 @@ import {
   startCrawlerMetricsPublisher,
   streamCrawlerMetrics,
 } from '../src/crawler/metrics-store.js';
-import { ProxyPool } from '../src/crawler/proxy-pool.js';
+import { FixedProxy } from '../src/crawler/proxy-pool.js';
 
 test('publisher includes live pool outage duration without summing concurrent waiters', async () => {
   let now = 0;
-  const pool = new ProxyPool(['http://proxy.test'], { now: () => now, dispatcherFactory: () => ({}) as never });
+  const pool = new FixedProxy('http://proxy.test', { now: () => now, dispatcherFactory: () => ({}) as never });
   const leases = await Promise.all([pool.acquire(), pool.acquire(), pool.acquire()]);
   leases.forEach(lease => lease.reportFailure('connection'));
   now = 4000;

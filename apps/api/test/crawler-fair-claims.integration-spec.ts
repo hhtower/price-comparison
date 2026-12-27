@@ -152,7 +152,8 @@ describe('FIFO fetch claims', () => {
     const paused = await task(await shop('https://paused.invalid'));
     const ready = await task(await shop('https://ready.invalid'));
     const until = Date.now() + 60_000;
-    const guarded = new JobsRepository(database, undefined, { eval: async () => ['paused.invalid', String(until)] } as never);
+    const guarded = new JobsRepository(database);
+    guarded.setFetchAdmission(() => true, { readPausedHosts: async () => new Map([['paused.invalid', until]]) });
     const claims = await guarded.claimAvailable('fetch', 'guarded-worker', 4);
     assert.deepEqual(claims.map(row => row.id), [ready.id]);
     const untouched = await database.selectFrom('fetch_runs').select(['status', 'attempts', 'claimed_by', 'available_at'])
@@ -162,8 +163,9 @@ describe('FIFO fetch claims', () => {
 
   test('unavailable admission state fails closed without spending a task attempt', async () => {
     const pending = await task(await shop('https://redis-unavailable.invalid'));
-    const guarded = new JobsRepository(database, undefined, { eval: async () => { throw new Error('redis unavailable'); } } as never);
-    await assert.rejects(guarded.claimAvailable('fetch', 'closed-worker', 4), /redis unavailable/);
+    const guarded = new JobsRepository(database);
+    guarded.setFetchAdmission(() => true, { readPausedHosts: async () => { throw new Error('state unavailable'); } });
+    await assert.rejects(guarded.claimAvailable('fetch', 'closed-worker', 4), /state unavailable/);
     assert.deepEqual(await database.selectFrom('fetch_runs').select(['status', 'attempts', 'claimed_by'])
       .where('id', '=', pending.id).executeTakeFirstOrThrow(), { status: 'queued', attempts: 0n, claimed_by: null });
   });

@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { crawlerDefaults } from '#source-proxies';
 import '../config/env.js';
 import { randomUUID } from 'node:crypto';
 import { NestFactory } from '@nestjs/core';
@@ -40,6 +41,7 @@ export function createCrawlerWorker(service: WorkerRuntimeService, options: Work
   return new WorkerRuntime({
     service,
     kind: 'fetch_run',
+    concurrency: crawlerDefaults.concurrency,
     workerId: options.workerId ?? `crawler-${randomUUID()}`,
     handler: options.handler ?? failClosedHandler,
     ...options,
@@ -284,7 +286,8 @@ async function insertOffersInTransaction(transaction: Kysely<DatabaseSchema>, sh
     .where('is_stale', '=', false).execute();
 }
 
-export async function startCrawler(engine: CrawlerEngine): Promise<void> {
+export async function startCrawler(engine: CrawlerEngine | undefined): Promise<void> {
+  if (!engine) throw new Error('default catalog engine is disabled');
   const context = await NestFactory.createApplicationContext(AppModule);
   const config = readCrawlerConfig();
   const metrics = context.get(MetricsService);

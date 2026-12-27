@@ -37,7 +37,7 @@ export interface RunFetchFactoryOptions {
   readonly dispatch?: (source: URL, send: SendRequest) => Promise<Response | ConnectionFailure>;
   readonly redirectOrigins?: RedirectOriginStore;
   readonly limiter: HostRateLimiter;
-  readonly pool: ProxyPool;
+  readonly pool: Pick<ProxyPool, 'acquire'>;
   readonly metrics?: { incrementCrawlerCounter(key: string): void };
   readonly logger?: { warn?: (...args: unknown[]) => void };
   readonly fetchImpl?: typeof undiciFetch;  // 测试注入

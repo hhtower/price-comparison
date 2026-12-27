@@ -1,11 +1,12 @@
 import type { CrawlerConfig } from '../config/env.js';
+import { crawlerDefaults } from '#source-proxies';
 import type { Kysely } from 'kysely';
 import type { DatabaseSchema } from '../database/types.js';
 import type { FetchAdmission, FetchPolicy } from '../jobs/jobs.repository.js';
 import { createRunFetchFactory, type RunFetchFactoryOptions } from './fetch-client.js';
-import { ProxyPool } from './proxy-pool.js';
+import { FixedProxy, type ProxyPool } from './proxy-pool.js';
 import type { CrawlerHandlerDeps } from './collect.js';
-import { createSharedHostRateLimiter, type HostRateLimitRedis } from './rate-limiter.js';
+import { HostRateLimiter, type HostRateLimitRedis } from './rate-limiter.js';
 
 export type CrawlerEngine = (config: CrawlerConfig, redis: HostRateLimitRedis | undefined,
   options: Omit<RunFetchFactoryOptions, 'pool' | 'limiter'>) => CrawlerHandlerDeps & {
@@ -17,12 +18,12 @@ export type CrawlerEngine = (config: CrawlerConfig, redis: HostRateLimitRedis | 
     enqueueSupplements?: (db: Kysely<DatabaseSchema>) => Promise<number>;
   };
 
-export function catalogEngine(config: CrawlerConfig, redis: HostRateLimitRedis | undefined,
+export const catalogEngine = crawlerDefaults.allowCatalogEngine ? createCatalogEngine : undefined;
+
+function createCatalogEngine(config: CrawlerConfig, _redis: HostRateLimitRedis | undefined,
   options: Omit<RunFetchFactoryOptions, 'pool' | 'limiter'>) {
-  const limiter = createSharedHostRateLimiter(config.hostMinIntervalMs, redis);
-  const pool = new ProxyPool(config.proxies, {
-    onEvent: event => options.logger?.warn?.('crawler.proxy_health', event),
-  });
-  return { pool, admit: () => config.selfHostedProxyUrl !== undefined || pool.hasReadyEndpoint(config.publicProxyUrl),
+  const limiter = new HostRateLimiter(config.hostMinIntervalMs);
+  const pool = new FixedProxy(config.publicProxyUrl);
+  return { pool, admit: () => config.selfHostedProxyUrl !== undefined || pool.ready(),
     fetchFactory: createRunFetchFactory({ ...options, pool, limiter }) };
 }

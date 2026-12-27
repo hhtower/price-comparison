@@ -5,7 +5,7 @@ import type { DatabaseSchema } from '../database/types.js';
 import { DatabaseRedirectOrigins } from '../crawler/redirect-origins.js';
 import { readCrawlerConfig } from '../config/env.js';
 import { CRAWLER_METRICS_REDIS, type CrawlerRedisClient, CrawlerRedisModule } from '../crawler/crawler-redis.module.js';
-import { createSharedHostRateLimiter } from '../crawler/rate-limiter.js';
+import { createHostRateLimiter } from '#source-proxies';
 import { PROTOCOL_DETECTION_OPTIONS, type DetectionEgress, ProtocolDetectionService } from './protocol-detection.service.js';
 
 export function detectionProxyOptions(environment: NodeJS.ProcessEnv = process.env, redis?: CrawlerRedisClient) {
@@ -22,7 +22,7 @@ export function detectionProxyOptions(environment: NodeJS.ProcessEnv = process.e
     { provide: PROTOCOL_DETECTION_OPTIONS, inject: [CRAWLER_METRICS_REDIS, DATABASE],
       useFactory: (redis: CrawlerRedisClient | undefined, database: Kysely<DatabaseSchema>) => ({ ...detectionProxyOptions(process.env, redis),
         redirectOrigins: new DatabaseRedirectOrigins(database),
-        limiter: createSharedHostRateLimiter(readCrawlerConfig().hostMinIntervalMs, redis) }) },
+        limiter: createHostRateLimiter(readCrawlerConfig().hostMinIntervalMs, redis) }) },
     ProtocolDetectionService,
   ],
   exports: [ProtocolDetectionService],

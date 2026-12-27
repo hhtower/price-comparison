@@ -7,7 +7,7 @@ import tls from 'node:tls';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fetch as undiciFetch } from 'undici';
-import { createDispatcher, ProxyPool } from '../src/crawler/proxy-pool.js';
+import { createDispatcher, FixedProxy } from '../src/crawler/proxy-pool.js';
 import { createRunFetchFactory } from '../src/crawler/fetch-client.js';
 import { HostRateLimiter } from '../src/crawler/rate-limiter.js';
 import { createQualityFetch } from '../src/quality/quality-network.js';
@@ -86,7 +86,7 @@ async function localProxy(t: TestContext, protocol: Protocol, respond: (request:
 }
 
 async function crawlerClient(t: TestContext, proxyUrl: string, timeoutMs = 1000) {
-  const pool = new ProxyPool([proxyUrl]);
+  const pool = new FixedProxy(proxyUrl);
   const lease = await pool.acquire();
   const dispatcher = lease.dispatcher!;
   lease.release();
@@ -214,7 +214,7 @@ test('the shared dispatcher factory keeps non-crawler connection reuse unchanged
 });
 
 test('direct crawler requests still receive no proxy dispatcher', async () => {
-  const lease = await new ProxyPool([]).acquire();
+  const lease = await new FixedProxy().acquire();
   assert.equal(lease.proxyUrl, null);
   assert.equal(lease.dispatcher, undefined);
 });

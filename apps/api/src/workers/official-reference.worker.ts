@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import type { Dispatcher } from 'undici';
 import { DatabaseModule } from '../database/database.module.js';
 import { HostRateLimiter } from '../crawler/rate-limiter.js';
-import { ProxyPool, ProxyAuthenticationError, createDispatcher } from '../crawler/proxy-pool.js';
+import { FixedProxy, ProxyAuthenticationError, createDispatcher } from '../crawler/proxy-pool.js';
 import { createRunFetchFactory, type CrawlerFetch } from '../crawler/fetch-client.js';
 import type { ClaimedJob } from '../jobs/jobs.repository.js';
 import { OfficialReferenceRepository } from '../official-reference/official-reference.repository.js';
@@ -72,7 +72,7 @@ async function main(): Promise<void> {
     const repository = context.get(OfficialReferenceRepository);
     repository.intervalMs = config.intervalMs;
     await repository.seed();
-    const pool = new ProxyPool([config.proxyUrl], { dispatcherFactory: url => {
+    const pool = new FixedProxy(config.proxyUrl, { dispatcherFactory: url => {
       const dispatcher = createDispatcher(url); dispatchers.push(dispatcher); return dispatcher;
     } });
     const limiter = new HostRateLimiter(new Map([['apps.apple.com', 1000], [new URL(REFERENCE_FX_URL).hostname, 1000],
