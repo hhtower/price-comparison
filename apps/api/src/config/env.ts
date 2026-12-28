@@ -65,6 +65,7 @@ function assertProxyUrl(name: string, value: string): void {
 export function readCrawlerConfig(environment: NodeJS.ProcessEnv = process.env): CrawlerConfig {
   const targetIntervalMs = positiveEnv('CRAWLER_TARGET_INTERVAL_MS', DEFAULT_CRAWLER_TARGET_INTERVAL_MS, environment);
   const settings = readProxySettings(environment);
+  const concurrency = positiveEnv('CRAWLER_CONCURRENCY', crawlerDefaults.concurrency, environment);
   for (const proxy of settings.proxies) assertProxyUrl('CRAWLER_PROXIES', proxy);
   const selfHostedProxyUrl = environment.CRAWLER_SELFHOSTED_PROXY_URL?.trim() || undefined;
   if (selfHostedProxyUrl !== undefined) assertProxyUrl('CRAWLER_SELFHOSTED_PROXY_URL', selfHostedProxyUrl);
@@ -87,8 +88,9 @@ export function readCrawlerConfig(environment: NodeJS.ProcessEnv = process.env):
     selfHostedProxyUrl,
     targetIntervalMs,
     hostMinIntervalMs,
-    concurrency: positiveEnv('CRAWLER_CONCURRENCY', crawlerDefaults.concurrency, environment),
-    hostConcurrency: positiveEnv('CRAWLER_HOST_CONCURRENCY', crawlerDefaults.hostConcurrency, environment),
+    concurrency,
+    hostConcurrency: crawlerDefaults.hostConcurrency === undefined ? concurrency
+      : positiveEnv('CRAWLER_HOST_CONCURRENCY', crawlerDefaults.hostConcurrency, environment),
   };
 }
 
