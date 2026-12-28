@@ -159,6 +159,7 @@ describe('catalog sales projection', { skip: !process.env.TEST_DATABASE_URL, con
     const pending = await product(id, 999, '1', { kind: null });
     const dollars = await product(id, 50, '3', { currency: 'USD' });
     const failed = await product(id, 30, '4', { kind: null });
+    await publish();
     const job = await db.insertInto('ai_jobs').values({
       status: 'running', total: 1n, model: 'test', job_type: 'membership_features',
     }).returning('id').executeTakeFirstOrThrow();
@@ -170,6 +171,8 @@ describe('catalog sales projection', { skip: !process.env.TEST_DATABASE_URL, con
         jsonb_build_object('shopSource', jsonb_build_object('url', sh.url, 'protocol', sh.protocol,
           'platform', sh.platform)), 'failed'
       from products p join shops sh on sh.id = p.shop_id where p.id = ${failed}`.execute(db);
+    assert.deepEqual((await sql`select distinct standard_product_id, affected_shop_id from catalog_projection_changes
+      where standard_product_id is not null`.execute(db)).rows, [{ standard_product_id: id, affected_shop_id: shop }]);
     await publish();
     const all = await totals('catalog_read_shop_totals', id);
     assert.deepEqual(all.map(row => [row.currency, row.sales_winner_id]), [

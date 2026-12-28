@@ -20,6 +20,7 @@ import { mergeShopObservation, summarizeProductSales } from '../src/shops/shop-r
 import { up as upgradeShopSalesRating, down as downgradeShopSalesRating } from '../src/database/migrations/073_shop_product_sales_rating_20261203.js';
 import { publishCatalogBatch, publishNextCatalogChange } from '../src/catalog/catalog-projection.js';
 import * as catalogScope from '../src/database/migrations/104_catalog_change_scope_20261227.js';
+import * as shopEvents from '../src/database/migrations/108_catalog_shop_events_20261228.js';
 import { up as addAntigravityAccount } from '../src/database/migrations/084_antigravity_account_20261216.js';
 import { up as projectClients, down as restoreClients } from '../src/database/migrations/087_client_evidence_20261217.js';
 import { up as projectFeatures, down as restoreFeatures } from '../src/database/migrations/088_feature_evidence_20261217.js';
@@ -706,10 +707,37 @@ describe('catalog SQL read model', () => {
     assert.equal((await repository.search({ tags: [], limit: 20 })).items.length, 1);
   });
 
+  test('offer removal, restoration and classification events target the affected shop', async () => {
+    const check = async () => {
+      const events = await sql`select distinct standard_product_id, affected_shop_id from catalog_projection_changes
+        where standard_product_id is not null`.execute(database);
+      assert.deepEqual(events.rows, [{ standard_product_id: standardOne, affected_shop_id: shopOne }]);
+      await publishChanges();
+    };
+    await sql`delete from standard_product_members where product_id=${productOne}`.execute(database);
+    await check();
+    assert.equal((await sql`select 1 from catalog_read_shop_totals where standard_product_id=${standardOne}`.execute(database)).rows.length, 0);
+    await database.insertInto('standard_product_members').values({ product_id: productOne, standard_product_id: standardOne }).execute();
+    await check();
+    await sql`insert into catalog_membership_kinds(product_id,kind,policy_version) values (${productOne},'account','test')`.execute(database);
+    await check();
+    await sql`update catalog_membership_kinds set kind='rental' where product_id=${productOne}`.execute(database);
+    await check();
+    await sql`delete from catalog_membership_kinds where product_id=${productOne}`.execute(database);
+    await check();
+    await sql`update products set standardization_revision=standardization_revision+1 where id=${productOne}`.execute(database);
+    await check();
+    await sql`update shops set url='https://updated.invalid' where id=${shopOne}`.execute(database);
+    assert.deepEqual((await sql`select distinct affected_shop_id from catalog_projection_changes
+      where standard_product_id is not null`.execute(database)).rows, [{ affected_shop_id: shopOne }]);
+  });
+
   test('old pending work survives the shop scope migration as full refreshes', async () => {
+    await shopEvents.down(database);
     await catalogScope.down(database);
     await sql`update catalog_read_offer_prices set sold_count = 123 where product_id = ${productOne}`.execute(database);
     await catalogScope.up(database);
+    await shopEvents.up(database);
     const result = await sql`select standard_product_id, affected_shop_id, queued_at is not null as dated
       from catalog_projection_changes`.execute(database);
     assert.deepEqual(result.rows, [{ standard_product_id: standardOne, affected_shop_id: null, dated: true }]);

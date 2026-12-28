@@ -102,6 +102,7 @@ export async function publishCatalogBatch(database: Kysely<DatabaseSchema>, queu
           computed_at = excluded.computed_at
         where (catalog_shop_ratings.score, catalog_shop_ratings.details) is distinct from (excluded.score, excluded.details)`.execute(tx);
     } else if (change.standard_product_id !== null) {
+      await sql`set local jit = off`.execute(tx);
       const scope = sql`standard_product_id = ${standards} and (
         standard_product_id in (select standard_product_id from catalog_projection_changes where ${predicate} and affected_shop_id is null)
         or (standard_product_id, shop_id) in (select standard_product_id, affected_shop_id from catalog_projection_changes where ${predicate}))`;
@@ -114,22 +115,26 @@ export async function publishCatalogBatch(database: Kysely<DatabaseSchema>, queu
         from catalog_read_offer_prices where ${scope} and available
         group by standard_product_id, shop_id, currency`).execute(tx);
       await refreshTotals('catalog_read_membership_totals', scope, sql`
-        select r.standard_product_id, r.shop_id, r.currency, coalesce(grouped.kind, 'unclassified'),
+        with classified as materialized (
+          select r.standard_product_id, r.shop_id, r.currency, r.product_id, r.price, r.captured_at, r.sold_count,
+            ${catalogFeature('sp', membershipGroupKind(sql<MembershipKind | null>`mk.kind`))} as kind
+          from catalog_read_offer_prices r
+          join standard_products sp on sp.id = r.standard_product_id
+          left join catalog_membership_kinds mk on mk.product_id = r.product_id
+            and mk.policy_version = ${MEMBERSHIP_POLICY_VERSION}
+          where ${scope} and r.available
+        )
+        select r.standard_product_id, r.shop_id, r.currency, coalesce(r.kind, 'unclassified'),
           min(r.price), max(r.price), max(r.captured_at), count(*)::int,
           (array_agg(r.product_id order by r.price nulls last,
             case when r.price is null then r.captured_at end desc, r.product_id))[1],
           (array_agg(r.product_id order by r.sold_count desc nulls last, r.price, r.product_id))[1],
           (array_agg(r.sold_count order by r.sold_count desc nulls last, r.price, r.product_id))[1],
           (array_agg(r.price order by r.sold_count desc nulls last, r.price, r.product_id))[1]
-        from catalog_read_offer_prices r
-        join standard_products sp on sp.id = r.standard_product_id
-        left join catalog_membership_kinds mk on mk.product_id = r.product_id
-          and mk.policy_version = ${MEMBERSHIP_POLICY_VERSION}
-        cross join lateral (select ${catalogFeature('sp', membershipGroupKind(sql<MembershipKind | null>`mk.kind`))} as kind) grouped
-        where ${scope} and r.available
-          and (grouped.kind is not null or (select ${failedMembershipFeatures()}
-            from products p join shops sh on sh.id = p.shop_id where p.id = r.product_id))
-        group by r.standard_product_id, r.shop_id, r.currency, grouped.kind`).execute(tx);
+        from classified r
+        where r.kind is not null or (select ${failedMembershipFeatures()}
+          from products p join shops sh on sh.id = p.shop_id where p.id = r.product_id)
+        group by r.standard_product_id, r.shop_id, r.currency, r.kind`).execute(tx);
     } else {
       await sql`update catalog_coverage set shop_count = (select count(*) from shops),
         product_count = (select count(*) from products) where id = 1`.execute(tx);
