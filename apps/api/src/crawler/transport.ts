@@ -9,7 +9,7 @@ import type { CrawlerHandlerDeps } from './collect.js';
 import { HostRateLimiter, type HostRateLimitRedis } from './rate-limiter.js';
 
 export type CrawlerEngine = (config: CrawlerConfig, redis: HostRateLimitRedis | undefined,
-  options: Omit<RunFetchFactoryOptions, 'pool' | 'limiter'>) => CrawlerHandlerDeps & {
+  options: Omit<RunFetchFactoryOptions, 'pool' | 'limiter'> & { poolMax?: number }) => CrawlerHandlerDeps & {
     pool: Pick<ProxyPool, 'snapshot' | 'close'>;
     admit: FetchAdmission;
     fetchPolicy?: FetchPolicy;

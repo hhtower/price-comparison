@@ -36,9 +36,10 @@ export const hasBlockingProductNameDeletion = (productAlias: string, scoped = fa
   ${scoped ? sql`offset 0` : sql``})`;
 
 /** Acquire before product row locks, in the same order across imports and deletions. */
-export async function lockProductNameWrites(db: Kysely<DatabaseSchema>, names: readonly string[]): Promise<void> {
+export async function lockProductNameWrites(db: Kysely<DatabaseSchema>, names: readonly string[], shared = false): Promise<void> {
   if (!names.length) return;
-  await sql`select pg_advisory_xact_lock(hashtextextended('product-name:' || name, 0))
+  const lock = shared ? sql`pg_advisory_xact_lock_shared` : sql`pg_advisory_xact_lock`;
+  await sql`select ${lock}(hashtextextended('product-name:' || name, 0))
     from (select distinct ${normalizedProductName('raw_name')} as name
       from unnest(${[...new Set(names)]}::text[]) as names(raw_name) order by name) names`.execute(db);
 }

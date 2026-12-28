@@ -42,6 +42,7 @@ export interface CrawlerHandlerDeps extends Pick<CrawlerConfig, 'publicProxyUrl'
   readonly targetIntervalMs?: number;
   readonly fetchFactory: (signal: AbortSignal, observe: (event: CrawlerRequestEvent) => void, platformId: string) => (url: any, options?: any) => Promise<Response>;
   readonly collect?: (context: CrawlContext) => Promise<CrawlSnapshot>;
+  readonly acquireWrite?: (items: number, signal: AbortSignal) => Promise<() => void>;
   readonly supplement?: (context: CrawlContext) => Promise<string | null>;
 }
 

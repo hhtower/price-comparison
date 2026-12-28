@@ -274,6 +274,39 @@ describe('shop protocol approval and complete snapshots', () => {
     assert.equal((await sql`select id from catalog_projection_changes where shop_id = ${shop.id}`.execute(database)).rows.length, 1);
   });
 
+  test('large offer batches commit together and release the write slot on a later failure', async () => {
+    const shop = await shops.upsert({ name: 'Large', platform: 'test', protocol: 'catalog-json-v1',
+      url: 'https://large.example/', enabled: true });
+    await shops.enqueueRefresh([shop.id]);
+    const job = await new JobsRepository(database).claimNext('fetch_run', 'large', 120000);
+    assert.ok(job);
+    let batches = 0, releases = 0;
+    const guarded = database.withPlugin({
+      transformQuery({ node }) {
+        if (node.kind === 'InsertQueryNode' && node.into?.table.identifier.name === 'offers' && ++batches === 2) {
+          throw new Error('last batch rejected');
+        }
+        return node;
+      },
+      async transformResult({ result }) { return result; },
+    });
+    const handler = createCrawlerHandler(guarded, new ProductsRepository(guarded), {
+      fetchFactory: () => async () => assert.fail(),
+      acquireWrite: async count => { assert.equal(count, 501); return () => { releases++; }; },
+      collect: async () => ({ blocked: new Set(), outcomes: new Map(), completeList: Array.from({ length: 501 },
+        (_, index) => ({ externalId: String(index), name: `Item ${index}`, price: '1.00', inStock: true,
+          url: `${shop.url}${index}` })) }),
+    });
+    await assert.rejects(handler(job), /last batch rejected/);
+    assert.equal(releases, 1);
+    assert.equal((await database.selectFrom('offers').select('id').execute()).length, 0);
+    assert.equal((await database.selectFrom('products').select('id').execute()).length, 0);
+    await handler(job);
+    assert.equal(releases, 2);
+    assert.equal(batches, 4);
+    assert.equal((await database.selectFrom('offers').select('id').where('is_stale', '=', false).execute()).length, 501);
+  });
+
   test('quote-only snapshots do not rewrite products or wait on another shop’s name lock', async () => {
     const read = () => database.selectFrom('products').select(['id', 'name', sql<string>`xmin::text`.as('version')]).executeTakeFirstOrThrow();
     await crawlBoundShop();

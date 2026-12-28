@@ -723,6 +723,17 @@ describe('catalog SQL read model', () => {
       [{ standard_product_id: standardOne }, { standard_product_id: standardTwo }]);
   });
 
+  test('replaying an unchanged standard does not rewrite its published shop totals', async () => {
+    await publishChanges();
+    const versions = async () => (await sql`select shop_id, xmin::text from catalog_read_shop_totals
+      where standard_product_id = ${standardOne} order by shop_id`.execute(database)).rows;
+    const before = await versions();
+    assert.ok(before.length);
+    await sql`insert into catalog_projection_changes (standard_product_id) values (${standardOne})`.execute(database);
+    await publishChanges();
+    assert.deepEqual(await versions(), before);
+  });
+
   test('a price change preserves other shops for the same standard unless full work is pending', async () => {
     const other = await database.insertInto('shops').values({ platform: 'alpha', name: 'Second',
       url: 'https://other-shop.example/', enabled: true }).returning('id').executeTakeFirstOrThrow();
@@ -739,9 +750,11 @@ describe('catalog SQL read model', () => {
     const row = await sql<{ price: number }>`select min_price::int price from catalog_read_shop_totals
       where standard_product_id = ${standardOne} and shop_id = ${shopOne}`.execute(database);
     assert.equal(row.rows[0]?.price, 9);
+    await sql`delete from catalog_read_shop_totals where standard_product_id = ${standardOne} and shop_id = ${other.id}`.execute(database);
     await database.updateTable('offers').set({ price: '8.00', settlement_price: '8.00', settlement_total_amount: '8.00' }).where('idempotency_key', '=', 'one-new').execute();
     await sql`insert into catalog_projection_changes (standard_product_id) values (${standardOne})`.execute(database);
     await publishChanges();
+    assert.ok(await version());
     assert.notDeepEqual(await version(), before);
   });
 

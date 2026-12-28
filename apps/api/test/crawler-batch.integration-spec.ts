@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { Kysely, PostgresDialect, sql, type KyselyPlugin } from 'kysely';
 import { Pool } from 'pg';
 import { migrateToLatest } from '../scripts/migrate.js';
+import * as facets from '../src/database/migrations/105_nonempty_facet_counts_20261228.js';
 import { type DatabaseSchema } from '../src/database/types.js';
 import { ProductsRepository, prepareCrawlSnapshot, productMapKey, type FetchedProduct } from '../src/products/products.repository.js';
 import { softDeleteProductNames } from '../src/products/product-name-deletion.js';
@@ -124,6 +125,60 @@ describe('crawler product batch persistence', () => {
     assert.deepEqual(await state(), ['crawler_missing', null, null]);
     await save([], false);
     assert.deepEqual(await state(), ['crawler_missing', 'crawler_missing', 'crawler_missing']);
+  });
+
+  test('empty facets have no shared counter and downgrade restores their exact count', async () => {
+    const { id } = await shop();
+    await upsert([row(id, 'untagged')]);
+    const empty = () => sql`select product_count from catalog_read_facet_counts where facet_tags = '[]'`.execute(db);
+    assert.deepEqual((await empty()).rows, []);
+    await facets.down(db);
+    try {
+      const actual = await sql`select count(*) as product_count from catalog_product_facts where facet_tags = '[]'`.execute(db);
+      assert.deepEqual((await empty()).rows, actual.rows);
+    } finally { await facets.up(db); }
+    assert.deepEqual((await empty()).rows, []);
+  });
+
+  for (const mode of ['insert', 'update']) test(`same-name shops can ${mode} together but manual deletion still waits`, async () => {
+    const first = await shop(), second = await shop();
+    const repository = new ProductsRepository(db);
+    if (mode === 'update') await upsert([row(first.id, 'shared-new'), row(second.id, 'shared-new')]);
+    const snapshot = (id: bigint) => prepareCrawlSnapshot([row(id, 'shared-new', { description: 'updated' })]);
+    await db.transaction().execute(async owner => {
+      const saved = await repository.persistCrawlSnapshot(owner, first.id, snapshot(first.id), new Set(), false);
+      await db.transaction().execute(async peer => {
+        await sql`set local lock_timeout='500ms'`.execute(peer);
+        await repository.persistCrawlSnapshot(peer, second.id, snapshot(second.id), new Set(), false);
+        const lock = await sql<{ acquired: boolean }>`select pg_try_advisory_xact_lock(
+          hashtextextended('product-name:product shared-new',0)) as acquired`.execute(peer);
+        assert.equal(lock.rows[0]!.acquired, false);
+      });
+      assert.equal(saved.changedProducts.length, 1);
+    });
+  });
+
+  for (const sameName of [true, false]) test(`concurrent first import requires the locked name: ${sameName}`, async () => {
+    const { id: shopId } = await shop();
+    const anchor = row(shopId, 'anchor');
+    const input = row(shopId, 'concurrent');
+    await upsert([anchor]);
+    let imported = false;
+    const concurrent = db.withPlugin({
+      transformQuery: args => args.node,
+      async transformResult(args) {
+        if (!imported && args.result.rows.some(product => 'blocked' in product)) {
+          imported = true;
+          await upsert([{ ...input, name: sameName ? input.name : 'Different' }]);
+        }
+        return args.result;
+      },
+    });
+    const crawl = concurrent.transaction().execute(tx => new ProductsRepository(db).persistCrawlSnapshot(tx,
+      shopId, prepareCrawlSnapshot([anchor, input]), new Set(), false));
+    if (sameName) assert.deepEqual((await crawl).changedProducts, []);
+    else await assert.rejects(crawl, { code: 'PRODUCT_NAME_CHANGED' });
+    assert.equal(imported, true);
   });
 
   test('a concurrent rename invalidates the snapshot before metadata can overwrite it', async () => {

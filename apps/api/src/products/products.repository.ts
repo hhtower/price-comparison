@@ -10,7 +10,7 @@ import { recordManualDecisions, recordSourceChangeReuse, suppressManualDecisionT
 import { jsonb, type DatabaseSchema, type JsonValue, type ProductTable } from '../database/types.js';
 import { bumpCatalogVersion, recordCandidateCatalogChanges } from '../catalog/catalog-version.repository.js';
 import { DomainConflictError, DomainNotFoundError } from '../common/errors.js';
-import { hasBlockingProductNameDeletion, lockProductRowNames, propagateDeletedProductNames, restoreCrawlerProducts, softDeleteProductNames } from './product-name-deletion.js';
+import { hasBlockingProductNameDeletion, lockProductNameWrites, lockProductRowNames, propagateDeletedProductNames, restoreCrawlerProducts, softDeleteProductNames } from './product-name-deletion.js';
 import { buildExtractionPayload } from '../ai/adaptive-batching.js';
 import { buildCanonicalStandardKey } from '../standardization/canonical-key.js';
 import { IDENTITY_POLICY_VERSION, identityEvidenceConflict, isValidCatalogIdentity } from '../standardization/identity-policy.js';
@@ -28,6 +28,7 @@ import {
 } from '../standardization/fingerprint.js';
 
 export type Product = Selectable<ProductTable>;
+type LockedSnapshot = ReadonlyMap<string, Pick<Product, 'id' | 'name' | 'deleted_at'>>;
 
 const orderBlocksRestore = sql<boolean>`p.deletion_source = 'order_blocked' or catalog_order_blocked(p)`.as('orderBlocked');
 const orderBlockedMessage = '禁购商品需重新采集确认后恢复';
@@ -166,7 +167,8 @@ export class ProductsRepository {
         sql<boolean>`external_id = any(${[...snapshot.keys(), ...blocked]}::text[])`])).execute();
     const stable = new Map<bigint, string>();
     const touched = new Set(snapshot.keys());
-    const locked: bigint[] = [], retired: bigint[] = [], missing: bigint[] = [];
+    const structural = new Map<string, typeof prior[number]>();
+    const retired: bigint[] = [], missing: bigint[] = [];
     for (const row of prior) {
       const expected = snapshot.get(row.external_id);
       if (expected && !row.deleted_at && !row.blocked && !blocked.has(row.external_id)
@@ -174,13 +176,17 @@ export class ProductsRepository {
         stable.set(row.id, row.external_id);
         touched.delete(row.external_id);
       } else {
-        locked.push(row.id);
+        if (row.deleted_at && !expected) continue;
+        structural.set(productMapKey(shopId, row.external_id), row);
         if (blocked.has(row.external_id)) retired.push(row.id);
         else if (!expected && !partial && !row.deleted_at) missing.push(row.id);
       }
     }
     const changed = [...touched].map(key => snapshot.get(key)!);
-    await lockProductRowNames(transaction, locked, changed.flatMap(row => [row.input.name, row.normalized.name]));
+    const previous = [...structural.values()];
+    const shared = !retired.length && !missing.length && previous.every(row => !row.deleted_at);
+    await lockProductNameWrites(transaction, [...previous.map(row => row.name),
+      ...changed.flatMap(row => [row.input.name, row.normalized.name])], shared);
     await softDeleteProductNames(transaction, retired, 'order_blocked');
     const productIds = new Map<string, bigint>();
     if (stable.size) {
@@ -202,28 +208,33 @@ export class ProductsRepository {
       }
       await writeFetchedUpdates(transaction, updates);
     }
-    const changes = await this.upsertFetchedProducts(transaction, changed.map(row => row.input));
+    const changes = await this.writeFetchedProducts(transaction, changed.map(row => row.input), structural);
     await softDeleteProductNames(transaction, missing, 'crawler_missing');
     for (const [key, id] of changes.productIds) productIds.set(key, id);
     return { productIds, changedProducts: changes.changedProducts, restoredProducts: changes.restoredProducts };
   }
 
-  async upsertFetchedProducts(
+  upsertFetchedProducts(transaction: Kysely<DatabaseSchema>, rows: readonly FetchedProduct[]): Promise<FetchChangeSet> {
+    return this.writeFetchedProducts(transaction, rows);
+  }
+
+  private async writeFetchedProducts(
     transaction: Kysely<DatabaseSchema>,
     rows: readonly FetchedProduct[],
+    locked?: LockedSnapshot,
   ): Promise<FetchChangeSet> {
     if (rows.length === 0) return { changedProducts: [], unchangedProducts: [], quoteOnlyProducts: [], restoredProducts: [], productIds: new Map() };
     const rowsByKey = new Map(rows.map(row => [productMapKey(row.shopId, row.externalId), row]));
     if (rowsByKey.size !== rows.length) throw new Error('duplicate product key in snapshot');
     const orderedRows = [...rowsByKey.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
       .map(([, row]) => row);
-    const { created, existing } = await prepareBatch(transaction, orderedRows);
+    const { created, existing } = await prepareBatch(transaction, orderedRows, locked);
     const ids = new Map<string, bigint>();
     const changedProducts: bigint[] = [];
     const unchangedProducts: bigint[] = [];
     const quoteOnlyProducts: bigint[] = [];
     const invalidated: Product[] = [];
-    const existingIds = [...existing.values()].map(row => row.id);
+    const existingIds = locked ? [] : [...existing.values()].map(row => row.id);
     const latestOffers = new Map<bigint, { price: string; stock_available: boolean }>();
     for (let start = 0; start < existingIds.length; start += 500) {
       const offers = await transaction.selectFrom('offers')
@@ -246,7 +257,7 @@ export class ProductsRepository {
       const id = previous.id;
       const changed = previous.content_fingerprint !== evidence.fingerprint;
       const current = latestOffers.get(id);
-      const quoteChanged = (row.price !== undefined || row.stockAvailable !== undefined)
+      const quoteChanged = !locked && (row.price !== undefined || row.stockAvailable !== undefined)
         && (!current || (row.price !== undefined && String(current.price) !== String(row.price))
           || (row.stockAvailable !== undefined && current.stock_available !== row.stockAvailable));
       if (changed) {
@@ -554,25 +565,40 @@ export class ProductsRepository {
 
 type WrittenProduct = Pick<Product, 'id' | 'shop_id' | 'external_id' | 'deleted_at' | 'content_fingerprint' | 'content_version'>;
 
-async function prepareBatch(transaction: Kysely<DatabaseSchema>, input: readonly ProductUpsert[]) {
+async function prepareBatch(transaction: Kysely<DatabaseSchema>, input: readonly ProductUpsert[], locked?: LockedSnapshot) {
   const matching = (items: readonly ProductUpsert[]) => transaction.selectFrom('products').where(sql<boolean>`
     (shop_id, external_id) in (select * from unnest(${items.map(item => item.shopId)}::bigint[],
       ${items.map(item => item.externalId)}::text[]))`);
-  const prior = await matching(input).select('id').execute();
-  await lockProductRowNames(transaction, prior.map(row => row.id), input.map(row => row.name));
+  if (!locked) {
+    const prior = await matching(input).select('id').execute();
+    await lockProductRowNames(transaction, prior.map(row => row.id), input.map(row => row.name));
+  }
+  const inserting = locked ? input.filter(row => !locked.has(productMapKey(row.shopId, row.externalId))) : input;
   const created = new Map<string, WrittenProduct>();
-  for (let start = 0; start < input.length; start += 500) {
-    const rows = await upsertRows(transaction, input.slice(start, start + 500), true);
+  for (let start = 0; start < inserting.length; start += 500) {
+    const rows = await upsertRows(transaction, inserting.slice(start, start + 500), true);
     for (const row of rows) created.set(productMapKey(row.shop_id, row.external_id), row);
   }
   const updating = input.filter(item => !created.has(productMapKey(item.shopId, item.externalId)));
   const existing = new Map<string, Product>();
   if (updating.length) {
+    const concurrent = locked && inserting.length > created.size
+      ? new Map(inserting.map(item => [productMapKey(item.shopId, item.externalId), item.name])) : undefined;
     const conflicts = matching(updating);
-    const committed = await conflicts.select('id').execute();
-    await lockProductRowNames(transaction, committed.map(row => row.id));
+    if (!locked) {
+      const committed = await conflicts.select('id').execute();
+      await lockProductRowNames(transaction, committed.map(row => row.id));
+    }
     const rows = await conflicts.selectAll().orderBy('id').forNoKeyUpdate().execute();
-    for (const row of rows) existing.set(productMapKey(row.shop_id, row.external_id), row);
+    for (const row of rows) {
+      const key = productMapKey(row.shop_id, row.external_id);
+      const prior = locked?.get(key);
+      if (locked && (prior ? prior.id !== row.id || prior.name !== row.name || !!prior.deleted_at !== !!row.deleted_at
+        : row.deleted_at || concurrent?.get(key) !== row.name)) {
+        throw new DomainConflictError('PRODUCT_NAME_CHANGED', '商品状态刚刚发生变化，请重试');
+      }
+      existing.set(key, row);
+    }
     if (existing.size !== updating.length) throw new Error('database returned incomplete product batch');
   }
   return { created, existing, updating };

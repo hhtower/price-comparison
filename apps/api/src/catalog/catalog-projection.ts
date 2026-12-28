@@ -1,4 +1,4 @@
-import { sql, type Kysely } from 'kysely';
+import { sql, type Kysely, type RawBuilder } from 'kysely';
 import type { DatabaseSchema } from '../database/types.js';
 import { createTextReviewAccumulator, prepareTextReview, type ProductReviewRow } from '../shops/shop-text-review.js';
 import { readShopRating } from '../shops/shop-rating.js';
@@ -14,6 +14,24 @@ export async function publishNextCatalogChange(database: Kysely<DatabaseSchema>,
 
 export type CatalogQueue = 'products' | 'ratings';
 
+function refreshTotals(table: 'catalog_read_shop_totals' | 'catalog_read_membership_totals', scope: RawBuilder<unknown>,
+  totals: RawBuilder<unknown>) {
+  const membership = table === 'catalog_read_membership_totals';
+  const keys = ['standard_product_id', 'shop_id', 'currency', ...(membership ? ['membership_kind'] : [])];
+  const fields = ['min_price', ...(membership ? ['max_price'] : []), 'latest_captured_at', 'product_count', 'winner_id',
+    ...(membership ? [] : ['membership_policy_version']), 'sales_winner_id', 'sales_count', 'sales_price'];
+  const columns = sql.join([...keys, ...fields].map(name => sql.id(name)));
+  const values = (alias: string) => sql.join(fields.map(field => sql.id(alias, field)));
+  return sql`with fresh(${columns}) as materialized (${totals}), removed as (
+      delete from ${sql.id(table)} as saved where ${scope} and not exists (
+        select 1 from fresh where ${sql.join(keys.map(key => sql`${sql.id('fresh', key)} = ${sql.id('saved', key)}`), sql` and `)}
+      )
+    ) insert into ${sql.id(table)} as saved (${columns}) select * from fresh
+    on conflict (${sql.join(keys.map(key => sql.id(key)))}) do update
+      set (${sql.join(fields.map(field => sql.id(field)))}) = (${values('excluded')})
+      where (${values('saved')}) is distinct from (${values('excluded')})`;
+}
+
 export async function publishCatalogBatch(database: Kysely<DatabaseSchema>, queue: CatalogQueue, now = Date.now(),
   standardProductId?: bigint): Promise<boolean> {
   const ratings = queue === 'ratings';
@@ -25,7 +43,7 @@ export async function publishCatalogBatch(database: Kysely<DatabaseSchema>, queu
       select shop_id, standard_product_id from catalog_projection_changes
       where ${ratings ? sql`shop_id is not null` : sql`shop_id is null`}
       ${standardProductId === undefined ? sql`` : sql`and standard_product_id = ${standardProductId}`}
-      order by id limit 32`.execute(tx)).rows;
+      order by id limit ${ratings ? 32 : 128}`.execute(tx)).rows;
     let change = pending[0];
     if (!ratings && (!change || change.standard_product_id === null)) {
       const missing = (await sql<{ standard_product_id: bigint }>`select standard_product_id
@@ -39,8 +57,12 @@ export async function publishCatalogBatch(database: Kysely<DatabaseSchema>, queu
       }
     }
     if (!change) return false;
-    const ids = new Set(pending.map(row => row.standard_product_id).filter(id => id !== null));
+    const ids = new Set<bigint>();
     if (change.standard_product_id !== null) ids.add(change.standard_product_id);
+    for (const row of pending) {
+      if (row.standard_product_id !== null) ids.add(row.standard_product_id);
+      if (ids.size === 32) break;
+    }
     const standards = sql`any(${[...ids].map(String)}::bigint[])`;
     const shopIds = [...new Set(pending.flatMap(row => row.shop_id === null ? [] : [row.shop_id]))].slice(0, 8);
     const predicate = change.shop_id !== null ? sql`shop_id = any(${shopIds.map(String)}::bigint[])`
@@ -83,21 +105,15 @@ export async function publishCatalogBatch(database: Kysely<DatabaseSchema>, queu
       const scope = sql`standard_product_id = ${standards} and (
         standard_product_id in (select standard_product_id from catalog_projection_changes where ${predicate} and affected_shop_id is null)
         or (standard_product_id, shop_id) in (select standard_product_id, affected_shop_id from catalog_projection_changes where ${predicate}))`;
-      await sql`delete from catalog_read_shop_totals where ${scope}`.execute(tx);
-      await sql`insert into catalog_read_shop_totals
-          (standard_product_id, shop_id, currency, min_price, latest_captured_at, product_count, winner_id,
-            membership_policy_version, sales_winner_id, sales_count, sales_price)
+      await refreshTotals('catalog_read_shop_totals', scope, sql`
         select standard_product_id, shop_id, currency, min(price), max(captured_at), count(*)::int,
           (array_agg(product_id order by price, product_id))[1], ${membershipGroupingVersion()},
           (array_agg(product_id order by sold_count desc nulls last, price, product_id))[1],
           (array_agg(sold_count order by sold_count desc nulls last, price, product_id))[1],
           (array_agg(price order by sold_count desc nulls last, price, product_id))[1]
         from catalog_read_offer_prices where ${scope} and available
-        group by standard_product_id, shop_id, currency`.execute(tx);
-      await sql`delete from catalog_read_membership_totals where ${scope}`.execute(tx);
-      await sql`insert into catalog_read_membership_totals
-          (standard_product_id, shop_id, currency, membership_kind, min_price, max_price,
-            latest_captured_at, product_count, winner_id, sales_winner_id, sales_count, sales_price)
+        group by standard_product_id, shop_id, currency`).execute(tx);
+      await refreshTotals('catalog_read_membership_totals', scope, sql`
         select r.standard_product_id, r.shop_id, r.currency, coalesce(grouped.kind, 'unclassified'),
           min(r.price), max(r.price), max(r.captured_at), count(*)::int,
           (array_agg(r.product_id order by r.price nulls last,
@@ -113,7 +129,7 @@ export async function publishCatalogBatch(database: Kysely<DatabaseSchema>, queu
         where ${scope} and r.available
           and (grouped.kind is not null or (select ${failedMembershipFeatures()}
             from products p join shops sh on sh.id = p.shop_id where p.id = r.product_id))
-        group by r.standard_product_id, r.shop_id, r.currency, grouped.kind`.execute(tx);
+        group by r.standard_product_id, r.shop_id, r.currency, grouped.kind`).execute(tx);
     } else {
       await sql`update catalog_coverage set shop_count = (select count(*) from shops),
         product_count = (select count(*) from products) where id = 1`.execute(tx);
