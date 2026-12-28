@@ -6,20 +6,28 @@ import { failedMembershipFeatures, membershipGroupKind } from '../standardizatio
 import { catalogFeature } from './google-mail.js';
 import { MEMBERSHIP_POLICY_VERSION, membershipGroupingVersion, type MembershipKind } from '@price-comparison/catalog/membership-policy';
 
-/** Runs only in the catalog worker; readers never prepare missing results. */
 export async function publishNextCatalogChange(database: Kysely<DatabaseSchema>, now = Date.now(),
-  standardProductId?: bigint, oldestFirst = false): Promise<boolean> {
+  standardProductId?: bigint): Promise<boolean> {
+  if (await publishCatalogBatch(database, 'products', now, standardProductId)) return true;
+  return standardProductId === undefined && publishCatalogBatch(database, 'ratings', now);
+}
+
+export type CatalogQueue = 'products' | 'ratings';
+
+export async function publishCatalogBatch(database: Kysely<DatabaseSchema>, queue: CatalogQueue, now = Date.now(),
+  standardProductId?: bigint): Promise<boolean> {
+  const ratings = queue === 'ratings';
   return database.transaction().setIsolationLevel('repeatable read').execute(async tx => {
     const lock = await sql<{ acquired: boolean }>`select pg_try_advisory_xact_lock(
-      hashtext(current_schema()), hashtext('catalog-projection')) as acquired`.execute(tx);
+      hashtext(current_schema()), hashtext(${ratings ? 'catalog-shop-ratings' : 'catalog-projection'})) as acquired`.execute(tx);
     if (!lock.rows[0]!.acquired) return false;
-    // Publish browsing results before optional scores so initial backfills do not hide the catalog.
     const pending = (await sql<{ shop_id: bigint | null; standard_product_id: bigint | null }>`
       select shop_id, standard_product_id from catalog_projection_changes
-      ${standardProductId === undefined ? sql`` : sql`where standard_product_id = ${standardProductId}`}
-      order by ${oldestFirst ? sql`` : sql`(shop_id is not null),`} id limit 32`.execute(tx)).rows;
+      where ${ratings ? sql`shop_id is not null` : sql`shop_id is null`}
+      ${standardProductId === undefined ? sql`` : sql`and standard_product_id = ${standardProductId}`}
+      order by id limit 32`.execute(tx)).rows;
     let change = pending[0];
-    if (!change || change.standard_product_id === null) {
+    if (!ratings && (!change || change.standard_product_id === null)) {
       const missing = (await sql<{ standard_product_id: bigint }>`select standard_product_id
         from catalog_read_shop_totals where (membership_policy_version is distinct from ${membershipGroupingVersion()}
           or sales_winner_id is null)
@@ -69,7 +77,8 @@ export async function publishNextCatalogChange(database: Kysely<DatabaseSchema>,
       });
       if (ratings.length) await sql`insert into catalog_shop_ratings (shop_id, score, details, computed_at)
         values ${sql.join(ratings)} on conflict (shop_id) do update set score = excluded.score, details = excluded.details,
-          computed_at = excluded.computed_at`.execute(tx);
+          computed_at = excluded.computed_at
+        where (catalog_shop_ratings.score, catalog_shop_ratings.details) is distinct from (excluded.score, excluded.details)`.execute(tx);
     } else if (change.standard_product_id !== null) {
       const scope = sql`standard_product_id = ${standards} and (
         standard_product_id in (select standard_product_id from catalog_projection_changes where ${predicate} and affected_shop_id is null)

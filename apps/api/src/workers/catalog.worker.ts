@@ -5,23 +5,26 @@ import { resolve } from 'node:path';
 import { Kysely, PostgresDialect } from 'kysely';
 import { createPostgresPool } from '../database/database.providers.js';
 import type { DatabaseSchema } from '../database/types.js';
-import { publishNextCatalogChange } from '../catalog/catalog-projection.js';
+import { publishCatalogBatch, type CatalogQueue } from '../catalog/catalog-projection.js';
 
-export async function runCatalogWorker(publish: (oldestFirst: boolean) => Promise<boolean>, signal: AbortSignal,
+export async function runCatalogWorker(publish: (queue: CatalogQueue) => Promise<boolean>, signal: AbortSignal,
   logger: Pick<Console, 'error'> = console): Promise<void> {
-  let published = 0;
-  while (!signal.aborted) {
-    let delay = 1000;
-    try {
-      if (await publish(published % 4 === 3)) {
-        published++;
-        continue;
+  await Promise.all([drain('products'), drain('ratings')]);
+
+  async function drain(queue: CatalogQueue) {
+    while (!signal.aborted) {
+      let delay = 1000;
+      try {
+        if (await publish(queue)) continue;
+      } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === '40001') delay = 100;
+        else {
+          logger.error(queue === 'products' ? 'catalog.projection_failed' : 'catalog.rating_failed');
+          delay = 5000;
+        }
       }
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === '40001') delay = 100;
-      else { logger.error('catalog.projection_failed'); delay = 5000; }
+      await setTimeout(delay, undefined, { signal }).catch(error => { if (!signal.aborted) throw error; });
     }
-    await setTimeout(delay, undefined, { signal }).catch(error => { if (!signal.aborted) throw error; });
   }
 }
 
@@ -31,7 +34,7 @@ async function main() {
   const stop = () => controller.abort();
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
-  try { await runCatalogWorker(oldestFirst => publishNextCatalogChange(database, Date.now(), undefined, oldestFirst), controller.signal); }
+  try { await runCatalogWorker(queue => publishCatalogBatch(database, queue), controller.signal); }
   finally { await database.destroy(); }
 }
 

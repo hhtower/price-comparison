@@ -259,6 +259,21 @@ describe('shop protocol approval and complete snapshots', () => {
     return shop;
   }
 
+  test('complete crawls only record sales inputs and unchanged snapshots do not queue ratings', async () => {
+    const shop = await crawlBoundShop();
+    const read = () => database.selectFrom('shops').select(['rating_revision', 'shop_rating', 'rating_manifest'])
+      .where('id', '=', shop.id).executeTakeFirstOrThrow();
+    const before = await read();
+    await sql`delete from catalog_projection_changes where shop_id = ${shop.id}`.execute(database);
+    await crawlBoundShop();
+    assert.deepEqual(await read(), before);
+    assert.equal((await sql`select id from catalog_projection_changes where shop_id = ${shop.id}`.execute(database)).rows.length, 0);
+    assert.doesNotMatch(JSON.stringify(before.shop_rating), /"score":/);
+    await crawlBoundShop(async () => Response.json(feedPage({ items: [feedItem({ sales: 12 })] })));
+    assert.equal((await read()).rating_revision, before.rating_revision + 1n);
+    assert.equal((await sql`select id from catalog_projection_changes where shop_id = ${shop.id}`.execute(database)).rows.length, 1);
+  });
+
   test('quote-only snapshots do not rewrite products or wait on another shop’s name lock', async () => {
     const read = () => database.selectFrom('products').select(['id', 'name', sql<string>`xmin::text`.as('version')]).executeTakeFirstOrThrow();
     await crawlBoundShop();

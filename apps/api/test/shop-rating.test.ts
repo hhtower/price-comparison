@@ -142,6 +142,20 @@ test('product evidence is source-bound, preserves prior facts on partial crawls 
   assert.equal(readShopRating(state, source, 999).score, null);
 });
 
+test('deferred sales inputs preserve pricing, missing counters and legacy scores', () => {
+  const products = [{ externalId: 'a', price: '100', soldCount: 100 }, { externalId: 'b', price: '20' }];
+  const samples = rating.captureProductSales(source.protocol, products);
+  assert.deepEqual(samples, [[100, 100], null]);
+  const state = mergeShopObservation(null, source, null, 1000, samples);
+  const legacy = mergeShopObservation(null, source, null, 1000, rating.summarizeProductSales(source.protocol, products));
+  assert.deepEqual(readShopRating(state, source, 1000), readShopRating(legacy, source, 1000));
+  assert.equal(readShopRating(state, source, 1000).score, '3.33');
+  assert.deepEqual(mergeShopObservation(state, source, null, 2000, rating.captureProductSales(source.protocol, products.reverse())), state);
+  for (const invalid of [[], [[1]], [[0, -1]], [['0', 1]], [[1, 2, 3]]]) {
+    assert.equal(readShopRating({ ...state, productSales: { value: invalid, observedAt: 1000 } }, source, 1000).score, null);
+  }
+});
+
 test('unknown product counters do not create a zero-rated shop and invalid aggregate evidence is rejected', () => {
   const unknown = mergeShopObservation(null, source, null, 1000, { total: 10, observed: 0, score: 0 });
   assert.equal(readShopRating(unknown, source, 1000).score, null);

@@ -18,7 +18,7 @@ import { tagValueKey, type PurchaseTag, PURCHASE_ATTRIBUTE_DEFINITIONS } from '@
 import { defaultQuotePolicy } from '../src/catalog/quote-policy.js';
 import { mergeShopObservation, summarizeProductSales } from '../src/shops/shop-rating.js';
 import { up as upgradeShopSalesRating, down as downgradeShopSalesRating } from '../src/database/migrations/073_shop_product_sales_rating_20261203.js';
-import { publishNextCatalogChange } from '../src/catalog/catalog-projection.js';
+import { publishCatalogBatch, publishNextCatalogChange } from '../src/catalog/catalog-projection.js';
 import * as catalogScope from '../src/database/migrations/104_catalog_change_scope_20261227.js';
 import { up as addAntigravityAccount } from '../src/database/migrations/084_antigravity_account_20261216.js';
 import { up as projectClients, down as restoreClients } from '../src/database/migrations/087_client_evidence_20261217.js';
@@ -752,10 +752,29 @@ describe('catalog SQL read model', () => {
     await sql`delete from catalog_shop_ratings`.execute(database);
     await sql`insert into catalog_projection_changes (shop_id) values (${shopOne}), (${shopOne}), (${other.id})`.execute(database);
     await sql`insert into catalog_projection_changes (standard_product_id) values (${standardOne})`.execute(database);
-    assert.ok(await publishNextCatalogChange(database, Date.now(), undefined, true));
+    assert.ok(await publishCatalogBatch(database, 'ratings'));
     assert.equal((await sql`select * from catalog_shop_ratings`.execute(database)).rows.length, 2);
     assert.deepEqual((await sql`select standard_product_id from catalog_projection_changes`.execute(database)).rows,
       [{ standard_product_id: standardOne }]);
+  });
+
+  test('rating and product publishers have separate locks and only acknowledge their own events', async () => {
+    await publishChanges();
+    for (const queue of ['ratings', 'products'] as const) {
+      await sql`insert into catalog_projection_changes (shop_id) values (${shopOne})`.execute(database);
+      await sql`insert into catalog_projection_changes (standard_product_id) values (${standardOne})`.execute(database);
+      await database.transaction().execute(async blocker => {
+        const key = queue === 'ratings' ? 'catalog-shop-ratings' : 'catalog-projection';
+        await sql`select pg_advisory_xact_lock(hashtext(current_schema()), hashtext(${key}))`.execute(blocker);
+        assert.equal(await publishCatalogBatch(database, queue), false);
+        const available = queue === 'ratings' ? 'products' : 'ratings';
+        assert.equal(await publishCatalogBatch(database, available), true);
+        assert.equal(await publishCatalogBatch(database, available), false);
+        assert.deepEqual((await sql`select shop_id from catalog_projection_changes`.execute(database)).rows,
+          [{ shop_id: queue === 'ratings' ? shopOne : null }]);
+      });
+      assert.equal(await publishCatalogBatch(database, queue), true);
+    }
   });
 
   test('initial catalog publication does not wait for the shop rating backlog', async () => {

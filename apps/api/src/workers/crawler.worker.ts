@@ -13,7 +13,6 @@ import { MetricsService } from '../observability/metrics.js';
 import { StructuredLogger } from '../observability/request-context.js';
 import { refreshAdapter } from '../shops/refresh-source.js';
 import { purchaseEvidence } from '../platforms/settlement.js';
-import { buildRatingManifest } from '../platforms/source-evidence.js';
 import { prepareCrawlSnapshot, ProductsRepository } from '../products/products.repository.js';
 import type { Kysely, Transaction } from 'kysely';
 import type { DatabaseSchema } from '../database/types.js';
@@ -32,7 +31,7 @@ import { ShopsRepository, type Shop } from '../shops/shops.repository.js';
 import { CrawlRunMetrics } from '../crawler/run-metrics.js';
 import { cancelledFetch, crawlClaim, settlementReport, settlementError as describeSettlementError } from '../crawler/crawl-report.js';
 import { DatabaseRedirectOrigins } from '../crawler/redirect-origins.js';
-import { mergeShopObservation, summarizeProductSales } from '../shops/shop-rating.js';
+import { prepareShopEvidence } from '../shops/shop-rating.js';
 
 type WorkerFactoryOptions = Omit<Partial<WorkerRuntimeOptions>, 'service' | 'kind'>;
 
@@ -88,7 +87,6 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
       listStarted = performance.now();
       const { completeList, listings: crawled = completeList, blocked, outcomes, partialList = false, listError, shopObservation, offerPolicy, refresh } =
         await (deps.collect ? deps.collect(context) : collectCatalog(context, deps));
-      const manifest = partialList ? null : buildRatingManifest(shop, adapter.id, completeList, Date.now());
       metrics.data.durations.list += Math.round(performance.now() - listStarted);
       listFinished = true;
       signal.throwIfAborted();
@@ -99,6 +97,8 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
         sourceData: { ...purchaseEvidence(adapter, item), ...(item.ratingText ? { ratingText: item.ratingText } : {}) },
         normalizedKey: String(item.name).trim().toLowerCase(), url: String(item.url), imageUrl: item.imageUrl ?? undefined, price: String(item.price), stockAvailable: item.inStock }));
       const snapshot = prepareCrawlSnapshot(inputs);
+      const evidence = partialList || listError ? null
+        : prepareShopEvidence(shop, adapter.id, completeList, shopObservation ?? null, Date.now());
       transactionStarted = performance.now();
       await database.transaction().execute(async (transaction) => {
         await assertCurrentCrawl(transaction, job, shop);
@@ -143,11 +143,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
           await shops.markFetchFailed(shopId, listError.message, undefined, undefined, transaction);
           metrics.data.listFailed++;
         } else {
-          await transaction.updateTable('shops').set({
-            rating_manifest: jsonb(manifest),
-            shop_rating: jsonb(mergeShopObservation(shop.shop_rating, shop, shopObservation ?? null, Date.now(),
-              partialList ? undefined : summarizeProductSales(adapter.id, completeList))),
-          }).where('id', '=', shopId).execute();
+          if (evidence) await transaction.updateTable('shops').set(evidence).where('id', '=', shopId).execute();
           await shops.markFetchSucceeded(shopId, jitteredIntervalMs(deps.targetIntervalMs ?? DEFAULT_CRAWLER_TARGET_INTERVAL_MS), transaction);
           metrics.data.listSucceeded++;
         }

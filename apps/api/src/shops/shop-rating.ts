@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import type { JsonValue } from '../database/types.js';
+import { isDeepStrictEqual } from 'node:util';
+import { jsonb, type JsonValue } from '../database/types.js';
 import type { CrawlProduct } from '../platforms/index.js';
-import { sourceListingId } from '../platforms/source-evidence.js';
+import { buildRatingManifest, sourceListingId } from '../platforms/source-evidence.js';
 
 export const SHOP_RATING_POLICY_ID = 'shop-public-information-score-v3';
 const DOMAINS = [['L1', 'L2', 'L3'], ['R1', 'R2', 'R3'], ['A1', 'A2']];
@@ -11,6 +12,8 @@ type Deposit = { amountMinor: number | null; currency: string | null; purpose: s
 type Answers = Record<string, boolean | null>;
 type Listing = { unitId: string; answers: Answers | null; consistency: Answers | null };
 export type ProductSalesSummary = { total: number; observed: number; score: number };
+type SalesSamples = ([price: number, count: number] | null)[];
+type SalesEvidence = SalesSamples | ProductSalesSummary;
 export type RatingInput = { deposit: Deposit; volume: number | null; productSales: ProductSalesSummary | null; listings: Listing[] | null };
 type Source = { url: string; protocol: string | null };
 export type ShopObservation = { deposit: Deposit | null; volume: number | null; counterDefinition: string; observedAt: string };
@@ -19,7 +22,7 @@ type RatingState = {
   shopObservedAt?: number;
   deposit: { value: Deposit; observedAt: number } | null;
   volume: { value: number; observedAt: number; definition: string; evidence: string } | null;
-  productSales: { value: ProductSalesSummary; observedAt: number } | null;
+  productSales: { value: SalesEvidence; observedAt: number } | null;
 };
 
 const integer = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -49,9 +52,15 @@ function checkProductSales(value: unknown): asserts value is ProductSalesSummary
   assert(value.observed !== 0 || value.score === 0);
 }
 
-/** Crawl prices are CNY; a shared counter is weighted by its cheapest captured SKU. */
-export function summarizeProductSales(protocol: string,
-  products: readonly Pick<CrawlProduct, 'externalId' | 'price' | 'soldCount'>[]): ProductSalesSummary | null {
+function checkSalesEvidence(value: unknown): asserts value is SalesEvidence {
+  if (!Array.isArray(value)) return checkProductSales(value);
+  assert(value.length > 0 && value.every(sample => sample === null || (Array.isArray(sample) && sample.length === 2
+    && Number.isFinite(sample[0]) && sample[0] >= 0 && integer(sample[1]))));
+}
+
+type SalesProduct = Pick<CrawlProduct, 'externalId' | 'price' | 'soldCount'>;
+
+export function captureProductSales(protocol: string, products: readonly SalesProduct[]): SalesSamples | null {
   const units = new Map<string, { price: number | null; count: number | null }>();
   for (const product of products) {
     const id = sourceListingId(protocol, product.externalId);
@@ -66,13 +75,25 @@ export function summarizeProductSales(protocol: string,
     } : { price, count });
   }
   if (!units.size) return null;
+  return [...units].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+    .map(([, unit]) => unit.price === null || unit.count === null ? null : [unit.price, unit.count]);
+}
+
+function salesSummary(samples: SalesEvidence): ProductSalesSummary {
+  if (!Array.isArray(samples)) return samples;
   let observed = 0, score = 0;
-  for (const [, unit] of [...units].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
-    if (unit.price === null || unit.count === null) continue;
+  for (const sample of samples) {
+    if (!sample) continue;
+    const [price, count] = sample;
     observed++;
-    score += hill(unit.count, 100) * hill(unit.price, 50) / 100;
+    score += hill(count, 100) * hill(price, 50) / 100;
   }
-  return { total: units.size, observed, score: score / units.size };
+  return { total: samples.length, observed, score: score / samples.length };
+}
+
+export function summarizeProductSales(protocol: string, products: readonly SalesProduct[]): ProductSalesSummary | null {
+  const samples = captureProductSales(protocol, products);
+  return samples && salesSummary(samples);
 }
 
 export function scoreShopRating(input: RatingInput): number {
@@ -121,7 +142,7 @@ function storedState(value: JsonValue | null, source: Source): RatingState | nul
     }
     if (value.productSales !== null) {
       assert(exact(value.productSales, ['value', 'observedAt']) && integer(value.productSales.observedAt));
-      checkProductSales(value.productSales.value);
+      checkSalesEvidence(value.productSales.value);
     }
     return value as RatingState;
   } catch { return null; }
@@ -133,7 +154,7 @@ export function needsShopObservation(previous: JsonValue | null, source: Source,
 }
 
 export function mergeShopObservation(previous: JsonValue | null, source: Source, observation: ShopObservation | null, now: number,
-  productSales?: ProductSalesSummary | null): RatingState {
+  productSales?: SalesEvidence | null): RatingState {
   assert(integer(now), 'invalid observation time');
   const observedAt = observation ? Date.parse(observation.observedAt) : now;
   assert(integer(observedAt) && observedAt <= now, 'invalid observation time');
@@ -142,7 +163,7 @@ export function mergeShopObservation(previous: JsonValue | null, source: Source,
     assert(observation.volume === null || integer(observation.volume));
     if (observation.deposit !== null) checkDeposit(observation.deposit);
   }
-  if (productSales != null) checkProductSales(productSales);
+  if (productSales != null) checkSalesEvidence(productSales);
   const old = storedState(previous, source);
   return {
     policyId: SHOP_RATING_POLICY_ID, sourceUrl: source.url, sourceProtocol: source.protocol,
@@ -151,8 +172,26 @@ export function mergeShopObservation(previous: JsonValue | null, source: Source,
     deposit: observation?.deposit?.amountMinor != null ? { value: observation.deposit, observedAt } : old?.deposit ?? null,
     volume: observation?.volume != null ? { value: observation.volume, observedAt,
       definition: observation.counterDefinition, evidence: 'public_display_unverified' } : old?.volume ?? null,
-    productSales: productSales === undefined ? old?.productSales ?? null
+    productSales: productSales === undefined || (old?.productSales && old.productSales.observedAt <= now
+      && isDeepStrictEqual(productSales, old.productSales.value)) ? old?.productSales ?? null
       : productSales === null ? null : { value: productSales, observedAt: now },
+  };
+}
+
+export function prepareShopEvidence(shop: Source & { platform: string; shop_rating: JsonValue; rating_manifest: JsonValue },
+  protocol: string, products: readonly CrawlProduct[], observation: ShopObservation | null, now: number) {
+  const previous = shop.rating_manifest;
+  const manifest = buildRatingManifest(shop, protocol, products, now);
+  const sameManifest = previous === manifest || (manifest && previous && typeof previous === 'object' && !Array.isArray(previous)
+    && typeof previous.observedAt === 'number' && Number.isSafeInteger(previous.observedAt)
+    && previous.observedAt >= 0 && previous.observedAt <= now
+    && isDeepStrictEqual(previous, { ...manifest, observedAt: previous.observedAt }));
+  const facts = mergeShopObservation(shop.shop_rating, shop, observation, now, captureProductSales(protocol, products));
+  const sameFacts = isDeepStrictEqual(shop.shop_rating, facts);
+  if (sameManifest && sameFacts) return null;
+  return {
+    rating_manifest: sameManifest ? undefined : jsonb(manifest),
+    shop_rating: sameFacts ? undefined : jsonb(facts),
   };
 }
 
@@ -169,7 +208,7 @@ export function readShopRating(value: JsonValue | null, source: Source, now: num
   const observed = (field: { observedAt: number } | null | undefined) => field != null && field.observedAt <= now;
   const deposit = observed(state?.deposit) ? state!.deposit! : null;
   const volume = observed(state?.volume) ? state!.volume! : null;
-  const productSales = observed(state?.productSales) ? state!.productSales!.value : null;
+  const productSales = observed(state?.productSales) ? salesSummary(state!.productSales!.value) : null;
   const currentText = text?.listings.length ? text : null;
   if (!deposit && !volume && !currentText && !productSales?.observed) return { score: null, nextExpiryAt: null, details: null };
   const input: RatingInput = {
