@@ -189,8 +189,9 @@ for (const upgrade of [false, true]) test(`seven-dimension read model: ${upgrade
   assert.ok(untagged.items.every(item => (item.detail?.entries ?? []).every(entry => 'tags' in entry && entry.tags.length === 0)));
   assert.equal(untagged.items[0]!.offers[0]!.settlementQuantity, 3);
   assert.ok((await sql<{ version: bigint }>`select version from catalog_cache_versions`.execute(db)).rows[0]!.version > beforeVersion);
-  assert.deepEqual((await sql`select facet_tags, product_count::int from catalog_read_facet_counts`.execute(db)).rows,
-    [{ facet_tags: '[]', product_count: 6 }]);
+  assert.deepEqual((await sql`select count(*)::int as products from catalog_product_facts where facet_tags='[]'`.execute(db)).rows,
+    [{ products: 6 }]);
+  assert.deepEqual((await sql`select facet_tags from catalog_read_facet_counts`.execute(db)).rows, []);
   t.mock.timers.tick(5000);
   assert.deepEqual((await service.getFacets({})).tagFacets, []);
   assert.ok((await service.getCatalog({})).items.every(item => item.offers.every(offer => offer.tags.length === 0)));

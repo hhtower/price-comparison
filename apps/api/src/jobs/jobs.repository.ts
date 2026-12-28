@@ -23,6 +23,7 @@ import { refreshAdapter } from '../shops/refresh-source.js';
 export type FetchAdmission = (shop: Pick<Shop, 'url' | 'protocol'>, adapter: PlatformAdapter) => boolean | number;
 export interface FetchPolicy {
   claimLimit?(): number;
+  writing?(token: string): boolean;
   readPausedHosts?(): Promise<ReadonlyMap<string, number>>;
   fields?: typeof fetchFields;
   select?: typeof selectFetchTasks;
@@ -61,11 +62,12 @@ async function fetchClaimIds(transaction: Transaction<DatabaseSchema>, limit: nu
   // Separate statement: READ COMMITTED must refresh its snapshot after the lock wait.
   // ponytail: serialize short fetch admission only; partition locks if claim throughput becomes limiting.
   await sql`select pg_advisory_xact_lock(hashtext('crawler.fetch.claim'), 0)`.execute(transaction);
-  const running = (await sql<{ shop_id: bigint; task_type: string; url: string }>`
-    select q.shop_id, q.task_type, s.url
+  const leases = (await sql<{ shop_id: bigint; task_type: string; url: string; claim_token: string }>`
+    select q.shop_id, q.task_type, s.url, q.claim_token
     from fetch_runs q join shops s on s.id = q.shop_id
     where q.status = 'running' and q.lease_until > now()
   `.execute(transaction)).rows;
+  const running = leases.filter(row => !policy?.writing?.(row.claim_token));
   const remaining = Math.min(limit, (policy?.claimLimit?.() ?? Infinity) - running.length);
   if (!Number.isSafeInteger(remaining) || remaining < 1) return [];
   const obsolete: bigint[] = [];

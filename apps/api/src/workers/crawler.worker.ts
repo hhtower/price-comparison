@@ -92,7 +92,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
       listFinished = true;
       signal.throwIfAborted();
       const capturedAt = new Date();
-      releaseWrite = await deps.acquireWrite?.(crawled.length, signal);
+      releaseWrite = await deps.acquireWrite?.(crawled.length, signal, String(job.row.claim_token));
       signal.throwIfAborted();
       const report = settlementReport(outcomes.values(), listError ? 'partial' : 'succeeded');
       const settlementError = describeSettlementError(report);
@@ -103,27 +103,25 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
       const snapshot = prepareCrawlSnapshot(inputs);
       const evidence = partialList || listError ? null
         : prepareShopEvidence(shop, adapter.id, completeList, shopObservation ?? null, Date.now());
-      transactionStarted = performance.now();
-      await database.transaction().execute(async (transaction) => {
+      const offers = crawled.map(item => {
+        const policy = offerPolicy?.(item, outcomes);
+        return {
+          idempotency_key: `${shopId}:${item.externalId}`,
+          price: String(item.price).replace(/,/g, ''), currency: 'CNY', captured_at: capturedAt,
+          is_stale: false, stock_available: item.inStock === true,
+          stock_quantity: item.stockQuantity != null && Number.isSafeInteger(item.stockQuantity) && item.stockQuantity >= 0 ? item.stockQuantity : null,
+          sold_count: item.soldCount != null && Number.isSafeInteger(item.soldCount) && item.soldCount >= 0 ? item.soldCount : null,
+          settlement_price: item.settlement?.price ?? null, settlement_verified_at: item.settlement?.verifiedAt ?? null,
+          settlement_payment_method: item.settlement?.paymentMethod ?? null, settlement_kind: item.settlement?.kind ?? 'verified',
+          settlement_quantity: item.settlement?.quantity ?? null, settlement_total_amount: item.settlement?.totalAmount ?? null,
+          settlement_refresh_at: policy?.settlementRefreshAt ?? null, preserveSettlement: policy?.preserveSettlement,
+        };
+      });
+      await publishSnapshot(database, offers, signal, async (transaction, source) => {
+        transactionStarted = performance.now();
         await assertCurrentCrawl(transaction, job, shop);
         const changes = await products.persistCrawlSnapshot(transaction, shopId, snapshot, blocked, partialList);
-        const offersInput = crawled.map(item => ({
-          idempotencyKey: `${shopId}:${item.externalId}`,
-          productId: changes.productIds.get(`${shopId}:${item.externalId}`)!,
-          price: String(item.price).replace(/,/g, ''),
-          capturedAt,
-          stockAvailable: item.inStock,
-          stockQuantity: item.stockQuantity != null && Number.isSafeInteger(item.stockQuantity) && item.stockQuantity >= 0 ? item.stockQuantity : null,
-          soldCount: item.soldCount != null && Number.isSafeInteger(item.soldCount) && item.soldCount >= 0 ? item.soldCount : null,
-          settlementPrice: item.settlement?.price ?? null,
-          settlementVerifiedAt: item.settlement?.verifiedAt ?? null,
-          settlementPaymentMethod: item.settlement?.paymentMethod ?? null,
-          settlementKind: item.settlement?.kind ?? 'verified',
-          settlementQuantity: item.settlement?.quantity ?? null,
-          settlementTotalAmount: item.settlement?.totalAmount ?? null,
-          ...(offerPolicy?.(item, outcomes) ?? { settlementRefreshAt: null, preserveSettlement: false }),
-        }));
-        await insertOffersInTransaction(transaction, shopId, offersInput, partialList);
+        await insertOffersInTransaction(transaction, shopId, offers, changes.productIds, source, partialList);
         const eventProductIds = [...new Set([...changes.changedProducts, ...changes.restoredProducts])];
         const changedIds = new Set(changes.changedProducts);
         const changed = eventProductIds.length ? await transaction.selectFrom('products')
@@ -216,47 +214,53 @@ async function assertCurrentCrawl(transaction: Transaction<DatabaseSchema>, job:
   if (newer) throw new Error('crawler snapshot superseded by a newer run');
 }
 
-async function insertOffersInTransaction(transaction: Kysely<DatabaseSchema>, shopId: bigint, input: readonly {
-  idempotencyKey: string; productId: bigint; price: string; capturedAt: Date; stockAvailable: boolean;
-  stockQuantity: number | null;
-  soldCount: number | null;
-  settlementPrice: string | null; settlementVerifiedAt: string | null; settlementPaymentMethod: string | null;
-  settlementKind: 'verified' | 'estimated';
-  settlementQuantity: number | null; settlementTotalAmount: string | null;
-  settlementRefreshAt: Date | null;
-  preserveSettlement: boolean;
-}[], partialList: boolean): Promise<void> {
-  const keys = input.map((offer) => offer.idempotencyKey);
-  for (let start = 0; start < input.length; start += 500) {
-    await writeOffers(input.slice(start, start + 500));
-  }
-  if (partialList) return;
-  await transaction.updateTable('offers').set({ is_stale: true })
-    .where('product_id', 'in', transaction.selectFrom('products').select('id').where('shop_id', '=', shopId))
-    .$if(keys.length > 0, query => query.where(sql<boolean>`idempotency_key <> all(${keys}::text[])`))
-    .where('is_stale', '=', false).execute();
+const offerColumns = ['idempotency_key', 'price', 'currency', 'captured_at', 'is_stale', 'stock_available', 'stock_quantity',
+  'sold_count', 'settlement_price', 'settlement_verified_at', 'settlement_payment_method', 'settlement_kind',
+  'settlement_quantity', 'settlement_total_amount', 'settlement_refresh_at'] as const;
+const columns = sql.join(offerColumns.map(name => sql.id(name)));
 
-  async function writeOffers(batch: typeof input) {
-    const preservedIds = batch.filter(offer => offer.preserveSettlement).map(offer => String(offer.productId));
-    const estimatedIds = batch.filter(offer => offer.settlementKind === 'estimated').map(offer => String(offer.productId));
-    const preserve = sql<boolean>`offers.product_id = any(${preservedIds}::bigint[]) and offers.price = excluded.price
+async function publishSnapshot(database: Kysely<DatabaseSchema>, batch: readonly object[], signal: AbortSignal,
+  publish: (tx: Transaction<DatabaseSchema>, source: ReturnType<typeof sql>) => Promise<void>) {
+  const rows = (items: readonly object[]) => sql`jsonb_populate_recordset(null::offers, ${JSON.stringify(items)}::jsonb)`;
+  if (batch.length <= 500) {
+    const source = rows(batch);
+    return database.transaction().execute(tx => publish(tx, source));
+  }
+  await database.connection().execute(async connection => {
+    await sql`create temporary table crawl_stage as select ${columns} from offers with no data`.execute(connection);
+    try {
+      for (let start = 0; start < batch.length; start += 500) {
+        signal.throwIfAborted();
+        await sql`insert into pg_temp.crawl_stage select ${columns} from ${rows(batch.slice(start, start + 500))}`.execute(connection);
+      }
+      signal.throwIfAborted();
+      await connection.transaction().execute(async tx => {
+        await publish(tx, sql`pg_temp.crawl_stage`);
+        await sql`drop table pg_temp.crawl_stage`.execute(tx);
+      });
+    } catch (error) {
+      await sql`drop table if exists pg_temp.crawl_stage`.execute(connection);
+      throw error;
+    }
+  });
+}
+
+async function insertOffersInTransaction(transaction: Transaction<DatabaseSchema>, shopId: bigint,
+  input: readonly { idempotency_key: string; preserveSettlement?: boolean }[], ids: ReadonlyMap<string, bigint>,
+  source: ReturnType<typeof sql>, partialList: boolean): Promise<void> {
+  const keys = input.map(offer => offer.idempotency_key);
+  if (keys.length) {
+    const preservedKeys = input.filter(offer => offer.preserveSettlement).map(offer => offer.idempotency_key);
+    const preserve = sql<boolean>`excluded.idempotency_key = any(${preservedKeys}::text[]) and offers.price = excluded.price
       and offers.stock_available and excluded.stock_available and not offers.is_stale
-      and (excluded.settlement_price is null or (offers.product_id = any(${estimatedIds}::bigint[])
+      and (excluded.settlement_price is null or (excluded.settlement_kind = 'estimated'
         and offers.settlement_price is not null and offers.settlement_kind = 'verified'))`;
-    await transaction.insertInto('offers').values(batch.map(offer => ({
-      idempotency_key: offer.idempotencyKey, product_id: offer.productId, price: offer.price,
-      currency: 'CNY', captured_at: offer.capturedAt, is_stale: false,
-      stock_available: offer.stockAvailable === true,
-      stock_quantity: offer.stockQuantity,
-      sold_count: offer.soldCount,
-      settlement_price: offer.settlementPrice,
-      settlement_verified_at: offer.settlementVerifiedAt,
-      settlement_payment_method: offer.settlementPaymentMethod,
-      settlement_kind: offer.settlementKind,
-      settlement_quantity: offer.settlementQuantity,
-      settlement_total_amount: offer.settlementTotalAmount,
-      settlement_refresh_at: offer.settlementRefreshAt,
-    }))).onConflict((conflict) => conflict.column('idempotency_key').doUpdateSet(({ ref }) => ({
+    const productIds = keys.map(key => String(ids.get(key)));
+    const result = await transaction.insertInto('offers').columns(['product_id', ...offerColumns])
+      .expression(sql`select mapping.id, ${columns} from ${source} as staged
+        join unnest(${keys}::text[], ${productIds}::bigint[]) mapping(key,id) on mapping.key=staged.idempotency_key
+        order by mapping.id`)
+      .onConflict((conflict) => conflict.column('idempotency_key').doUpdateSet(({ ref }) => ({
       price: ref('excluded.price'), captured_at: ref('excluded.captured_at'), is_stale: false,
       stock_available: ref('excluded.stock_available'),
       stock_quantity: ref('excluded.stock_quantity'),
@@ -268,8 +272,14 @@ async function insertOffersInTransaction(transaction: Kysely<DatabaseSchema>, sh
       settlement_quantity: sql`case when ${preserve} then offers.settlement_quantity else excluded.settlement_quantity end`,
       settlement_total_amount: sql`case when ${preserve} then offers.settlement_total_amount else excluded.settlement_total_amount end`,
       settlement_refresh_at: ref('excluded.settlement_refresh_at'),
-    }))).execute();
+    }))).executeTakeFirst();
+    if (result.numInsertedOrUpdatedRows !== BigInt(keys.length)) throw new Error('incomplete crawl snapshot');
   }
+  if (partialList) return;
+  await transaction.updateTable('offers').set({ is_stale: true })
+    .where('product_id', 'in', transaction.selectFrom('products').select('id').where('shop_id', '=', shopId))
+    .$if(keys.length > 0, query => query.where(sql<boolean>`idempotency_key <> all(${keys}::text[])`))
+    .where('is_stale', '=', false).execute();
 }
 
 export async function startCrawler(engine: CrawlerEngine | undefined): Promise<void> {
@@ -292,7 +302,7 @@ export async function startCrawler(engine: CrawlerEngine | undefined): Promise<v
     }),
     logger,
     metrics,
-    concurrency: config.concurrency,
+    concurrency: config.concurrency + (transport.writeCapacity ?? 0),
   });
   const scheduler = new FetchSchedulerWorker(context.get(ShopsRepository), `fetch-scheduler-${worker.workerId}`, logger,
     enqueueSupplements && (() => enqueueSupplements(context.get(DATABASE))),

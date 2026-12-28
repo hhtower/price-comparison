@@ -184,9 +184,8 @@ export class ProductsRepository {
     }
     const changed = [...touched].map(key => snapshot.get(key)!);
     const previous = [...structural.values()];
-    const shared = !retired.length && !missing.length && previous.every(row => !row.deleted_at);
     await lockProductNameWrites(transaction, [...previous.map(row => row.name),
-      ...changed.flatMap(row => [row.input.name, row.normalized.name])], shared);
+      ...changed.flatMap(row => [row.input.name, row.normalized.name])], true);
     await softDeleteProductNames(transaction, retired, 'order_blocked');
     const productIds = new Map<string, bigint>();
     if (stable.size) {
@@ -271,7 +270,7 @@ export class ProductsRepository {
     }
     await writeFetchedUpdates(transaction, updates);
     await clearStandardizationData(transaction, invalidated);
-    await propagateDeletedProductNames(transaction, orderedRows.map(row => row.name));
+    await propagateDeletedProductNames(transaction, orderedRows.map(row => row.name), locked ? orderedRows[0]?.shopId : undefined);
     const restoredProducts = await restoreCrawlerProducts(transaction, [...ids.values()]);
     return { changedProducts, unchangedProducts, quoteOnlyProducts, restoredProducts, productIds: ids };
   }

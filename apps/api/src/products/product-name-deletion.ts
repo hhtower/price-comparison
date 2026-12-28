@@ -44,9 +44,9 @@ export async function lockProductNameWrites(db: Kysely<DatabaseSchema>, names: r
       from unnest(${[...new Set(names)]}::text[]) as names(raw_name) order by name) names`.execute(db);
 }
 
-export async function lockProductRowNames(db: Kysely<DatabaseSchema>, ids: readonly bigint[], extraNames: readonly string[] = []): Promise<string[]> {
+export async function lockProductRowNames(db: Kysely<DatabaseSchema>, ids: readonly bigint[], extraNames: readonly string[] = [], shared = false): Promise<string[]> {
   const before = ids.length ? await db.selectFrom('products').select(['id', 'name']).where('id', 'in', ids).execute() : [];
-  await lockProductNameWrites(db, [...extraNames, ...before.map(row => row.name)]);
+  await lockProductNameWrites(db, [...extraNames, ...before.map(row => row.name)], shared);
   const after = ids.length ? await db.selectFrom('products').select(['id', 'name']).where('id', 'in', ids).execute() : [];
   const previous = new Map(before.map(row => [row.id, row.name]));
   if (after.some(row => previous.get(row.id) !== row.name)) {
@@ -56,7 +56,7 @@ export async function lockProductRowNames(db: Kysely<DatabaseSchema>, ids: reado
 }
 
 /** Caller owns the transaction and name locks (maintenance may lock the whole table). */
-export async function propagateDeletedProductNames(db: Kysely<DatabaseSchema>, names?: readonly string[]): Promise<bigint[]> {
+export async function propagateDeletedProductNames(db: Kysely<DatabaseSchema>, names?: readonly string[], shopId?: bigint): Promise<bigint[]> {
   if (names?.length === 0) return [];
   const targets = names && sql`(select ${normalizedProductName('raw_name')} from unnest(${[...names]}::text[]) names(raw_name))`;
   if (targets) {
@@ -69,6 +69,7 @@ export async function propagateDeletedProductNames(db: Kysely<DatabaseSchema>, n
     .set({ deleted_at: sql`now()`, deletion_source: 'linked', updated_at: sql`now()` })
     .where('p.deleted_at', 'is', null).where(normalizedProductName('p.name'), '!=', '')
     .where(hasBlockingProductNameDeletion('p', names !== undefined))
+    .$if(shopId !== undefined, query => query.where('p.shop_id', '=', shopId!))
     .$if(targets !== undefined, q => q.where(sql<boolean>`${normalizedProductName('p.name')} in ${targets}`))
     .returning('p.id').execute();
   await cancelDeletedProductOutbox(db, rows.map(row => row.id));
@@ -81,7 +82,8 @@ export async function softDeleteProductNames(
   source: ProductDeletionSource = 'manual',
 ): Promise<bigint[]> {
   if (!ids.length) return [];
-  const names = await lockProductRowNames(db, ids);
+  const local = source === 'crawler_missing' || source === 'order_blocked';
+  const names = await lockProductRowNames(db, ids, [], local);
   const rows = await db.updateTable('products as p')
     .set({
       deleted_at: sql`now()`,
@@ -89,7 +91,7 @@ export async function softDeleteProductNames(
       updated_at: sql`now()`,
     })
     .where('p.deleted_at', 'is', null)
-    .where(eb => source === 'crawler_missing' || source === 'order_blocked' ? eb('p.id', 'in', ids) : eb.or([eb('p.id', 'in', ids), sql<boolean>`${normalizedProductName('p.name')} <> '' and ${normalizedProductName('p.name')} = any(array(
+    .where(eb => local ? eb('p.id', 'in', ids) : eb.or([eb('p.id', 'in', ids), sql<boolean>`${normalizedProductName('p.name')} <> '' and ${normalizedProductName('p.name')} = any(array(
       select ${normalizedProductName('raw_name')} from unnest(${names}::text[]) names(raw_name)))`]))
     .returning('p.id').execute();
   await cancelDeletedProductOutbox(db, rows.map(row => row.id));

@@ -1,7 +1,7 @@
 import { withMembershipSource } from './membership-fixture.js';
 import { MEMBERSHIP_GROUPS } from '@price-comparison/catalog/membership-policy';
 import assert from 'node:assert/strict';
-import { after, before, beforeEach, test } from 'node:test';
+import { after, before, beforeEach, test, type TestContext } from 'node:test';
 import { Kysely, PostgresDialect, sql, type CompiledQuery } from 'kysely';
 import { Migrator } from 'kysely/migration';
 import { Pool } from 'pg';
@@ -219,6 +219,28 @@ test('order warnings migrate existing offers and roll back without deleting sour
   await migration.up(database);
   await db.updateTable('products').set({ source_description: '', content_version: 2n, deleted_at: null, deletion_source: null }).where('id', '=', product).execute();
   assert.deepEqual(await points(String(product)), []);
+});
+
+test('one statement publishes one batch of verified history, excluding cached and unavailable rows', async () => {
+  const migration = await import('../src/database/migrations/107_offer_history_batch_20261228.js');
+  await migration.down(db);
+  await quote();
+  await migration.up(db);
+  await quote(await addProduct('second'));
+  await quote(await addProduct('cached'));
+  await quote(await addProduct('unavailable'));
+  await db.transaction().execute(async transaction => {
+    await sql`create temporary table batches(size int) on commit drop;
+      create function count_history() returns trigger language plpgsql as $$
+        begin insert into batches select count(*) from changes; return null; end $$;
+      create trigger count_history after insert on offer_price_history referencing new table as changes
+        for each statement execute function count_history()`.execute(transaction);
+    await sql`update offers n set stock_available=p.name<>'unavailable',
+      settlement_verified_at=case when p.name='cached' then n.settlement_verified_at else '2026-10-14 11:00Z' end
+      from products p where p.id=n.product_id`.execute(transaction);
+    assert.deepEqual((await sql`select * from batches`.execute(transaction)).rows, [{ size: 2 }]);
+    await sql`drop trigger count_history on offer_price_history; drop function count_history()`.execute(transaction);
+  });
 });
 
 test('records inserts and re-verifications atomically without treating cached refreshes as new history', async () => {
@@ -618,12 +640,24 @@ test(`daily history uses bounded index candidates with ${productCount} products 
 });
 }
 
+async function legacyRecorder(context: TestContext) {
+  const batch = await import('../src/database/migrations/107_offer_history_batch_20261228.js');
+  const current = db;
+  const currentHistory = history;
+  const transaction = await db.startTransaction().execute();
+  context.after(async () => {
+    db = current;
+    history = currentHistory;
+    await transaction.rollback().execute();
+  });
+  db = transaction;
+  history = new PriceHistoryRepository(db, { now: () => now, ttlMs: 8100000 });
+  await batch.down(db);
+}
+
 test('migration seeds genuine existing quotes and downgrades without modifying offers', async t => {
   const migration = await import('../src/database/migrations/011_price_history_20261014.js');
-  t.after(async () => {
-    const contract = await import('../src/database/migrations/058_settlement_data_contract_20261124.js');
-    await contract.up(db as Kysely<unknown>);
-  });
+  await legacyRecorder(t);
   const stored = async () => (await sql<{ verified_at: Date }>`select verified_at from offer_price_history`.execute(db)).rows;
   await migration.down(db as Kysely<unknown>);
   await quote();
@@ -645,10 +679,7 @@ test('migration seeds genuine existing quotes and downgrades without modifying o
 
 test('verified-history migration can roll back and reapply without rewriting quotes or history', async t => {
   const migration = await import('../src/database/migrations/056_verified_price_history_20261124.js');
-  t.after(async () => {
-    const contract = await import('../src/database/migrations/058_settlement_data_contract_20261124.js');
-    await contract.up(db as Kysely<unknown>);
-  });
+  await legacyRecorder(t);
   await quote();
   await migration.down(db as Kysely<unknown>);
   const offer = await db.insertInto('offers').values({
@@ -668,10 +699,7 @@ test('verified-history migration can roll back and reapply without rewriting quo
 
 test('migration labels identifiable legacy classic-store estimates without changing amounts or other adapters', async t => {
   const migration = await import('../src/database/migrations/056_verified_price_history_20261124.js');
-  t.after(async () => {
-    const contract = await import('../src/database/migrations/058_settlement_data_contract_20261124.js');
-    await contract.up(db as Kysely<unknown>);
-  });
+  await legacyRecorder(t);
   await migration.down(db as Kysely<unknown>);
   await db.updateTable('shops').set({ protocol: 'dujiaoka' }).where('id', '=', shop).execute();
   const offer = await db.insertInto('offers').values({

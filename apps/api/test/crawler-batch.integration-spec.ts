@@ -158,6 +158,31 @@ describe('crawler product batch persistence', () => {
     });
   });
 
+  for (const mode of ['missing', 'blocked', 'restore']) test(`same-name crawler ${mode} is local to the shop`, async () => {
+    const first = await shop(), second = await shop();
+    const repository = new ProductsRepository(db);
+    const save = (tx: Parameters<typeof repository.persistCrawlSnapshot>[0], id: bigint, retire: boolean) =>
+      repository.persistCrawlSnapshot(tx, id, prepareCrawlSnapshot(retire ? [] : [row(id, 'shared-status')]),
+        new Set(retire && mode === 'blocked' ? ['shared-status'] : []), false);
+    for (const { id } of [first, second]) {
+      await db.transaction().execute(tx => save(tx, id, false));
+      if (mode === 'restore') await db.transaction().execute(tx => save(tx, id, true));
+    }
+    await db.transaction().execute(async owner => {
+      await save(owner, first.id, mode !== 'restore');
+      await db.transaction().execute(async peer => {
+        await sql`set local lock_timeout='500ms'`.execute(peer);
+        await save(peer, second.id, mode !== 'restore');
+        const lock = await sql<{ acquired: boolean }>`select pg_try_advisory_xact_lock(
+          hashtextextended('product-name:product shared-status',0)) as acquired`.execute(peer);
+        assert.equal(lock.rows[0]!.acquired, false);
+      });
+    });
+    const state = await db.selectFrom('products').select('deletion_source').where('shop_id', 'in', [first.id, second.id]).execute();
+    assert.deepEqual(state.map(product => product.deletion_source), Array(2).fill(
+      mode === 'restore' ? null : mode === 'blocked' ? 'order_blocked' : 'crawler_missing'));
+  });
+
   for (const sameName of [true, false]) test(`concurrent first import requires the locked name: ${sameName}`, async () => {
     const { id: shopId } = await shop();
     const anchor = row(shopId, 'anchor');

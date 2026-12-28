@@ -14,6 +14,7 @@ export type CrawlerEngine = (config: CrawlerConfig, redis: HostRateLimitRedis | 
     admit: FetchAdmission;
     fetchPolicy?: FetchPolicy;
     refillOnCompletion?: boolean;
+    writeCapacity?: number;
     enqueueLists?: (db: Kysely<DatabaseSchema>, limit: number) => Promise<number>;
     enqueueSupplements?: (db: Kysely<DatabaseSchema>) => Promise<number>;
   };

@@ -30,6 +30,7 @@ import { TEXT_REVIEW_VERSION } from '../src/shops/shop-text-review.js';
 import { AdminRepository } from '../src/admin/admin.repository.js';
 import { up as addSoldCount, down as removeSoldCount } from '../src/database/migrations/072_offer_sold_count_20261203.js';
 import { up as addSalesRanking, down as removeSalesRanking } from '../src/database/migrations/074_catalog_sales_ranking_20261203.js';
+import * as confirmation from '../src/database/migrations/106_offer_confirmation_20261228.js';
 
 const quotePolicy = { now: () => Date.now(), ttlMs: 3 * 3_600_000 };
 
@@ -278,11 +279,13 @@ describe('catalog SQL read model', () => {
       from unnest(array['refresh_catalog_read_offers(bigint[])', 'catalog_read_offers_offers_changed()']) signature
       order by signature`.execute(database)).rows;
     const original = await definitions();
+    await confirmation.down(database);
     await removeSalesRanking(database as Kysely<unknown>);
     await removeSoldCount(database as Kysely<unknown>);
     await database.updateTable('offers').set({ stock_quantity: 17 }).where('idempotency_key', '=', 'one-new').execute();
     await addSoldCount(database as Kysely<unknown>);
     await addSalesRanking(database as Kysely<unknown>);
+    await confirmation.up(database);
     assert.deepEqual(await definitions(), original);
     const item = (await readPublished({ tags: [], limit: 20, standardProductId: String(standardOne) })).items[0]!;
     assert.equal(item.offers[0]?.stockQuantity, 17);

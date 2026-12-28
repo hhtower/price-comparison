@@ -84,6 +84,34 @@ describe('catalog sales projection', { skip: !process.env.TEST_DATABASE_URL, con
       order by currency, shop_id`.execute(db)).rows.map(row => row.value);
   }
 
+  test('confirmation advances both clocks without losing mixed changes or a newer competing offer', async () => {
+    const id = await standard();
+    const stable = await product(id, 2, '8');
+    const repriced = await product(id, 3, '9');
+    await publish();
+    await sql`create function reject_rewrite() returns trigger language plpgsql as $$
+      begin raise exception 'unexpected business rewrite'; end $$;
+      create trigger stable_clock before update of listed_price on catalog_read_offers
+      for each row when (old.product_id=${sql.lit(String(stable))}) execute function reject_rewrite()`.execute(db);
+    await sql`update offers set captured_at='2026-12-04', price=case when product_id=${repriced} then 7 else price end
+      where product_id in (${stable},${repriced})`.execute(db);
+    await sql`drop trigger stable_clock on catalog_read_offers`.execute(db);
+    const read = async () => (await sql`select r.product_id, r.listed_price::int as price,
+      r.captured_at=q.captured_at and r.captured_at=o.captured_at as current
+      from catalog_read_offers r join catalog_read_offer_prices q using(product_id)
+      join lateral (select captured_at from offers where product_id=r.product_id order by captured_at desc,id desc limit 1) o on true
+      where r.standard_product_id=${id} order by r.product_id`.execute(db)).rows;
+    assert.deepEqual(await read(), [{ product_id: stable, price: 8, current: true }, { product_id: repriced, price: 7, current: true }]);
+    await publish();
+    assert.equal((await totals('catalog_read_shop_totals', id))[0]?.min_price, 7);
+    await sql`insert into offers(product_id,idempotency_key,price,captured_at) values(${stable},${randomUUID()},6,'2026-12-06')`.execute(db);
+    await sql`update offers set captured_at='2026-12-05' where product_id=${stable} and price=8`.execute(db);
+    assert.deepEqual((await read())[0], { product_id: stable, price: 6, current: true });
+    const migration = await import('../src/database/migrations/106_offer_confirmation_20261228.js');
+    await migration.down(db);
+    await migration.up(db);
+  });
+
   test('same-shop sales representative uses the highest count, then price and product ID', async () => {
     const id = await standard();
     const cheapest = await product(id, 1, '1');

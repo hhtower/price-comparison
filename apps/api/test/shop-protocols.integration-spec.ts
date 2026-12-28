@@ -280,11 +280,14 @@ describe('shop protocol approval and complete snapshots', () => {
     await shops.enqueueRefresh([shop.id]);
     const job = await new JobsRepository(database).claimNext('fetch_run', 'large', 120000);
     assert.ok(job);
-    let batches = 0, releases = 0;
+    let batches = 0, releases = 0, publications = 0;
     const guarded = database.withPlugin({
       transformQuery({ node }) {
-        if (node.kind === 'InsertQueryNode' && node.into?.table.identifier.name === 'offers' && ++batches === 2) {
+        if (node.kind === 'RawNode' && node.sqlFragments[0]?.startsWith('insert into pg_temp.crawl_stage') && ++batches === 2) {
           throw new Error('last batch rejected');
+        }
+        if (node.kind === 'InsertQueryNode' && node.into?.table.identifier.name === 'offers' && ++publications === 1) {
+          throw new Error('publication rejected');
         }
         return node;
       },
@@ -301,9 +304,13 @@ describe('shop protocol approval and complete snapshots', () => {
     assert.equal(releases, 1);
     assert.equal((await database.selectFrom('offers').select('id').execute()).length, 0);
     assert.equal((await database.selectFrom('products').select('id').execute()).length, 0);
+    assert.equal(publications, 0);
+    await assert.rejects(handler(job), /publication rejected/);
+    assert.equal((await database.selectFrom('products').select('id').execute()).length, 0);
     await handler(job);
-    assert.equal(releases, 2);
-    assert.equal(batches, 4);
+    assert.equal(releases, 3);
+    assert.equal(batches, 6);
+    assert.equal(publications, 2);
     assert.equal((await database.selectFrom('offers').select('id').where('is_stale', '=', false).execute()).length, 501);
   });
 
