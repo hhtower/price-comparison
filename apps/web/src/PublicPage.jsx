@@ -5,6 +5,9 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from '
 import { createPortal } from 'react-dom';
 import { Virtuoso } from 'react-virtuoso';
 import Brand, { logoUrl } from './Brand.jsx';
+import alipayIcon from './assets/platform-icons/alipay.svg';
+import wechatIcon from './assets/platform-icons/wechat.svg';
+import tetherIcon from './assets/platform-icons/tether.svg';
 import CommunityDialog from './CommunityDialog.jsx';
 import { CommunityLinks, DisclaimerDialog, ShopSubmissionDialog } from './CatalogActions.jsx';
 import { usePageAnalytics } from './usePageAnalytics.js';
@@ -235,11 +238,27 @@ function OfferHint({ children, note, className }) {
 
 const ESTIMATE_NOTE = '按标价估算，以商家为准';
 
-function paymentChannel(method) {
+const paymentIcons = [
+  [/^(?:支付宝(?:支付)?|alipay\b)/iu, '支付宝', alipayIcon],
+  [/^(?:微信(?:支付)?|wechat(?:\s*pay)?\b)/iu, '微信支付', wechatIcon],
+  [/^(?:USDT(?![a-z0-9])(?:支付)?|U支付|U$)/iu, 'USDT', tetherIcon],
+];
+
+function QuotePayment({ method }) {
   const text = method?.trim();
-  if (!text || /^(公开支付渠道$|\w+ 汇率折算)/u.test(text)) return null;
-  if (text.startsWith('支付价（预估：')) return text.match(/^支付价（预估：网页渠道 (.+)）$/u)?.[1];
-  return text;
+  if (!text || text === '公开支付渠道') return null;
+  const channel = text.startsWith('支付价（预估：') ? text.match(/^支付价（预估：网页渠道 (.+)）$/u)?.[1] : text;
+  if (!channel) return null;
+  const icon = paymentIcons.find(([pattern]) => pattern.test(channel));
+  if (!icon) return /^\w+ 汇率折算/u.test(channel) ? null : <small className="quote-payment">{channel}</small>;
+  const [pattern, name, src] = icon;
+  const detail = channel.replace(pattern, '').replace(/^[\s_-]+/u, '');
+  let note = /[%％]|手续费/u.test(detail) ? detail : '';
+  if (detail.startsWith('汇率折算')) note = '折算';
+  else if (name === 'USDT') note = detail.replace(/^[（(](.+)[）)]$/u, '$1').replace(/(?:bep|erc|trc)20/giu, network => network.toUpperCase());
+  return <small className="quote-payment" title={channel}>
+    <img src={src} width="18" height="18" alt={name} />{note && ` ${note}`}
+  </small>;
 }
 
 function OfferPrice({ offer, className = '', detailed = false }) {
@@ -249,7 +268,6 @@ function OfferPrice({ offer, className = '', detailed = false }) {
   const listedAmount = offer?.listedPrice != null && String(offer.listedPrice).trim() && Number.isFinite(listed) && listed >= 0
     ? formatMoney(listed, offer.currency) : '—';
   const estimated = offer?.priceStatus === 'estimated';
-  const channel = detailed && available && paymentChannel(offer.paymentMethod);
   const expired = offer?.priceStatus === 'expired';
   const showListed = listedAmount !== '—' && amount !== listedAmount;
   const measuredBulk = verifiedBulk(offer);
@@ -261,6 +279,7 @@ function OfferPrice({ offer, className = '', detailed = false }) {
   return <span className={`offer-price ${className}${available ? '' : ' price-unavailable'}`} title={detailed ? undefined : hint}>
     <span aria-label={available ? `${label} ${amount}${hint ? `，${hint}` : ''}` : '暂无报价'}>{amount}</span>
     {measuredBulk && <span className="offer-price-suffix">/件</span>}
+    {detailed && available && <QuotePayment method={offer.paymentMethod} />}
     {detailed && measuredBulk && <small className="bulk-note">{minimum} 件起购{total && <>
       {' · '}{minimum !== offer.settlementQuantity && `${offer.settlementQuantity} 件`}合计 <strong>{total}</strong>
     </>}</small>}
@@ -270,7 +289,6 @@ function OfferPrice({ offer, className = '', detailed = false }) {
       : <span className="offer-price-suffix price-estimate">预估</span>)}
     {!detailed && expired && <small>价格已过期{offer.priceVerifiedAt && ` · ${new Date(offer.priceVerifiedAt).toLocaleDateString('zh-CN')}`}</small>}
     {showListed && <span className="offer-listed-price">{!detailed && <span className="offer-price-separator" aria-hidden="true"> / </span>}标价 {detailed || !available ? listedAmount : formatMoney(listed, '')}{measuredBulk && '/件'}</span>}
-    {channel && <small className="quote-payment">{channel}</small>}
   </span>;
 }
 

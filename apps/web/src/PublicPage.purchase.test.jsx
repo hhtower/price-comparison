@@ -153,7 +153,8 @@ test.each([
   expect(minimum).toHaveTextContent(priceStatus === 'estimated' ? '暂无实测价' : '¥12.5 起');
   const price = card.querySelector('.quote-price');
   expect(price).not.toHaveTextContent(/单件实测|与标价一致|ⓘ/);
-  expect(within(price).getByText('支付宝-2%手续费')).toBeVisible();
+  expect(within(price).getByRole('img', { name: '支付宝' })).toBeVisible();
+  expect(within(price).getByText('2%手续费')).toBeVisible();
   expect(Boolean(within(price).queryByText('预估'))).toBe(priceStatus === 'estimated');
   const amount = within(price).getByText('¥12.5');
   expect(amount.closest('button')).toBeNull();
@@ -197,6 +198,24 @@ test('open quote hints follow the space below the sticky toolbar while scrolling
   position.mockClear();
   fireEvent.scroll(window);
   expect(position).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['支付宝支付', '支付宝', ''],
+  ['微信支付', '微信支付', ''],
+  ['支付价（预估：网页渠道 微信支付 1%）', '微信支付', '1%'],
+  ['USDT-bep20', 'USDT', 'BEP20'],
+  ['USDT(TRC20)', 'USDT', 'TRC20'],
+  ['USDT 汇率折算（预估：含6%手续费）', 'USDT', '折算'],
+  ['USD 汇率折算（预估：含6%手续费）', null, null],
+  ['银行卡', null, '银行卡'],
+])('quote payment keeps the channel and conditions distinct for %s', async (paymentMethod, name, note) => {
+  window.history.replaceState({}, '', '/products/42');
+  mockApi({ paymentMethod });
+  await renderWithOffers();
+  const payment = (await screen.findByRole('article')).querySelector('.quote-payment');
+  if (name) expect(within(payment).getByRole('img', { name })).toBeVisible();
+  expect(payment?.textContent.trim() ?? null).toBe(note);
 });
 
 test('only the estimate label explains pricing on hover, focus and tap', async () => {

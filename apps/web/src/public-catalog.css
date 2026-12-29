@@ -1294,7 +1294,8 @@
 .quote-price > :is(small, .offer-listed-price), .quote-stock small { color: var(--catalog-muted); font-size: 12px; font-weight: 400; }
 .quote-price > .bulk-note { color: var(--detail-emphasis); font-size: 13px; font-weight: 500; line-height: 1.45; }
 .bulk-note strong { font-size: 14px; font-weight: 700; }
-.quote-price > :is(.offer-listed-price, .bulk-note, .quote-payment) { flex-basis: 100%; }
+.quote-price > :is(.offer-listed-price, .bulk-note) { flex-basis: 100%; }
+.quote-payment img { vertical-align: -3px; }
 .offer-hint { position: relative; }
 .offer-hint button { padding: 3px 5px; border-radius: 5px; font: inherit; cursor: help; border: 0; }
 .offer-hint .price-estimate { padding: 5px 2px; background: none; color: var(--catalog-muted); font-size: 12px; font-weight: 400; text-decoration: underline dotted 1px; text-underline-offset: 3px; }
@@ -1369,7 +1370,7 @@
   }
   .quote-row > a { justify-self: end; width: min(100%, 144px); }
   .quote-price { font-size: 22px; }
-  .quote-price > :is(.bulk-note, .offer-listed-price, .quote-payment) { flex-basis: auto; }
+  .quote-price > :is(.bulk-note, .offer-listed-price) { flex-basis: auto; }
   .quote-spec .offer-name { font-size: 16px; }
   .quote-shop, .quote-stock { column-gap: 6px; }
   .quote-shop > strong ~ .quote-stock { border: 0; padding: 0; }

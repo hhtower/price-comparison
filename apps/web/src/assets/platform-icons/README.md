@@ -70,6 +70,8 @@ distinguishes the library's terms from rights in individual brand marks.
 | `deepseek.svg` | [DeepSeek](https://github.com/simple-icons/simple-icons/blob/cd796c98565fc466923fc1128b962e133fa3c612/icons/deepseek.svg) | [DeepSeek](https://www.deepseek.com) |
 | `qwen.svg` | [Qwen](https://github.com/simple-icons/simple-icons/blob/cd796c98565fc466923fc1128b962e133fa3c612/icons/qwen.svg) | [Qwen](https://qwen.ai) |
 | `wechat.svg` | [WeChat](https://github.com/simple-icons/simple-icons/blob/cd796c98565fc466923fc1128b962e133fa3c612/icons/wechat.svg) | [WeChat design](https://wechat.design/tool/brand) |
+| `alipay.svg` | [Alipay](https://github.com/simple-icons/simple-icons/blob/cd796c98565fc466923fc1128b962e133fa3c612/icons/alipay.svg) | [Alipay design](https://global.alipay.com/docs/ac/website_hk/design) |
+| `tether.svg` | [Tether](https://github.com/simple-icons/simple-icons/blob/cd796c98565fc466923fc1128b962e133fa3c612/icons/tether.svg) | [Tether branding](https://tether.to/branding/) |
 | `qq.svg` | [QQ](https://github.com/simple-icons/simple-icons/blob/cd796c98565fc466923fc1128b962e133fa3c612/icons/qq.svg) | [QQ logo](https://en.wikipedia.org/wiki/File:Tencent_QQ.svg) |
 | `windsurf.svg` | [Windsurf](https://github.com/simple-icons/simple-icons/blob/cd796c98565fc466923fc1128b962e133fa3c612/icons/windsurf.svg) | [Windsurf brand](https://windsurf.com/brand) |
 | `trae.svg` | [TRAE](https://github.com/simple-icons/simple-icons/blob/cd796c98565fc466923fc1128b962e133fa3c612/icons/trae.svg) | [TRAE](https://www.trae.ai) |
