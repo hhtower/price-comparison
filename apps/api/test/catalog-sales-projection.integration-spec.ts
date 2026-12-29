@@ -152,6 +152,20 @@ describe('catalog sales projection', { skip: !process.env.TEST_DATABASE_URL, con
       and latest_captured_at='2026-12-06' and min_price=3 and winner_id=${account}`.execute(db)).rows.length, 1);
   });
 
+  test('repricing does not consume confirmations outside the claimed window for the same standard', async () => {
+    const id = await standard();
+    const sku = await product(id, 1, '4');
+    await publish();
+    await sql`update offers set price=3 where product_id=${sku}`.execute(db);
+    await sql`insert into catalog_projection_changes (standard_product_id, affected_shop_id, confirmed_products)
+      select ${id}, ${shop}, array[${sku}::bigint] from generate_series(1,4096)`.execute(db);
+    assert.ok(await publishNextCatalogChange(db, Date.now(), id));
+    assert.equal((await totals('catalog_read_shop_totals', id))[0]?.min_price, 3);
+    assert.equal((await sql`select 1 from catalog_projection_changes where standard_product_id=${id}
+      and confirmed_products is not null`.execute(db)).rows.length, 1);
+    await publish();
+  });
+
   test('rolling back clock storage preserves pending work as ordinary shop events', async () => {
     const id = await standard();
     const sku = await product(id, 1, '2');

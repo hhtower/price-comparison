@@ -35,11 +35,15 @@ async function advanceConfirmations(tx: Kysely<DatabaseSchema>, standardProductI
     ), consumed as (
       delete from catalog_projection_changes event using pending where event.id=pending.id and event.confirmed_products is not null
       returning standard_product_id,affected_shop_id,confirmed_products
+    ), business as materialized (
+      select distinct standard_product_id,affected_shop_id from catalog_projection_changes
+      where confirmed_products is null and standard_product_id is not null
+        and standard_product_id in (select standard_product_id from consumed)
     ), touched as (
-      select distinct standard_product_id,affected_shop_id,unnest(confirmed_products) as product_id from consumed changes
-      where not exists (select 1 from catalog_projection_changes dirty where dirty.confirmed_products is null
-        and dirty.standard_product_id=changes.standard_product_id
-        and (dirty.affected_shop_id is null or dirty.affected_shop_id=changes.affected_shop_id))
+      select distinct standard_product_id,affected_shop_id,unnest(confirmed_products) as product_id from consumed
+      where standard_product_id not in (select standard_product_id from business where affected_shop_id is null)
+        and (standard_product_id,affected_shop_id) not in
+          (select standard_product_id,affected_shop_id from business where affected_shop_id is not null)
     ), current_prices as materialized (
       select price.* from touched cross join lateral (select standard_product_id,shop_id,currency,product_id,price,captured_at,sold_count
         from catalog_read_offer_prices where product_id=touched.product_id and standard_product_id=touched.standard_product_id
@@ -116,9 +120,11 @@ export async function publishCatalogBatch(database: Kysely<DatabaseSchema>, queu
     const standards = sql`any(${[...ids].map(String)}::bigint[])`;
     const shopIds = [...new Set(pending.flatMap(row => row.shop_id === null ? [] : [row.shop_id]))].slice(0, 8);
     const predicate = change.shop_id !== null ? sql`shop_id = any(${shopIds.map(String)}::bigint[])`
-      : change.standard_product_id !== null ? sql`standard_product_id = ${standards}` : sql`coverage`;
+      : change.standard_product_id !== null ? sql`standard_product_id = ${standards} and confirmed_products is null
+        order by id limit 512` : sql`coverage`;
     // Only acknowledge events visible to this snapshot, including out-of-order commits.
-    const events = (await sql<{ id: bigint; affected_shop_id: bigint | null }>`select id, affected_shop_id from catalog_projection_changes where ${predicate}`.execute(tx)).rows;
+    const events = (await sql<{ id: bigint; standard_product_id: bigint; affected_shop_id: bigint | null }>`
+      select id, standard_product_id, affected_shop_id from catalog_projection_changes where ${predicate}`.execute(tx)).rows;
     if (change.shop_id !== null) {
       const shops = await tx.selectFrom('shops').select(['id', 'url', 'protocol', 'platform', 'shop_rating', 'rating_manifest'])
         .select(sql<ShopRatingDetails['reports'] | null>`(select jsonb_build_object('count', count(*),
@@ -157,15 +163,29 @@ export async function publishCatalogBatch(database: Kysely<DatabaseSchema>, queu
         where (catalog_shop_ratings.score, catalog_shop_ratings.details) is distinct from (excluded.score, excluded.details)`.execute(tx);
     } else if (change.standard_product_id !== null) {
       await sql`set local jit = off`.execute(tx);
-      const shops = sql`select distinct standard_product_id, affected_shop_id from catalog_projection_changes where ${predicate}`;
+      const groups = new Map<bigint, Set<bigint | null>>();
+      for (const event of events) {
+        const shops = groups.get(event.standard_product_id) ?? new Set<bigint | null>();
+        shops.add(event.affected_shop_id);
+        groups.set(event.standard_product_id, shops);
+      }
+      const whole: string[] = [];
+      const products: string[] = [];
+      const affected: string[] = [];
+      for (const [standard, shops] of groups) {
+        if (shops.has(null)) whole.push(String(standard));
+        else for (const shop of shops) {
+          products.push(String(standard));
+          affected.push(String(shop));
+        }
+      }
+      const shops = sql`select * from unnest(${products}::bigint[],${affected}::bigint[]) as keys(standard_product_id,affected_shop_id)`;
       const scoped = sql`(standard_product_id, shop_id) in (${shops})`;
-      const whole = events.some(event => event.affected_shop_id === null);
-      const scope = whole ? sql`standard_product_id = ${standards} and (
-        standard_product_id in (select standard_product_id from catalog_projection_changes where ${predicate} and affected_shop_id is null)
-        or ${scoped})` : scoped;
-      const prices = whole ? sql`select * from catalog_read_offer_prices where ${scope} and available`
-        : sql`select price.* from (${shops}) changed cross join lateral (select * from catalog_read_offer_prices
-            where standard_product_id=changed.standard_product_id and shop_id=changed.affected_shop_id and available offset 0) price`;
+      const fullScope = sql`standard_product_id=any(${whole}::bigint[])`;
+      const scope = whole.length ? sql`(${fullScope} or ${scoped})` : scoped;
+      const prices = sql`select price.* from (${shops}) changed cross join lateral (select * from catalog_read_offer_prices
+          where standard_product_id=changed.standard_product_id and shop_id=changed.affected_shop_id and available offset 0) price
+        ${whole.length ? sql`union all select * from catalog_read_offer_prices where ${fullScope} and available` : sql``}`;
       await refreshTotals('catalog_read_shop_totals', scope, sql`
         select standard_product_id, shop_id, currency, min(price), max(captured_at), count(*)::int,
           (array_agg(product_id order by price, product_id))[1], ${membershipGroupingFingerprint()},
