@@ -212,15 +212,15 @@ test.each([
   ['支付宝', '支付宝', '—', { settlementQuantity: 2 }],
   ['微信', '微信支付', '—', { listedPrice: '0' }],
   ['微信', '微信支付', '—', { priceStatus: 'estimated' }],
-  ['支付价（预估：网页渠道 微信支付 1%）', '微信支付', '1%'],
+  ['支付价（预估：网页渠道 微信支付 6%）', '微信支付', '6%', { priceStatus: 'estimated' }, '手续费 6%'],
   ['支付价（预估：网页渠道 支付宝【6%】 2.5%）', '支付宝', '2.5%'],
-  ['支付价（预估：售价加6%手续费）', '费用明细', '6%'],
+  ['支付价（预估：售价加6%手续费）', '费用明细', '6%', { priceStatus: 'estimated' }, '预估手续费 6%'],
   ['USDT-bep20', 'USDT', '≈4.17%'],
   ['USDT(TRC20)', 'USDT', '≈4.17%'],
-  ['USDT 汇率折算（预估：含6%手续费）', 'USDT', '6%'],
-  ['USD 汇率折算（预估：含6%手续费）', '费用明细', '6%'],
+  ['USDT 汇率折算（预估：含6%手续费）', 'USDT', '6%', { priceStatus: 'estimated' }, '预估手续费 6%'],
+  ['USD 汇率折算（预估：含6%手续费）', '费用明细', '6%', { priceStatus: 'estimated' }, '预估手续费 6%'],
   ['银行卡', '费用明细', '—', { price: '11' }],
-])('quote payment shows just an icon and rate for %s', async (paymentMethod, name, rate, overrides, zeroDetail) => {
+])('quote payment shows just an icon and rate for %s', async (paymentMethod, name, rate, overrides, detail) => {
   window.history.replaceState({}, '', '/products/42');
   mockApi({ paymentMethod, listedPrice: '12', ...overrides });
   await renderWithOffers();
@@ -229,7 +229,7 @@ test.each([
   expect(payment.textContent).toBe(rate);
   fireEvent.click(payment);
   const tooltip = screen.getByRole('tooltip');
-  if (!rate) expect(tooltip.textContent).toBe(`${name} · ${zeroDetail}`);
+  if (detail) expect(tooltip.textContent).toBe(name === '费用明细' ? detail : `${name} · ${detail}`);
   else expect(tooltip).toHaveTextContent('手续费');
   if (paymentMethod === '微信支付' && rate) expect(payment).toHaveAccessibleDescription('微信支付 · 手续费约 4.17%');
   if (paymentMethod.startsWith('USDT-')) expect(tooltip).toHaveTextContent('USDT-bep20');

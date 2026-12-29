@@ -271,7 +271,8 @@ function QuotePayment({ offer }) {
   }
   const name = channel.match(/^USDT(?:-\w+|[（(]\w+[）)])/iu)?.[0] ?? icon?.[1] ?? (percent ? '' : channel);
   const rate = fee === null ? '—' : fee === 0 ? '' : `${percent ? '' : '≈'}${fee}%`;
-  const detail = fee === null ? '手续费未知' : fee === 0 ? zeroDetail : `手续费${percent ? '' : '约'} ${fee}%`;
+  const feeLabel = /预估：(?:售价加|含)/u.test(channel) ? '预估手续费' : '手续费';
+  const detail = fee === null ? '手续费未知' : fee === 0 ? zeroDetail : `${feeLabel}${percent ? '' : '约'} ${fee}%`;
   const note = name ? `${name} · ${detail}` : detail;
   return <OfferHint className="quote-payment" note={note}>
     {icon ? <img src={icon[2]} width="18" height="18" alt={icon[1]} />
