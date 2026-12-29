@@ -5,11 +5,11 @@ import { Kysely, PostgresDialect, sql } from 'kysely';
 import { Migrator } from 'kysely/migration';
 import { Pool } from 'pg';
 import { migrationProvider } from '../scripts/migrate.js';
+import * as clocks from '../src/database/migrations/112_offer_clock_projection_20261229.js';
 import { publishNextCatalogChange } from '../src/catalog/catalog-projection.js';
 import { createPostgresPool } from '../src/database/database.providers.js';
 import { jsonb, type DatabaseSchema, type JsonValue } from '../src/database/types.js';
-import { buildMembershipFeatures } from '../src/standardization/membership-classification.js';
-import { membershipGroupingVersion } from '@price-comparison/catalog/membership-policy';
+import { buildMembershipFeatures, membershipGroupingFingerprint } from '../src/standardization/membership-classification.js';
 
 describe('catalog sales projection', { skip: !process.env.TEST_DATABASE_URL, concurrency: false }, () => {
   const schema = `sales_projection_${randomUUID().replaceAll('-', '')}`;
@@ -110,6 +110,61 @@ describe('catalog sales projection', { skip: !process.env.TEST_DATABASE_URL, con
     const migration = await import('../src/database/migrations/106_offer_confirmation_20261228.js');
     await migration.down(db);
     await migration.up(db);
+  });
+
+  test('confirmation batches advance only matching summaries and never supersede business changes', async () => {
+    const id = await standard();
+    const account = await product(id, 1, '4');
+    const rental = await product(id, 2, '5', { kind: 'rental' });
+    const other = await standard();
+    const separate = await product(other, 3, '6');
+    await publish();
+    await sql`update offers set captured_at='2026-12-05' where product_id in (${account},${separate})`.execute(db);
+    const confirmations = async () => (await sql<{ standard_product_id: bigint }>`select standard_product_id from catalog_projection_changes
+      where confirmed_products is not null order by standard_product_id`.execute(db)).rows.map(row => row.standard_product_id);
+    assert.deepEqual(await confirmations(), [id, other]);
+    await sql`create function reject_rerank() returns trigger language plpgsql as $$
+      begin raise exception 'unexpected price ranking'; end $$;
+      create trigger no_rerank before update of min_price on catalog_read_shop_totals
+      for each row when (old.standard_product_id=${sql.lit(String(id))}) execute function reject_rerank()`.execute(db);
+    try {
+      assert.ok(await publishNextCatalogChange(db, Date.now(), id));
+      assert.deepEqual(await confirmations(), [other]);
+      await publish();
+      await sql`update offers set price=2 where product_id=${separate}`.execute(db);
+      await sql`update offers set captured_at='2026-12-04' where product_id=${rental}`.execute(db);
+      assert.ok(await publishNextCatalogChange(db));
+      assert.deepEqual(await confirmations(), []);
+      assert.equal((await totals('catalog_read_shop_totals', other))[0]?.min_price, 2);
+    } finally {
+      await sql`drop trigger no_rerank on catalog_read_shop_totals`.execute(db);
+    }
+    const membershipClocks = async () => (await sql`select membership_kind,latest_captured_at='2026-12-05' as advanced
+      from catalog_read_membership_totals where standard_product_id=${id} order by membership_kind`.execute(db)).rows;
+    assert.deepEqual(await membershipClocks(), [{ membership_kind: 'account', advanced: true }, { membership_kind: 'rental', advanced: false }]);
+    assert.equal((await sql`select 1 from catalog_read_shop_totals where standard_product_id in (${id},${other})
+      and latest_captured_at='2026-12-05'`.execute(db)).rows.length, 2);
+    await sql`update offers set captured_at='2026-12-08' where product_id=${account}`.execute(db);
+    await sql`update offers set captured_at='2026-12-04',price=3 where product_id=${account}`.execute(db);
+    await sql`update offers set captured_at='2026-12-06' where product_id=${rental}`.execute(db);
+    await publish();
+    assert.equal((await sql`select 1 from catalog_read_shop_totals where standard_product_id=${id}
+      and latest_captured_at='2026-12-06' and min_price=3 and winner_id=${account}`.execute(db)).rows.length, 1);
+  });
+
+  test('rolling back clock storage preserves pending work as ordinary shop events', async () => {
+    const id = await standard();
+    const sku = await product(id, 1, '2');
+    await publish();
+    await sql`update offers set captured_at='2026-12-07' where product_id=${sku}`.execute(db);
+    await clocks.down(db);
+    await sql`update offers set captured_at='2026-12-08' where product_id=${sku}`.execute(db);
+    await clocks.up(db);
+    assert.equal((await sql`select 1 from catalog_projection_changes where standard_product_id=${id}
+      and affected_shop_id=${shop} and confirmed_products is null`.execute(db)).rows.length, 2);
+    await publish();
+    assert.equal((await sql`select 1 from catalog_read_shop_totals where standard_product_id=${id}
+      and latest_captured_at='2026-12-08'`.execute(db)).rows.length, 1);
   });
 
   test('same-shop sales representative uses the highest count, then price and product ID', async () => {
@@ -248,7 +303,7 @@ describe('catalog sales projection', { skip: !process.env.TEST_DATABASE_URL, con
     await publish();
     const tables = ['catalog_read_shop_totals', 'catalog_read_membership_totals'];
     const expected = await Promise.all(tables.map(table => totals(table, id)));
-    assert.ok(expected[0]!.every(row => row.membership_policy_version === membershipGroupingVersion()));
+    assert.ok(expected[0]!.every(row => row.membership_policy_version === membershipGroupingFingerprint()));
     assert.equal(await publishNextCatalogChange(db), false);
     for (const withAuxiliaryEvents of [false, true]) {
       for (const table of tables) {
@@ -294,6 +349,7 @@ describe('catalog sales projection', { skip: !process.env.TEST_DATABASE_URL, con
       where n.nspname = ${schema} and p.proname = 'catalog_summary_changes_update'
       order by name`.execute(db)).rows;
     const migration = await import('../src/database/migrations/074_catalog_sales_ranking_20261203.js');
+    await clocks.down(db);
     await migration.down(db as Kysely<unknown>);
     const originalObjects = await objects();
     const archived = await standard();
@@ -342,6 +398,7 @@ describe('catalog sales projection', { skip: !process.env.TEST_DATABASE_URL, con
     assert.equal((await sql`select 1 from pg_indexes
       where schemaname = ${schema} and indexname = 'catalog_read_offer_prices_sales'`.execute(db)).rows.length, 0);
     await migration.up(db as Kysely<unknown>);
+    await clocks.up(db);
     await publish();
     assert.deepEqual(await totals('catalog_read_shop_totals', archived), []);
     assert.deepEqual(await totals('catalog_read_membership_totals', membershipOnly), []);

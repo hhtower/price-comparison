@@ -253,14 +253,15 @@ for (const legacyStockProjection of [false, true]) {
     await migrateToLatest(database);
     assert.deepEqual(await installed(), triggerNames);
     // Retired exists only in the stale totals; Plus exists only in the current prices.
-    assert.deepEqual(await queued(), [team, plus, retired, soldOut].map(row => String(row.id)));
+    const pending = await queued();
+    assert.deepEqual([...new Set(pending)], [team, plus, retired, soldOut].map(row => String(row.id)));
     assert.ok(BigInt((await sql<{ version: string }>`
       select version::text from catalog_cache_versions where id = 1`.execute(database)).rows[0]!.version) > BigInt(version));
     const repair = (await migrationProvider.getMigrations())['042_restore_catalog_summary_triggers_20261114'];
     assert.ok(repair);
     await repair.up(database);
     assert.deepEqual(await installed(), triggerNames);
-    assert.deepEqual(await queued(), [team, plus, retired, soldOut].map(row => String(row.id)));
+    assert.deepEqual(await queued(), pending);
     await publish();
     assert.deepEqual(await totals(), [
       { standard: String(team.id), winner: String(fallback.id), price: 10, count: 1 },

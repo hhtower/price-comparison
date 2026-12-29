@@ -35,6 +35,7 @@ import { AdminRepository } from '../src/admin/admin.repository.js';
 import { up as addSoldCount, down as removeSoldCount } from '../src/database/migrations/072_offer_sold_count_20261203.js';
 import { up as addSalesRanking, down as removeSalesRanking } from '../src/database/migrations/074_catalog_sales_ranking_20261203.js';
 import * as confirmation from '../src/database/migrations/106_offer_confirmation_20261228.js';
+import * as clocks from '../src/database/migrations/112_offer_clock_projection_20261229.js';
 
 const quotePolicy = { now: () => Date.now(), ttlMs: 3 * 3_600_000 };
 
@@ -283,6 +284,7 @@ describe('catalog SQL read model', () => {
       from unnest(array['refresh_catalog_read_offers(bigint[])', 'catalog_read_offers_offers_changed()']) signature
       order by signature`.execute(database)).rows;
     const original = await definitions();
+    await clocks.down(database);
     await confirmation.down(database);
     await removeSalesRanking(database as Kysely<unknown>);
     await removeSoldCount(database as Kysely<unknown>);
@@ -290,6 +292,7 @@ describe('catalog SQL read model', () => {
     await addSoldCount(database as Kysely<unknown>);
     await addSalesRanking(database as Kysely<unknown>);
     await confirmation.up(database);
+    await clocks.up(database);
     assert.deepEqual(await definitions(), original);
     const item = (await readPublished({ tags: [], limit: 20, standardProductId: String(standardOne) })).items[0]!;
     assert.equal(item.offers[0]?.stockQuantity, 17);
@@ -386,8 +389,10 @@ describe('catalog SQL read model', () => {
     const unpublished = await repository.search(query);
     assert.equal(unpublished.items[0]?.offers[0]?.productId, String(productOne));
     assert.deepEqual(await readPublished(query), unpublished);
+    await clocks.down(database);
     await removeSalesRanking(database as Kysely<unknown>);
     await addSalesRanking(database as Kysely<unknown>);
+    await clocks.up(database);
     assert.deepEqual(await repository.search(query), unpublished);
     assert.deepEqual(await readPublished(query), unpublished);
   });
@@ -755,11 +760,13 @@ describe('catalog SQL read model', () => {
   });
 
   test('old pending work survives the shop scope migration as full refreshes', async () => {
+    await clocks.down(database);
     await shopEvents.down(database);
     await catalogScope.down(database);
     await sql`update catalog_read_offer_prices set sold_count = 123 where product_id = ${productOne}`.execute(database);
     await catalogScope.up(database);
     await shopEvents.up(database);
+    await clocks.up(database);
     const result = await sql`select standard_product_id, affected_shop_id, queued_at is not null as dated
       from catalog_projection_changes`.execute(database);
     assert.deepEqual(result.rows, [{ standard_product_id: standardOne, affected_shop_id: null, dated: true }]);

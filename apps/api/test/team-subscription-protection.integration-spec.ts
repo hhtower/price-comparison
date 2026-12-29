@@ -4,11 +4,11 @@ import { after, before, test } from 'node:test';
 import { Kysely, PostgresDialect, sql } from 'kysely';
 import { Migrator } from 'kysely/migration';
 import { Pool } from 'pg';
-import { MEMBERSHIP_KINDS, membershipGroupingVersion, type MembershipKind } from '@price-comparison/catalog/membership-policy';
+import { MEMBERSHIP_KINDS, type MembershipKind } from '@price-comparison/catalog/membership-policy';
 import { migrationProvider } from '../scripts/migrate.js';
 import { createPostgresPool } from '../src/database/database.providers.js';
 import { jsonb, type DatabaseSchema, type JsonValue } from '../src/database/types.js';
-import { buildMembershipFeatures, currentMembershipKind, readCurrentMembershipFeatures } from '../src/standardization/membership-classification.js';
+import { buildMembershipFeatures, currentMembershipKind, membershipGroupingFingerprint, readCurrentMembershipFeatures } from '../src/standardization/membership-classification.js';
 import { CatalogRepository } from '../src/catalog/catalog.repository.js';
 import { publishNextCatalogChange } from '../src/catalog/catalog-projection.js';
 import { productContentFingerprint } from '../src/standardization/fingerprint.js';
@@ -216,7 +216,7 @@ test('scoped projection refresh preserves other standards queued events and stal
   assert.ok(otherEvents.length && otherTotals.length);
   assert.equal(await publishNextCatalogChange(db, Date.now(), target), true);
   assert.equal((await sql<{ version: string }>`select membership_policy_version as version
-    from catalog_read_shop_totals where standard_product_id = ${target}`.execute(db)).rows[0]?.version, membershipGroupingVersion());
+    from catalog_read_shop_totals where standard_product_id = ${target}`.execute(db)).rows[0]?.version, membershipGroupingFingerprint());
   assert.equal((await sql`select id from catalog_projection_changes where standard_product_id = ${target}`.execute(db)).rows.length, 0);
   // 无待处理事件时，旧版本补建也必须留在指定标准内。
   await sql`update catalog_read_shop_totals set membership_policy_version = 'old'

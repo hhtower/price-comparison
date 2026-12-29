@@ -2,9 +2,9 @@ import { sql, type Kysely, type RawBuilder } from 'kysely';
 import type { DatabaseSchema } from '../database/types.js';
 import { createTextReviewAccumulator, prepareTextReview, type ProductReviewRow } from '../shops/shop-text-review.js';
 import { readShopRating, type ShopRatingDetails } from '../shops/shop-rating.js';
-import { failedMembershipFeatures, membershipGroupKind } from '../standardization/membership-classification.js';
+import { failedMembershipFeatures, membershipGroupKind, membershipGroupingFingerprint } from '../standardization/membership-classification.js';
 import { catalogFeature } from './google-mail.js';
-import { MEMBERSHIP_POLICY_VERSION, membershipGroupingVersion, type MembershipKind } from '@price-comparison/catalog/membership-policy';
+import { MEMBERSHIP_POLICY_VERSION, type MembershipKind } from '@price-comparison/catalog/membership-policy';
 
 export async function publishNextCatalogChange(database: Kysely<DatabaseSchema>, now = Date.now(),
   standardProductId?: bigint): Promise<boolean> {
@@ -13,6 +13,51 @@ export async function publishNextCatalogChange(database: Kysely<DatabaseSchema>,
 }
 
 export type CatalogQueue = 'products' | 'ratings';
+
+function classifiedOffers(source: RawBuilder<unknown>, scope: RawBuilder<unknown>) {
+  return sql`select r.standard_product_id, r.shop_id, r.currency, r.product_id, r.price, r.captured_at, r.sold_count,
+      ${catalogFeature('sp', membershipGroupKind(sql<MembershipKind | null>`mk.kind`))} as kind
+    from ${source} r
+    join standard_products sp on sp.id = r.standard_product_id
+    left join catalog_membership_kinds mk on mk.product_id = r.product_id
+      and mk.policy_version = ${MEMBERSHIP_POLICY_VERSION}
+    where ${scope}`;
+}
+
+const classified = sql`r.kind is not null or (select ${failedMembershipFeatures()}
+  from products p join shops sh on sh.id = p.shop_id where p.id = r.product_id)`;
+
+async function advanceConfirmations(tx: Kysely<DatabaseSchema>, standardProductId?: bigint) {
+  await sql`with pending as materialized (
+      select id from catalog_projection_changes where shop_id is null
+        ${standardProductId === undefined ? sql`` : sql`and standard_product_id=${standardProductId}`}
+      order by id limit 4096
+    ), consumed as (
+      delete from catalog_projection_changes event using pending where event.id=pending.id and event.confirmed_products is not null
+      returning standard_product_id,affected_shop_id,confirmed_products
+    ), touched as (
+      select distinct standard_product_id,affected_shop_id,unnest(confirmed_products) as product_id from consumed changes
+      where not exists (select 1 from catalog_projection_changes dirty where dirty.confirmed_products is null
+        and dirty.standard_product_id=changes.standard_product_id
+        and (dirty.affected_shop_id is null or dirty.affected_shop_id=changes.affected_shop_id))
+    ), current_prices as materialized (
+      select price.* from touched cross join lateral (select standard_product_id,shop_id,currency,product_id,price,captured_at,sold_count
+        from catalog_read_offer_prices where product_id=touched.product_id and standard_product_id=touched.standard_product_id
+          and shop_id=touched.affected_shop_id and available offset 0) price
+    ), advanced as (
+      update catalog_read_shop_totals saved set latest_captured_at=fresh.latest from (
+        select standard_product_id,shop_id,currency,max(captured_at) as latest from current_prices group by 1,2,3
+      ) fresh where (saved.standard_product_id,saved.currency,saved.shop_id)=(fresh.standard_product_id,fresh.currency,fresh.shop_id)
+        and saved.latest_captured_at<fresh.latest
+    ), memberships as materialized (
+      ${classifiedOffers(sql`current_prices`, sql`exists (select 1 from catalog_read_membership_totals saved where
+        (saved.standard_product_id,saved.currency,saved.shop_id)=(r.standard_product_id,r.currency,r.shop_id))`)}
+    ) update catalog_read_membership_totals saved set latest_captured_at=fresh.latest from (
+      select standard_product_id,shop_id,currency,coalesce(kind,'unclassified') as membership_kind,max(captured_at) as latest
+      from memberships r where ${classified} group by 1,2,3,4
+    ) fresh where (saved.standard_product_id,saved.currency,saved.membership_kind,saved.shop_id)=
+      (fresh.standard_product_id,fresh.currency,fresh.membership_kind,fresh.shop_id) and saved.latest_captured_at<fresh.latest`.execute(tx);
+}
 
 function refreshTotals(table: 'catalog_read_shop_totals' | 'catalog_read_membership_totals', scope: RawBuilder<unknown>,
   totals: RawBuilder<unknown>) {
@@ -39,28 +84,33 @@ export async function publishCatalogBatch(database: Kysely<DatabaseSchema>, queu
     const lock = await sql<{ acquired: boolean }>`select pg_try_advisory_xact_lock(
       hashtext(current_schema()), hashtext(${ratings ? 'catalog-shop-ratings' : 'catalog-projection'})) as acquired`.execute(tx);
     if (!lock.rows[0]!.acquired) return false;
-    const pending = (await sql<{ shop_id: bigint | null; standard_product_id: bigint | null }>`
-      select shop_id, standard_product_id from catalog_projection_changes
+    const pending = (await sql<{ shop_id: bigint | null; standard_product_id: bigint | null; confirmation: boolean }>`
+      select shop_id, standard_product_id, confirmed_products is not null as confirmation from catalog_projection_changes
       where ${ratings ? sql`shop_id is not null` : sql`shop_id is null`}
       ${standardProductId === undefined ? sql`` : sql`and standard_product_id = ${standardProductId}`}
       order by id limit ${ratings ? 32 : 128}`.execute(tx)).rows;
-    let change = pending[0];
+    let change = pending.find(row => !row.confirmation);
+    if (pending.some(row => row.confirmation)) {
+      await sql`set local jit = off`.execute(tx);
+      await advanceConfirmations(tx, standardProductId);
+      if (!change) return true;
+    }
     if (!ratings && (!change || change.standard_product_id === null)) {
       const missing = (await sql<{ standard_product_id: bigint }>`select standard_product_id
-        from catalog_read_shop_totals where (membership_policy_version is distinct from ${membershipGroupingVersion()}
+        from catalog_read_shop_totals where (membership_policy_version is distinct from ${membershipGroupingFingerprint()}
           or sales_winner_id is null)
           ${standardProductId === undefined ? sql`` : sql`and standard_product_id = ${standardProductId}`}
         limit 1`.execute(tx)).rows[0];
       if (missing) {
         await sql`insert into catalog_projection_changes (standard_product_id) values (${missing.standard_product_id})`.execute(tx);
-        change = { shop_id: null, standard_product_id: missing.standard_product_id };
+        change = { shop_id: null, standard_product_id: missing.standard_product_id, confirmation: false };
       }
     }
     if (!change) return false;
     const ids = new Set<bigint>();
     if (change.standard_product_id !== null) ids.add(change.standard_product_id);
     for (const row of pending) {
-      if (row.standard_product_id !== null) ids.add(row.standard_product_id);
+      if (!row.confirmation && row.standard_product_id !== null) ids.add(row.standard_product_id);
       if (ids.size === 32) break;
     }
     const standards = sql`any(${[...ids].map(String)}::bigint[])`;
@@ -68,7 +118,7 @@ export async function publishCatalogBatch(database: Kysely<DatabaseSchema>, queu
     const predicate = change.shop_id !== null ? sql`shop_id = any(${shopIds.map(String)}::bigint[])`
       : change.standard_product_id !== null ? sql`standard_product_id = ${standards}` : sql`coverage`;
     // Only acknowledge events visible to this snapshot, including out-of-order commits.
-    const events = (await sql<{ id: bigint }>`select id from catalog_projection_changes where ${predicate}`.execute(tx)).rows;
+    const events = (await sql<{ id: bigint; affected_shop_id: bigint | null }>`select id, affected_shop_id from catalog_projection_changes where ${predicate}`.execute(tx)).rows;
     if (change.shop_id !== null) {
       const shops = await tx.selectFrom('shops').select(['id', 'url', 'protocol', 'platform', 'shop_rating', 'rating_manifest'])
         .select(sql<ShopRatingDetails['reports'] | null>`(select jsonb_build_object('count', count(*),
@@ -107,27 +157,25 @@ export async function publishCatalogBatch(database: Kysely<DatabaseSchema>, queu
         where (catalog_shop_ratings.score, catalog_shop_ratings.details) is distinct from (excluded.score, excluded.details)`.execute(tx);
     } else if (change.standard_product_id !== null) {
       await sql`set local jit = off`.execute(tx);
-      const scope = sql`standard_product_id = ${standards} and (
+      const shops = sql`select distinct standard_product_id, affected_shop_id from catalog_projection_changes where ${predicate}`;
+      const scoped = sql`(standard_product_id, shop_id) in (${shops})`;
+      const whole = events.some(event => event.affected_shop_id === null);
+      const scope = whole ? sql`standard_product_id = ${standards} and (
         standard_product_id in (select standard_product_id from catalog_projection_changes where ${predicate} and affected_shop_id is null)
-        or (standard_product_id, shop_id) in (select standard_product_id, affected_shop_id from catalog_projection_changes where ${predicate}))`;
+        or ${scoped})` : scoped;
+      const prices = whole ? sql`select * from catalog_read_offer_prices where ${scope} and available`
+        : sql`select price.* from (${shops}) changed cross join lateral (select * from catalog_read_offer_prices
+            where standard_product_id=changed.standard_product_id and shop_id=changed.affected_shop_id and available offset 0) price`;
       await refreshTotals('catalog_read_shop_totals', scope, sql`
         select standard_product_id, shop_id, currency, min(price), max(captured_at), count(*)::int,
-          (array_agg(product_id order by price, product_id))[1], ${membershipGroupingVersion()},
+          (array_agg(product_id order by price, product_id))[1], ${membershipGroupingFingerprint()},
           (array_agg(product_id order by sold_count desc nulls last, price, product_id))[1],
           (array_agg(sold_count order by sold_count desc nulls last, price, product_id))[1],
           (array_agg(price order by sold_count desc nulls last, price, product_id))[1]
-        from catalog_read_offer_prices where ${scope} and available
+        from (${prices}) prices
         group by standard_product_id, shop_id, currency`).execute(tx);
       await refreshTotals('catalog_read_membership_totals', scope, sql`
-        with classified as materialized (
-          select r.standard_product_id, r.shop_id, r.currency, r.product_id, r.price, r.captured_at, r.sold_count,
-            ${catalogFeature('sp', membershipGroupKind(sql<MembershipKind | null>`mk.kind`))} as kind
-          from catalog_read_offer_prices r
-          join standard_products sp on sp.id = r.standard_product_id
-          left join catalog_membership_kinds mk on mk.product_id = r.product_id
-            and mk.policy_version = ${MEMBERSHIP_POLICY_VERSION}
-          where ${scope} and r.available
-        )
+        with classified as materialized (${classifiedOffers(sql`(${prices})`, sql`true`)})
         select r.standard_product_id, r.shop_id, r.currency, coalesce(r.kind, 'unclassified'),
           min(r.price), max(r.price), max(r.captured_at), count(*)::int,
           (array_agg(r.product_id order by r.price nulls last,
@@ -136,8 +184,7 @@ export async function publishCatalogBatch(database: Kysely<DatabaseSchema>, queu
           (array_agg(r.sold_count order by r.sold_count desc nulls last, r.price, r.product_id))[1],
           (array_agg(r.price order by r.sold_count desc nulls last, r.price, r.product_id))[1]
         from classified r
-        where r.kind is not null or (select ${failedMembershipFeatures()}
-          from products p join shops sh on sh.id = p.shop_id where p.id = r.product_id)
+        where ${classified}
         group by r.standard_product_id, r.shop_id, r.currency, r.kind`).execute(tx);
     } else {
       await sql`update catalog_coverage set shop_count = (select count(*) from shops),

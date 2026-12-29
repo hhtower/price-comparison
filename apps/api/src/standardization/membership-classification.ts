@@ -1,7 +1,12 @@
+import { createHash } from 'node:crypto';
 import { sql, type RawBuilder } from 'kysely';
-import { MEMBERSHIP_KINDS, MEMBERSHIP_POLICY_VERSION, MEMBERSHIP_BRANCH_PARENTS, MEMBERSHIP_BRANCH_POLICIES, membershipBaseKind, membershipDescendants,
+import { MEMBERSHIP_KINDS, MEMBERSHIP_POLICY_VERSION, MEMBERSHIP_BRANCH_PARENTS, MEMBERSHIP_BRANCH_POLICIES, membershipBaseKind, membershipDescendants, membershipGroupingVersion,
   TEAM_MEMBERSHIP_IDENTITIES, TEAM_MEMBERSHIP_KINDS, isTeamMembership, type MembershipClassification, type MembershipKind } from '@price-comparison/catalog/membership-policy';
 import { type JsonValue } from '../database/types.js';
+
+export function membershipGroupingFingerprint(): string {
+  return createHash('sha256').update(membershipGroupingVersion()).digest('hex');
+}
 
 type EvidenceVersion = { content_version: bigint; content_fingerprint: string; standardization_revision: bigint;
   name?: string; spec?: string; source_category?: string; source_data?: JsonValue;

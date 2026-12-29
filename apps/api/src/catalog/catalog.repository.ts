@@ -15,9 +15,9 @@ import { offerDetailText, searchWords, standardSearchText, wordCondition } from 
 import { catalogIdentityNames } from '@price-comparison/catalog/catalog-search';
 import { PriceHistoryRepository, type PriceHistoryScope } from './price-history.repository.js';
 import { catalogFeature, googleMailStandard, groupedStandard } from './google-mail.js';
-import { GOOGLE_MAIL_KINDS, isAiMembership, MEMBERSHIP_GROUPS, MEMBERSHIP_POLICY_VERSION, membershipGroupingVersion,
+import { GOOGLE_MAIL_KINDS, isAiMembership, MEMBERSHIP_GROUPS, MEMBERSHIP_POLICY_VERSION,
   newcomerMembershipKinds, type CatalogFeatureKind, type MembershipGroup, type MembershipKind } from '@price-comparison/catalog/membership-policy';
-import { failedMembershipFeatures, membershipGroupKind } from '../standardization/membership-classification.js';
+import { failedMembershipFeatures, membershipGroupKind, membershipGroupingFingerprint } from '../standardization/membership-classification.js';
 import { supportedClients, minimumDaysDimension, type PurchaseTag } from '@price-comparison/catalog/purchase-attributes';
 import { PRODUCT_TAG_RULES } from '@price-comparison/catalog/product-tag-policy';
 
@@ -545,7 +545,7 @@ function buildCatalogQuery(input: CatalogQuery, source: CatalogRepository['commo
   // Source changes use live rows until the worker publishes all totals in the same transaction.
   const membershipPublished = (id: RawBuilder<unknown>) => sql<boolean>`exists (
     select 1 from catalog_read_shop_totals ready where ready.standard_product_id = ${id}
-      and ready.membership_policy_version = ${membershipGroupingVersion()}
+      and ready.membership_policy_version = ${membershipGroupingFingerprint()}
       ${needsSales ? sql`and ready.sales_winner_id is not null` : sql``}
   ) and not exists (select 1 from catalog_projection_changes pending where pending.standard_product_id = ${id})`;
   const preparedScope = membershipFiltered ? sql`(

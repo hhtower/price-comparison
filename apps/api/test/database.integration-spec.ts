@@ -210,7 +210,7 @@ describe('PostgreSQL database layer', () => {
     const byName = new Map(indexes.rows.map((row) => [row.indexname, row.indexdef]));
 
     for (const name of [
-      'offers_latest',
+      'offers_product',
       'products_active_standardized',
       'ai_batch_claim',
       'ai_job_batches_window_claim',
@@ -225,7 +225,11 @@ describe('PostgreSQL database layer', () => {
     }
     assert.match(byName.get('products_active_standardized')!, /WHERE .*deleted_at IS NULL.*standardization_locked = false/i);
     assert.match(byName.get('ai_publication_units_claim')!, /WHERE .*status.*queued.*running/i);
-    assert.match(byName.get('offers_latest')!, /INCLUDE \(price, currency, is_stale, stock_available\)/i);
+    assert.match(byName.get('offers_product')!, /\(product_id\)$/);
+    for (const table of ['offers', 'catalog_read_offer_prices']) {
+      const stale = indexes.rows.filter(row => row.indexdef.includes(`.${table} `) && row.indexdef.includes('captured_at'));
+      assert.deepEqual(stale, []);
+    }
     assert.match(byName.get('products_name_trgm')!, /USING gin .*gin_trgm_ops/i);
 
     const extension = await sql<{ installed: boolean }>`
