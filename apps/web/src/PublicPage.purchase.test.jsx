@@ -154,7 +154,7 @@ test.each([
   const price = card.querySelector('.quote-price');
   expect(price).not.toHaveTextContent(/单件实测|与标价一致|ⓘ/);
   expect(within(price).getByRole('img', { name: '支付宝' })).toBeVisible();
-  expect(within(price).getByText('2%手续费')).toBeVisible();
+  expect(within(price).getByText('2%')).toBeVisible();
   expect(Boolean(within(price).queryByText('预估'))).toBe(priceStatus === 'estimated');
   const amount = within(price).getByText('¥12.5');
   expect(amount.closest('button')).toBeNull();
@@ -201,21 +201,31 @@ test('open quote hints follow the space below the sticky toolbar while scrolling
 });
 
 test.each([
-  ['支付宝支付', '支付宝', ''],
-  ['微信支付', '微信支付', ''],
+  ['支付宝支付', '支付宝', '≈4.17%'],
+  ['微信支付', '微信支付', '≈0%', { price: '12' }],
+  ['支付宝-无手续费', '支付宝', '0%'],
+  ['支付宝(手续费5%)', '支付宝', '5%'],
+  ['支付宝', '支付宝', '—', { settlementQuantity: 2 }],
+  ['微信', '微信支付', '—', { listedPrice: '0' }],
+  ['微信', '微信支付', '—', { priceStatus: 'estimated' }],
   ['支付价（预估：网页渠道 微信支付 1%）', '微信支付', '1%'],
-  ['USDT-bep20', 'USDT', 'BEP20'],
-  ['USDT(TRC20)', 'USDT', 'TRC20'],
-  ['USDT 汇率折算（预估：含6%手续费）', 'USDT', '折算'],
-  ['USD 汇率折算（预估：含6%手续费）', null, null],
-  ['银行卡', null, '银行卡'],
-])('quote payment keeps the channel and conditions distinct for %s', async (paymentMethod, name, note) => {
+  ['支付价（预估：网页渠道 支付宝【6%】 2.5%）', '支付宝', '2.5%'],
+  ['支付价（预估：售价加6%手续费）', '费用明细', '6%'],
+  ['USDT-bep20', 'USDT', '≈4.17%'],
+  ['USDT(TRC20)', 'USDT', '≈4.17%'],
+  ['USDT 汇率折算（预估：含6%手续费）', 'USDT', '6%'],
+  ['USD 汇率折算（预估：含6%手续费）', '费用明细', '6%'],
+  ['银行卡', '费用明细', '—', { price: '11' }],
+])('quote payment shows just an icon and rate for %s', async (paymentMethod, name, rate, overrides) => {
   window.history.replaceState({}, '', '/products/42');
-  mockApi({ paymentMethod });
+  mockApi({ paymentMethod, listedPrice: '12', ...overrides });
   await renderWithOffers();
   const payment = (await screen.findByRole('article')).querySelector('.quote-payment');
-  if (name) expect(within(payment).getByRole('img', { name })).toBeVisible();
-  expect(payment?.textContent.trim() ?? null).toBe(note);
+  expect(within(payment).getByRole('img', { name })).toBeVisible();
+  expect(payment.textContent).toBe(rate);
+  fireEvent.click(payment);
+  expect(screen.getByRole('tooltip')).toHaveTextContent(paymentMethod);
+  if (rate.startsWith('≈')) expect(payment).toHaveAccessibleDescription(/单件结算价与标价的差额/);
 });
 
 test('only the estimate label explains pricing on hover, focus and tap', async () => {

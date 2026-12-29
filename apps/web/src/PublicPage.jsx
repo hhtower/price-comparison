@@ -244,21 +244,32 @@ const paymentIcons = [
   [/^(?:USDT(?![a-z0-9])(?:支付)?|U支付|U$)/iu, 'USDT', tetherIcon],
 ];
 
-function QuotePayment({ method }) {
-  const text = method?.trim();
-  if (!text || text === '公开支付渠道') return null;
-  const channel = text.startsWith('支付价（预估：') ? text.match(/^支付价（预估：网页渠道 (.+)）$/u)?.[1] : text;
-  if (!channel) return null;
+function QuotePayment({ offer }) {
+  const method = offer.paymentMethod?.trim();
+  if (!method || method === '公开支付渠道' || method === '支付价（预估：售价）') return null;
+  const channel = method.match(/^支付价（预估：网页渠道 (.+)）$/u)?.[1] ?? method;
   const icon = paymentIcons.find(([pattern]) => pattern.test(channel));
-  if (!icon) return /^\w+ 汇率折算/u.test(channel) ? null : <small className="quote-payment">{channel}</small>;
-  const [pattern, name, src] = icon;
-  const detail = channel.replace(pattern, '').replace(/^[\s_-]+/u, '');
-  let note = /[%％]|手续费/u.test(detail) ? detail : '';
-  if (detail.startsWith('汇率折算')) note = '折算';
-  else if (name === 'USDT') note = detail.replace(/^[（(](.+)[）)]$/u, '$1').replace(/(?:bep|erc|trc)20/giu, network => network.toUpperCase());
-  return <small className="quote-payment" title={channel}>
-    <img src={src} width="18" height="18" alt={name} />{note && ` ${note}`}
-  </small>;
+  const percent = channel.normalize('NFKC').match(/\d+(?:\.\d+)?\s*%/gu)?.at(-1);
+  let rate = percent?.replace(/\s/gu, '') ?? (/[免无]手续费/u.test(channel) ? '0%' : null);
+  let note = method;
+  if (!rate) {
+    const listed = Number(offer.listedPrice);
+    const paid = Number(offer.price);
+    if (offer.priceStatus === 'verified' && (offer.settlementQuantity ?? 1) === 1 && !(offer.merchantMinimum > 1) && listed > 0 && paid >= listed) {
+      rate = `≈${Number(((paid - listed) * 100 / listed).toFixed(2))}%`;
+      note += ' · 按单件结算价与标价的差额折算，不代表渠道公布费率';
+    } else {
+      rate = '—';
+      note += ' · 费率未知';
+    }
+  }
+  return <OfferHint className="quote-payment" note={note}>
+    {icon ? <img src={icon[2]} width="18" height="18" alt={icon[1]} />
+      : <svg role="img" aria-label="费用明细" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
+        <path d="M4 2h12v16l-3-2-3 2-3-2-3 2zM7 7h6M7 11h6" />
+      </svg>}
+    {rate}
+  </OfferHint>;
 }
 
 function OfferPrice({ offer, className = '', detailed = false }) {
@@ -271,6 +282,7 @@ function OfferPrice({ offer, className = '', detailed = false }) {
   const expired = offer?.priceStatus === 'expired';
   const showListed = listedAmount !== '—' && amount !== listedAmount;
   const measuredBulk = verifiedBulk(offer);
+  const listedPrice = showListed && <span className="offer-listed-price">{!detailed && <span className="offer-price-separator" aria-hidden="true"> / </span>}标价 {detailed || !available ? listedAmount : formatMoney(listed, '')}{measuredBulk && '/件'}</span>;
   const minimum = measuredBulk && (offer.merchantMinimum ?? offer.settlementQuantity);
   const total = measuredBulk && offer.settlementTotalAmount != null ? formatMoney(offer.settlementTotalAmount, offer.currency) : null;
   const hint = available ? [offer.paymentMethod,
@@ -279,7 +291,6 @@ function OfferPrice({ offer, className = '', detailed = false }) {
   return <span className={`offer-price ${className}${available ? '' : ' price-unavailable'}`} title={detailed ? undefined : hint}>
     <span aria-label={available ? `${label} ${amount}${hint ? `，${hint}` : ''}` : '暂无报价'}>{amount}</span>
     {measuredBulk && <span className="offer-price-suffix">/件</span>}
-    {detailed && available && <QuotePayment method={offer.paymentMethod} />}
     {detailed && measuredBulk && <small className="bulk-note">{minimum} 件起购{total && <>
       {' · '}{minimum !== offer.settlementQuantity && `${offer.settlementQuantity} 件`}合计 <strong>{total}</strong>
     </>}</small>}
@@ -288,7 +299,7 @@ function OfferPrice({ offer, className = '', detailed = false }) {
       ? <OfferHint className="price-estimate" note={ESTIMATE_NOTE}>预估</OfferHint>
       : <span className="offer-price-suffix price-estimate">预估</span>)}
     {!detailed && expired && <small>价格已过期{offer.priceVerifiedAt && ` · ${new Date(offer.priceVerifiedAt).toLocaleDateString('zh-CN')}`}</small>}
-    {showListed && <span className="offer-listed-price">{!detailed && <span className="offer-price-separator" aria-hidden="true"> / </span>}标价 {detailed || !available ? listedAmount : formatMoney(listed, '')}{measuredBulk && '/件'}</span>}
+    {detailed && available ? <small className="quote-meta"><QuotePayment offer={offer} />{listedPrice}</small> : listedPrice}
   </span>;
 }
 
