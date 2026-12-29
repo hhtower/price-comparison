@@ -28,6 +28,7 @@ export interface CrawlSnapshot {
   blocked: Set<string>;
   outcomes: Map<string, SettlementResult>;
   partialList?: boolean;
+  partialRetryMs?: number;
   listError?: Error;
   shopObservation?: ShopObservation;
   offerPolicy?: (item: CrawlProduct, results: ReadonlyMap<string, SettlementResult>) => {
@@ -38,7 +39,8 @@ export interface CrawlSnapshot {
 
 export interface CrawlerHandlerDeps extends Pick<CrawlerConfig, 'publicProxyUrl' | 'selfHostedProxyUrl'> {
   readonly publicFetchFactory?: typeof createQualityFetch;
-  readonly shops?: Pick<ShopsRepository, 'markFetchSucceeded' | 'markFetchFailed'>;
+  readonly shops?: Pick<ShopsRepository, 'markFetchSucceeded' | 'markFetchFailed' | 'markFetchPartial'>;
+  readonly failureBackoff?: (error: unknown) => { baseMs: number; maxMs: number } | undefined;
   readonly targetIntervalMs?: number;
   readonly fetchFactory: (signal: AbortSignal, observe: (event: CrawlerRequestEvent) => void, platformId: string) => (url: any, options?: any) => Promise<Response>;
   readonly collect?: (context: CrawlContext) => Promise<CrawlSnapshot>;

@@ -49,6 +49,16 @@ test('fetch history distinguishes goods success from settlement failure and retr
   expect(screen.getByText(/结算补采.*已结束.*未恢复 1/)).toBeInTheDocument();
 });
 
+test('a completed job with partial goods is not presented as a complete success', async () => {
+  requestJson.mockResolvedValueOnce({ total: 1, items: [{ id: '6', shopName: 'Example', taskType: 'list',
+    status: 'succeeded', error: 'incomplete snapshot', itemCount: 4,
+    settlementReport: { listStatus: 'partial', failed: 0, skipped: 0, verified: 0, estimated: 0 } }] });
+  render(<FetchRuns setMessage={vi.fn()} />);
+  expect(await screen.findByText(/列表 #6.*部分成功.*4 件商品/)).toBeInTheDocument();
+  expect(screen.getByText('incomplete snapshot')).toBeInTheDocument();
+  expect(screen.queryByText(/列表已采集/)).not.toBeInTheDocument();
+});
+
 test('estimates use explicit counts independently of diagnostic reasons', async () => {
   requestJson.mockResolvedValueOnce({ total: 2, items: [{
     id: 'new', shopName: 'New report', taskType: 'list', status: 'succeeded',

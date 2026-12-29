@@ -5,7 +5,7 @@ export type CrawlHostMetrics = {
   connection: number; rate_limited: number; blocked: number; timeout: number; networkMs: number;
 }
 export type CrawlMetricsData = {
-  version: 1; attempts: number; listSucceeded: number; listFailed: number; leaseFailures: number;
+  version: 1; attempts: number; listSucceeded: number; listPartial?: number; listFailed: number; leaseFailures: number;
   requests: number; retries: number;
   durations: { list: number; settlement: number; transaction: number; rate_wait: number; proxy_wait: number; network: number; total: number };
   hosts: Record<string, CrawlHostMetrics>;

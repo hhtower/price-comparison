@@ -60,6 +60,8 @@ export interface ShopTable {
   enabled: Generated<boolean>;
   last_fetch_at: NullableTimestamp;
   last_success_at: NullableTimestamp;
+  last_partial_at: NullableTimestamp;
+  last_failure_at: NullableTimestamp;
   next_fetch_at: GeneratedTimestamp;
   fetch_backoff_level: Generated<number>;
   scheduler_lease_until: NullableTimestamp;

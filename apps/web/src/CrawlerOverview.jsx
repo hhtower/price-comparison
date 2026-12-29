@@ -27,6 +27,7 @@ const verificationLabels = {
 };
 const healthLabels = {
   fresh: '正常',
+  partial: '列表部分更新，仍有商品待复查',
   no_history: '暂无成功记录',
   no_success: '超过两个目标周期无列表成功',
   majority_stale: '多数店铺未及时更新',
@@ -144,7 +145,7 @@ export default function CrawlerOverview({ status, error, loading, onRefresh }) {
         <h4>平台新鲜度</h4>
         <p className="ai-field-help">
           目标周期 {duration(diagnostics.targetIntervalMs)}；超过两个周期（{duration(diagnostics.staleAfterMs)}）视为过期。
-          店铺按最后列表成功时间，公开在售报价按抓取时间判断；补采核验不刷新报价抓取时间。
+          店铺完整成功与部分更新分开记录；覆盖率按两个周期内更新的公开在售报价计算，补采核验不刷新报价抓取时间。
         </p>
         {alerts.length ? <div className="ai-error crawler-health-alert" role="alert">
           {alerts.map(item => <p key={item.host}>{item.host}：{healthLabels[item.status]}</p>)}
@@ -152,8 +153,8 @@ export default function CrawlerOverview({ status, error, loading, onRefresh }) {
         {health.length ? <div className="data-table-wrap">
           <table className="crawler-health-table" aria-label="平台抓取新鲜度">
             <thead><tr>
-              <th scope="col">平台 / 域名</th><th scope="col">列表成功时间</th>
-              <th scope="col">公开在售报价</th><th scope="col">近1小时结果与失败原因</th>
+              <th scope="col">平台 / 域名</th><th scope="col">列表更新时间</th>
+              <th scope="col">公开在售报价</th><th scope="col">近1小时结果与异常原因</th>
             </tr></thead>
             <tbody>{health.map(item => <tr key={item.host}>
               <th scope="row">{item.host}
@@ -162,13 +163,16 @@ export default function CrawlerOverview({ status, error, loading, onRefresh }) {
               </th>
               <td>
                 <span>最近成功：{item.lastSuccessAt ? <time dateTime={item.lastSuccessAt}>{formatTime(item.lastSuccessAt)}</time> : '暂无成功记录'}</span>
-                <small>最早成功：{item.oldestSuccessAt ? <time dateTime={item.oldestSuccessAt}>{formatTime(item.oldestSuccessAt)}</time> : '暂无成功记录'}</small>
+                {item.activeShops > 1 && <small>最早成功：{item.oldestSuccessAt ? <time dateTime={item.oldestSuccessAt}>{formatTime(item.oldestSuccessAt)}</time> : '暂无成功记录'}</small>}
+                {item.lastPartialAt && <small>部分更新：<time dateTime={item.lastPartialAt}>{formatTime(item.lastPartialAt)}</time></small>}
+                {item.lastFailureAt && <small>最近失败：<time dateTime={item.lastFailureAt}>{formatTime(item.lastFailureAt)}</time></small>}
               </td>
               <td>{item.publicOffers > 0 ? <span className={item.staleOffers > 0 ? 'crawler-health-stale' : undefined}>
                 过期 {count(item.staleOffers)} / {count(item.publicOffers)}
+                <small>更新覆盖率 {percent(item.publicOffers - item.staleOffers, item.publicOffers)}</small>
               </span> : '暂无公开在售报价'}</td>
               <td>
-                <span>列表成功 {count(item.listSucceeded)} / 失败 {count(item.listFailed)} · 补采失败 {count(item.settlementFailed)}</span>
+                <span>列表成功 {count(item.listSucceeded)} / 部分更新 {count(item.listPartial ?? 0)} / 失败 {count(item.listFailed)} · 补采失败 {count(item.settlementFailed)}</span>
                 {item.topErrors.length ? item.topErrors.map(error => <small key={error.cause}>
                   {error.cause}：列表 {count(error.list)} / 补采 {count(error.settlement)}
                 </small>) : <small>暂无失败</small>}

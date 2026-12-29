@@ -33,7 +33,8 @@ function SettlementSummary({ run }) {
     ? ['failed', 'cancelled', 'succeeded'].includes(run.status) ? '已结束 · 未恢复' : '待重试'
     : '可补采';
   return <>
-    <span>{isSupplement ? '结算补采' : '列表已采集'} · 核验成功 {verified} · 预估 {estimated} · 失败 {report.failed} · 跳过 {report.skipped}{report.retryable > 0 ? ` · ${retryLabel} ${report.retryable}` : ''}</span>
+    <span>{isSupplement ? '结算补采' : report.listStatus === 'partial' ? '列表部分更新' : '列表已采集'} · 核验成功 {verified} · 预估 {estimated} · 失败 {report.failed} · 跳过 {report.skipped}{report.retryable > 0 ? ` · ${retryLabel} ${report.retryable}` : ''}</span>
+    {report.listStatus === 'partial' && run.error && <span>{run.error}</span>}
     <span>{Object.entries(report.reasons || {}).map(([reason, count]) => `${SETTLEMENT_REASONS[reason] || reason} ${count}`).join(' · ')}</span>
   </>;
 }
@@ -102,7 +103,7 @@ export default function FetchRuns() {
             <div className="run-card-content">
               {run.taskType === 'settlement'
                 ? <span>{run.sourceFetchRunId ? `补采任务 #${run.id} · 来源列表 #${run.sourceFetchRunId}` : `独立结算任务 #${run.id}`} · {RUN_STATUS[run.status] || run.status}</span>
-                : <span>列表 #{run.id} · {RUN_STATUS[run.status] || run.status} · {run.itemCount ?? run.product_count ?? 0} 件商品</span>}
+                : <span>列表 #{run.id} · {run.status === 'succeeded' && run.settlementReport?.listStatus === 'partial' ? '部分成功' : RUN_STATUS[run.status] || run.status} · {run.itemCount ?? run.product_count ?? 0} 件商品</span>}
               <SettlementSummary run={run} />
               <RunMetrics metrics={run.crawlMetrics} />
             </div>

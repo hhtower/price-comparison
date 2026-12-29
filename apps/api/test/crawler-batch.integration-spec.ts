@@ -6,7 +6,9 @@ import { Kysely, PostgresDialect, sql, type KyselyPlugin } from 'kysely';
 import { Pool } from 'pg';
 import { migrateToLatest } from '../scripts/migrate.js';
 import * as facets from '../src/database/migrations/105_nonempty_facet_counts_20261228.js';
-import { type DatabaseSchema } from '../src/database/types.js';
+import { jsonb, type DatabaseSchema } from '../src/database/types.js';
+import { DiagnosticsRepository } from '../src/crawler/diagnostics.repository.js';
+import { ShopsRepository } from '../src/shops/shops.repository.js';
 import { ProductsRepository, prepareCrawlSnapshot, productMapKey, type FetchedProduct } from '../src/products/products.repository.js';
 import { softDeleteProductNames } from '../src/products/product-name-deletion.js';
 import { normalizeSourceEvidence, productContentFingerprint } from '../src/standardization/fingerprint.js';
@@ -58,6 +60,35 @@ describe('crawler product batch persistence', () => {
       name: randomUUID(), enabled: true,
     }).returning('id').executeTakeFirstOrThrow();
   }
+
+  test('partial progress resets backoff without renewing complete list or failure timestamps', async () => {
+    const { id } = await shop();
+    const shops = new ShopsRepository(db);
+    const diagnostics = new DiagnosticsRepository(db);
+    const old = new Date(Date.now() - 86_400_000);
+    await db.updateTable('shops').set({ url: 'https://partial.example/', last_success_at: old, fetch_backoff_level: 12 }).where('id', '=', id).execute();
+    await shops.markFetchFailed(id, 'timeout');
+    const failed = await shops.findById(id);
+    assert.ok(failed?.last_failure_at);
+    await db.transaction().execute(tx => shops.markFetchPartial(id, 'incomplete snapshot', 300_000, tx));
+    const updated = await shops.findById(id);
+    assert.ok(updated?.last_partial_at);
+    assert.deepEqual(updated.last_success_at, old);
+    assert.deepEqual(updated.last_failure_at, failed.last_failure_at);
+    assert.equal(Number(updated.fetch_backoff_level), 0);
+    assert.equal(updated.next_fetch_at.getTime() - updated.last_partial_at.getTime(), 300_000);
+    await db.insertInto('fetch_runs').values({ shop_id: id, status: 'succeeded', item_count: 2n,
+      started_at: new Date(), finished_at: new Date(), settlement_report: jsonb({ listStatus: 'partial' }), error: 'incomplete snapshot' }).execute();
+    const read = async () => (await diagnostics.snapshot()).health.find(entry => entry.host === 'partial.example')!;
+    const progress = await read();
+    assert.equal(progress.status, 'partial');
+    assert.deepEqual([progress.listSucceeded, progress.listPartial, progress.listFailed], [0, 1, 0]);
+    assert.equal(progress.topErrors[0].cause, '商品列表不完整');
+    await db.updateTable('shops').set({ last_partial_at: old }).where('id', '=', id).execute();
+    assert.equal((await read()).status, 'no_success');
+    await shops.markFetchSucceeded(id);
+    assert.equal((await read()).status, 'fresh');
+  });
 
   function row(shopId: bigint, externalId: string, extras: Partial<FetchedProduct> = {}): FetchedProduct {
     return { shopId, externalId, name: `Product ${externalId}`, description: `Original body ${externalId}`, spec: 'monthly',

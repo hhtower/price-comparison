@@ -25,6 +25,7 @@ export interface CrawlerDiagnostics {
   deferred: number;
   windowRuns: number;
   listSucceeded: number;
+  listPartial: number;
   listFailed: number;
   coverage: {
     eligible: number; verified: number; priced: number; estimated: number; expired: number; missing: number;
@@ -53,16 +54,19 @@ export interface PlatformHealth {
   host: string;
   activeShops: number;
   lastSuccessAt: string | null;
+  lastPartialAt: string | null;
+  lastFailureAt: string | null;
   oldestSuccessAt: string | null;
   staleShops: number;
   neverSucceededShops: number;
   listSucceeded: number;
+  listPartial: number;
   listFailed: number;
   settlementFailed: number;
   topErrors: { cause: string; list: number; settlement: number }[];
   publicOffers: number;
   staleOffers: number;
-  status: 'fresh' | 'no_history' | 'no_success' | 'majority_stale' | 'stale_offers';
+  status: 'fresh' | 'partial' | 'no_history' | 'no_success' | 'majority_stale' | 'stale_offers';
 }
 
 function validMetrics(value: unknown): value is CrawlMetricsData {
@@ -103,10 +107,12 @@ export class DiagnosticsRepository {
           count(*) filter (where task_type = 'settlement' and status = 'running' and lease_until > ${now})::text as settlement_running,
           count(*) filter (where task_type = 'settlement' and available_at > ${now})::text as settlement_deferred
         from fetch_runs where status in ('queued', 'running')`.execute(this.database),
-      sql<{ shop_id: bigint; failure_cause: string | null; list_succeeded: string; list_failed: string; failed_recent: string; settlement_failed: string }>`
+      sql<{ shop_id: bigint; failure_cause: string | null; list_succeeded: string; list_partial: string; list_failed: string; failed_recent: string; settlement_failed: string }>`
         select shop_id,
-          case when status <> 'failed' then null
+          case when status <> 'failed' and not partial then null
             when left(error, 512) like '%店铺编号不能为空%' then '缺少店铺编号'
+            when left(error, 512) ~* 'pagination|duplicate product|duplicate SKU' then '分页或商品标识冲突'
+            when left(error, 512) ~* 'incomplete snapshot' then '商品列表不完整'
             when left(error, 512) ~* 'HTTP [45][0-9]{2}' then upper(substring(left(error, 512) from '(?i)HTTP [45][0-9]{2}'))
             when left(error, 512) ~* 'timeout|timed out|超时' then '请求超时'
             when left(error, 512) ~* 'proxy|代理' then '代理错误'
@@ -114,11 +120,15 @@ export class DiagnosticsRepository {
             when left(error, 512) ~* 'invalid|schema|json|响应|协议' then '响应校验失败'
             when left(error, 512) ~* 'fetch failed|ECONN|ENOTFOUND|network|网络|连接' then '网络连接失败'
             else '其他错误' end as failure_cause,
-          count(*) filter (where task_type = 'list' and status = 'succeeded')::text as list_succeeded,
+          count(*) filter (where task_type = 'list' and status = 'succeeded' and not partial)::text as list_succeeded,
+          count(*) filter (where partial)::text as list_partial,
           count(*) filter (where task_type = 'list' and status = 'failed')::text as list_failed,
           count(*) filter (where status = 'failed')::text as failed_recent,
           count(*) filter (where task_type = 'settlement' and status = 'failed')::text as settlement_failed
-        from fetch_runs where status in ('succeeded', 'failed') and finished_at >= ${windowStart}
+        from (select shop_id, status, task_type, error,
+          case when task_type = 'list' and status = 'succeeded' and error is not null
+            then settlement_report->>'listStatus' is not distinct from 'partial' else false end as partial
+          from fetch_runs where status in ('succeeded', 'failed') and finished_at >= ${windowStart}) recent
         group by shop_id, failure_cause`.execute(this.database),
       sql<{ shop_id: bigint; eligible: string; verified: string; stale: string; priced: string;
         estimated: string; expired: string; missing: string; recently_verified: string }>`
@@ -149,7 +159,7 @@ export class DiagnosticsRepository {
           where latest.available offset 0
         ) latest group by latest.shop_id) coverage
         join shops sh on sh.id = coverage.shop_id and sh.enabled and sh.deleted_at is null`.execute(this.database),
-      this.database.selectFrom('shops').select(['id', 'platform', 'protocol', 'url', 'last_success_at'])
+      this.database.selectFrom('shops').select(['id', 'platform', 'protocol', 'url', 'last_success_at', 'last_partial_at', 'last_failure_at'])
         .where('enabled', '=', true).where('deleted_at', 'is', null).execute().then(rows => {
           for (const shop of rows) {
             const host = shopHost(shop.url);
@@ -169,6 +179,7 @@ export class DiagnosticsRepository {
         from shops sh
         join lateral (select crawl_metrics from fetch_runs
           where shop_id = sh.id and task_type = 'list' and status = 'succeeded' and crawl_metrics is not null
+            and (error is null or settlement_report->>'listStatus' is distinct from 'partial')
           order by finished_at desc nulls last, id desc limit 1) latest on true
         where sh.enabled and sh.deleted_at is null`.execute(this.database),
     ]);
@@ -184,12 +195,16 @@ export class DiagnosticsRepository {
       });
       let entry = health.get(host);
       if (!entry) {
-        entry = { host, activeShops: 0, lastSuccessAt: null, oldestSuccessAt: null, staleShops: 0,
-          neverSucceededShops: 0, listSucceeded: 0, listFailed: 0, settlementFailed: 0,
+        entry = { host, activeShops: 0, lastSuccessAt: null, lastPartialAt: null, lastFailureAt: null, oldestSuccessAt: null, staleShops: 0,
+          neverSucceededShops: 0, listSucceeded: 0, listPartial: 0, listFailed: 0, settlementFailed: 0,
           topErrors: [], publicOffers: 0, staleOffers: 0, status: 'fresh' };
         health.set(host, entry);
       }
       entry.activeShops++;
+      const partial = shop.last_partial_at && new Date(shop.last_partial_at).toISOString();
+      const failure = shop.last_failure_at && new Date(shop.last_failure_at).toISOString();
+      if (partial && (!entry.lastPartialAt || partial > entry.lastPartialAt)) entry.lastPartialAt = partial;
+      if (failure && (!entry.lastFailureAt || failure > entry.lastFailureAt)) entry.lastFailureAt = failure;
       if (shop.last_success_at) {
         const success = new Date(shop.last_success_at).toISOString();
         if (!entry.lastSuccessAt || success > entry.lastSuccessAt) entry.lastSuccessAt = success;
@@ -197,15 +212,17 @@ export class DiagnosticsRepository {
         if (success < staleBefore.toISOString()) entry.staleShops++;
       } else entry.neverSucceededShops++;
     }
-    let listSucceeded = 0, listFailed = 0, failedRecent = 0, settlementFailed = 0;
+    let listSucceeded = 0, listPartial = 0, listFailed = 0, failedRecent = 0, settlementFailed = 0;
     for (const row of recent.rows) {
       listSucceeded += Number(row.list_succeeded);
+      listPartial += Number(row.list_partial);
       listFailed += Number(row.list_failed);
       failedRecent += Number(row.failed_recent);
       settlementFailed += Number(row.settlement_failed);
       const entry = health.get(hostByShop.get(row.shop_id) ?? '');
       if (!entry) continue;
       entry.listSucceeded += Number(row.list_succeeded);
+      entry.listPartial += Number(row.list_partial);
       entry.listFailed += Number(row.list_failed);
       entry.settlementFailed += Number(row.settlement_failed);
       if (row.failure_cause) {
@@ -214,7 +231,7 @@ export class DiagnosticsRepository {
           error = { cause: row.failure_cause, list: 0, settlement: 0 };
           entry.topErrors.push(error);
         }
-        error.list += Number(row.list_failed);
+        error.list += Number(row.list_failed) + Number(row.list_partial);
         error.settlement += Number(row.settlement_failed);
       }
     }
@@ -248,7 +265,11 @@ export class DiagnosticsRepository {
         : host.observedPerMinute < host.requiredPerMinute ? 'below_required' : 'meeting_required';
     }
     for (const entry of health.values()) {
-      entry.status = !entry.lastSuccessAt ? 'no_history'
+      const recentlyPartial = entry.lastPartialAt && entry.lastPartialAt >= staleBefore.toISOString()
+        && (!entry.lastSuccessAt || entry.lastPartialAt > entry.lastSuccessAt);
+      entry.status = recentlyPartial ? 'partial'
+        : !entry.lastSuccessAt && !entry.lastPartialAt ? 'no_history'
+        : !entry.lastSuccessAt ? 'no_success'
         : entry.lastSuccessAt < staleBefore.toISOString() ? 'no_success'
         : (entry.staleShops + entry.neverSucceededShops) * 2 > entry.activeShops ? 'majority_stale'
         : entry.staleOffers * 2 > entry.publicOffers ? 'stale_offers' : 'fresh';
@@ -260,7 +281,7 @@ export class DiagnosticsRepository {
       oldestQueuedMs: queue.rows[0]?.oldest ? Math.max(0, now.getTime() - new Date(queue.rows[0].oldest).getTime()) : null,
       instances: { queued: Number(queue.rows[0]?.queued ?? 0), running: Number(queue.rows[0]?.running ?? 0),
         failedRecent },
-      deferred: Number(queue.rows[0]?.deferred ?? 0), windowRuns: listSucceeded + listFailed, listSucceeded, listFailed,
+      deferred: Number(queue.rows[0]?.deferred ?? 0), windowRuns: listSucceeded + listPartial + listFailed, listSucceeded, listPartial, listFailed,
       coverage: totals,
       verification: { windowMs: verificationWindowMs, ttlMs: quoteTtlMs,
         hosts: [...verification.values()].sort((a, b) => a.host.localeCompare(b.host)) },

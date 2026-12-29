@@ -187,6 +187,15 @@ export class ShopsRepository {
     else await this.database.transaction().execute(record);
   }
 
+  async markFetchPartial(shopId: bigint, reason: string, retryMs: number, tx: Transaction<DatabaseSchema>): Promise<void> {
+    const now = new Date();
+    await tx.updateTable('shops').set({
+      last_fetch_at: now, last_partial_at: now, last_error: reason, fetch_backoff_level: 0,
+      scheduler_lease_until: null, next_fetch_at: new Date(now.getTime() + Math.max(1_000, retryMs)),
+    }).where('id', '=', shopId).execute();
+    await bumpCatalogVersion(tx);
+  }
+
   async markFetchFailed(shopId: bigint, error: string, baseMs = 30_000, maxMs = 3_600_000, transaction?: Transaction<DatabaseSchema>): Promise<void> {
     const record = async (tx: Transaction<DatabaseSchema>) => {
       const shop = await tx.selectFrom('shops').select('fetch_backoff_level').where('id', '=', shopId).forUpdate().executeTakeFirst();
@@ -194,7 +203,7 @@ export class ShopsRepository {
       const level = Number(shop?.fetch_backoff_level ?? 0) + 1;
       const delay = Math.min(maxMs, baseMs * 2 ** Math.max(0, level - 1));
       await tx.updateTable('shops').set({
-        last_fetch_at: new Date(), fetch_backoff_level: level, next_fetch_at: new Date(Date.now() + delay),
+        last_fetch_at: new Date(), last_failure_at: new Date(), fetch_backoff_level: level, next_fetch_at: new Date(Date.now() + delay),
         scheduler_lease_until: null, last_error: error,
         ...(isUnavailableShopError(error) ? { enabled: false } : {}),
       }).where('id', '=', shopId).execute();

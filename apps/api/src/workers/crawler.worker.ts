@@ -86,7 +86,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
         return;
       }
       listStarted = performance.now();
-      const { completeList, listings: crawled = completeList, blocked, outcomes, partialList = false, listError, shopObservation, offerPolicy, refresh } =
+      const { completeList, listings: crawled = completeList, blocked, outcomes, partialList = false, partialRetryMs, listError, shopObservation, offerPolicy, refresh } =
         await (deps.collect ? deps.collect(context) : collectCatalog(context, deps));
       metrics.data.durations.list += Math.round(performance.now() - listStarted);
       listFinished = true;
@@ -94,7 +94,10 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
       const capturedAt = new Date();
       releaseWrite = await deps.acquireWrite?.(crawled.length, signal, String(job.row.claim_token));
       signal.throwIfAborted();
-      const report = settlementReport(outcomes.values(), listError ? 'partial' : 'succeeded');
+      const partial = partialList && partialRetryMs !== undefined;
+      if (partial && !crawled.length) throw listError ?? new Error('incomplete snapshot without usable items');
+      const partialReason = partial ? listError?.message ?? 'incomplete snapshot' : undefined;
+      const report = settlementReport(outcomes.values(), partial || listError ? 'partial' : 'succeeded');
       const settlementError = describeSettlementError(report);
       const inputs = crawled.map(item => ({ shopId, externalId: String(item.externalId), name: String(item.name), sourceName: item.sourceName ?? item.name,
         description: item.description ?? '', spec: String(item.spec ?? ''), sourceCategory: String(item.sourceCategory ?? ''),
@@ -141,7 +144,10 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
           await transaction.insertInto('standardization_outbox').values(events.map(event => ({ product_id: event.product_id, event_id: event.id, fingerprint: event.fingerprint, status: 'queued' }))).onConflict(c => c.doNothing()).execute();
         }
         await refresh?.(transaction);
-        if (listError) {
+        if (partial && partialReason !== undefined) {
+          await shops.markFetchPartial(shopId, partialReason, partialRetryMs, transaction);
+          metrics.data.listPartial = (metrics.data.listPartial ?? 0) + 1;
+        } else if (listError) {
           await shops.markFetchFailed(shopId, listError.message, undefined, undefined, transaction);
           metrics.data.listFailed++;
         } else {
@@ -153,19 +159,20 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
         metrics.data.durations.transaction = transactionBefore + Math.round(performance.now() - transactionStarted!);
         metrics.data.durations.total = initialTotal + Math.round(performance.now() - startedAt);
         const completed = await transaction.updateTable('fetch_runs').set({
-          item_count: BigInt(crawled.length), settlement_report: jsonb(report), error: listError?.message ?? settlementError, crawl_metrics: jsonb(metrics.data),
-          ...(listError ? {} : { status: 'succeeded' as const, finished_at: sql<Date>`now()`, claimed_by: null, claim_token: null, lease_until: null }),
+          item_count: BigInt(crawled.length), settlement_report: jsonb(report), error: partialReason ?? listError?.message ?? settlementError, crawl_metrics: jsonb(metrics.data),
+          ...(listError && !partial ? {} : { status: 'succeeded' as const, finished_at: sql<Date>`now()`, claimed_by: null, claim_token: null, lease_until: null }),
         })
           .where(crawlClaim(job)).executeTakeFirst();
         if (completed.numUpdatedRows !== 1n) throw new Error('crawler lease expired before commit');
         signal.throwIfAborted();
       });
       snapshotPersisted = true;
-      if (listError) throw listError;
+      if (listError && !partial) throw listError;
     } catch (error) {
       if (!snapshotPersisted) {
         if (!isSettlement) {
           metrics.data.listSucceeded = Number((job.row.crawl_metrics as any)?.listSucceeded ?? 0);
+          metrics.data.listPartial = Number((job.row.crawl_metrics as any)?.listPartial ?? 0);
           metrics.data.listFailed = Number((job.row.crawl_metrics as any)?.listFailed ?? 0) + 1;
           if (!listFinished) metrics.data.durations.list += Math.round(performance.now() - listStarted);
         }
@@ -181,7 +188,8 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
           // An obsolete run must never hide quotes from a replacement or a changed source.
           try { await assertCurrentCrawl(transaction, job, shop); } catch { return; }
           signal.throwIfAborted();
-          await shops.markFetchFailed(shopId, error instanceof Error ? error.message : String(error), undefined, undefined, transaction);
+          const delay = deps.failureBackoff?.(error);
+          await shops.markFetchFailed(shopId, error instanceof Error ? error.message : String(error), delay?.baseMs, delay?.maxMs, transaction);
           // Publish the outcome before WorkerRuntime decides whether this run is retried.
           // The final lease predicate also rolls back health/cache writes after a lock wait.
           const recorded = await transaction.updateTable('fetch_runs').set({ error: error instanceof Error ? error.message : String(error) })

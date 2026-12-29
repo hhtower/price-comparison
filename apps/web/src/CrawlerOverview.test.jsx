@@ -66,6 +66,17 @@ test('never-successful shops are shown honestly without inventing an outage dura
   expect(within(health).queryByText('正常')).not.toBeInTheDocument();
 });
 
+test('partial refresh shows its own clock, public offer coverage and failures', () => {
+  render(<CrawlerOverview status={snapshot([{ ...fresh, status: 'partial', listPartial: 2, staleOffers: 3,
+    lastPartialAt: '2026-12-03T10:30:00.000Z', lastFailureAt: '2026-12-03T10:15:00.000Z' }])} />);
+  const row = screen.getByRole('row', { name: /second\.example/ });
+  expect(row).toHaveTextContent('更新覆盖率 75%');
+  expect(row).toHaveTextContent('部分更新 2');
+  expect(row).toHaveTextContent('最近失败');
+  expect(screen.getByRole('alert')).toHaveTextContent('列表部分更新');
+  expect(row).not.toHaveTextContent('无列表成功');
+});
+
 test('shows fresh success and empty states without false alarms', () => {
   const view = render(<CrawlerOverview status={snapshot([fresh])} />);
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
