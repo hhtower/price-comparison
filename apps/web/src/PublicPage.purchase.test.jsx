@@ -233,6 +233,21 @@ test.each([
   if (paymentMethod.startsWith('USDT-')) expect(tooltip).toHaveTextContent('USDT-bep20');
 });
 
+test('a second tap dismisses the payment hint even when the first tap focused the button', async () => {
+  window.history.replaceState({}, '', '/products/42');
+  mockApi({ paymentMethod: '微信支付', listedPrice: '12.5' });
+  await renderWithOffers();
+  const payment = (await screen.findByRole('article')).querySelector('.quote-payment');
+  fireEvent.pointerDown(payment, { pointerType: 'touch' });
+  fireEvent.focus(payment);
+  fireEvent.click(payment);
+  expect(payment).toHaveAccessibleDescription('微信支付');
+  fireEvent.pointerDown(payment, { pointerType: 'touch' });
+  fireEvent.click(payment);
+  expect(payment).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByRole('tooltip')).toBeNull();
+});
+
 test('only the estimate label explains pricing on hover, focus and tap', async () => {
   window.history.replaceState({}, '', '/products/42');
   mockApi({ priceStatus: 'estimated', paymentMethod: '支付价（预估：售价）' });

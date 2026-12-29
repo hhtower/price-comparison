@@ -206,6 +206,7 @@ function alignPinnedRow(target, toolbar, list, index) {
 }
 
 function positionOfferHint(tooltip) {
+  const payment = tooltip.previousElementSibling.classList.contains('quote-payment');
   const toolbar = tooltip.closest('.product-page-heading') ? null : tooltip.closest('.product-page-details')?.querySelector('.detail-query-panel');
   const shopHeading = tooltip.closest('.quote-row')?.closest('.shop-group')?.querySelector('.shop-group-heading');
   function update() {
@@ -213,7 +214,8 @@ function positionOfferHint(tooltip) {
     if (!anchor) return;
     const above = anchor.top - ((shopHeading ?? toolbar)?.getBoundingClientRect().bottom ?? 0);
     const below = window.innerHeight - anchor.bottom;
-    tooltip.toggleAttribute('data-below', above < tooltip.offsetHeight + 8 && below > above);
+    const needed = tooltip.offsetHeight + 8;
+    tooltip.toggleAttribute('data-below', (payment && below >= needed) || (above < needed && below > above));
   }
   update();
   window.addEventListener('scroll', update, { passive: true });
@@ -226,11 +228,18 @@ function positionOfferHint(tooltip) {
 
 function OfferHint({ children, note, className }) {
   const [open, setOpen] = useState(false);
+  const dismissOnTap = useRef(false);
   const id = React.useId();
   return <span className="offer-hint" onPointerLeave={event => { if (event.pointerType !== 'touch') setOpen(false); }}>
     <button type="button" className={className} aria-expanded={open} aria-describedby={open ? id : undefined}
       onPointerEnter={event => { if (event.pointerType !== 'touch') setOpen(true); }}
-      onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} onClick={() => setOpen(true)}
+      onPointerDown={event => { dismissOnTap.current = event.pointerType === 'touch' && open; }}
+      onFocus={() => setOpen(true)} onBlur={() => setOpen(false)}
+      onClick={event => {
+        event.currentTarget.focus({ preventScroll: true });
+        setOpen(!dismissOnTap.current);
+        dismissOnTap.current = false;
+      }}
       onKeyDown={event => { if (open && event.key === 'Escape') { event.stopPropagation(); setOpen(false); } }}>{children}</button>
     {open && <span role="tooltip" id={id} ref={positionOfferHint}>{note}</span>}
   </span>;
