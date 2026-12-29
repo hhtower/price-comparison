@@ -20,12 +20,17 @@ export const standardSearchText = sql`lower(normalize(concat_ws(' ', sp.name, sp
         with ordinality as tier_terms(term, ordinal))),
   array_to_string(sp.aliases, ' ')), NFKC))`;
 
+export function offerDetailText(spec: RawBuilder<unknown>, description: RawBuilder<unknown>) {
+  return sql`lower(normalize(concat_ws(' ', ${spec}, regexp_replace(regexp_replace(regexp_replace(${description},
+    '<(script|style)([[:space:]][^>]*)?>.*?</\\1>', '', 'gi'), '<[^>]+>', '', 'g'), '&nbsp;|&#160;', ' ', 'gi')), NFKC))`;
+}
+
 export function wordCondition(word: string, identity: RawBuilder<unknown>, title?: RawBuilder<unknown>, shop?: RawBuilder<unknown>) {
   const term = `%${word.replace(/[\\%_]/gu, '\\$&')}%`;
   const matches = sql`${identity} like lower(${term})`;
-  if (!title || !shop) return matches;
+  if (!title) return matches;
   const normalized = sql`lower(normalize(${title}, NFKC))`;
   const searchable = word.startsWith('支持')
     ? sql`regexp_replace(${normalized}, '(不|未|暂不|暂未)[[:space:]]*支持', '', 'g')` : normalized;
-  return sql`(${matches} or ${searchable} like lower(${term}) or ${shop} like lower(${term}))`;
+  return sql`(${matches} or ${searchable} like lower(${term})${shop ? sql` or ${shop} like lower(${term})` : sql``})`;
 }

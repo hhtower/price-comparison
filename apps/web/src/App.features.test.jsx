@@ -108,7 +108,7 @@ test('route kind overrides malicious query and stays fixed after reset, clear, s
   fireEvent.click(await screen.findByRole('button', { name: '清除全部', exact: true }));
   fireEvent.click(screen.getByRole('button', { name: '应用筛选', exact: true }));
   expect(screen.getByRole('button', { name: '筛选', exact: true })).toBeInTheDocument();
-  fireEvent.change(screen.getByRole('textbox', { name: '搜索商铺或报价' }), { target: { value: '成品号' } });
+  fireEvent.change(screen.getByRole('textbox', { name: '搜索商品名称、描述或规格' }), { target: { value: '成品号' } });
   fireEvent.submit(screen.getByRole('form', { name: '详情查询' }));
   await waitFor(() => expect(requests.some(url => url.searchParams.get('q') === '成品号')).toBe(true));
   fireEvent.click(screen.getByRole('button', { name: '报价排序' }));

@@ -11,7 +11,7 @@ import { CATALOG_PLATFORMS, groupCatalogPlatforms, normalizeCatalogPlatform } fr
 import { catalogPlatformGroup } from './catalog-order.js';
 import { CATALOG_QUOTE_POLICY, checkoutKey, checkoutTotal, commonPriceRanges, defaultQuotePolicy, verifiedCheckout, verifiedTotal, type QuotePolicy } from './quote-policy.js';
 import { sanitizeOfferName, standardProductDisplayName, standardProductKind } from '@price-comparison/catalog/catalog-display';
-import { searchWords, standardSearchText, wordCondition } from './offer-search.js';
+import { offerDetailText, searchWords, standardSearchText, wordCondition } from './offer-search.js';
 import { catalogIdentityNames } from '@price-comparison/catalog/catalog-search';
 import { PriceHistoryRepository, type PriceHistoryScope } from './price-history.repository.js';
 import { catalogFeature, googleMailStandard, groupedStandard } from './google-mail.js';
@@ -514,7 +514,7 @@ function buildCatalogQuery(input: CatalogQuery, source: CatalogRepository['commo
     ? sql`sp.platform_group = ${requestedPlatform}` : sql`lower(btrim(sp.platform)) = ${requestedPlatform}`})`;
   const words = searchWords(input.search ?? '');
   const matchWord = (word: string) => scopedSearch
-    ? wordCondition(word, sql`cs.search_text`, sql`r.product_name`, sql`sh.search_text`)
+    ? wordCondition(word, sql`cs.search_text`, sql`concat_ws(' ', r.product_name, copy.detail_text)`)
     : wordCondition(word, sql`cs.search_text`);
   const standardWords = !scopedSearch && !input.membershipSearch ? words : [];
   const aiSearch = input.membershipSearch?.terms.reduce((text, term) => text.replaceAll(term, ''), input.search ?? '')
@@ -688,6 +688,10 @@ function buildCatalogQuery(input: CatalogQuery, source: CatalogRepository['commo
           ${input.groupByName ? sql`, ${normalizedProductName('r.product_name')} as name_key` : sql``}
           ${needsSales ? sql`, r.sold_count as sales_count_sort` : sql``}`}
       from ${sql.table(source)} r
+      ${scopedSearch ? sql`cross join lateral (
+        select ${offerDetailText(sql`r.product_spec`, sql`p.source_description`)} as detail_text
+        from products p where p.id = r.product_id offset 0
+      ) copy` : sql``}
       join catalog_standards cs on cs.id = r.standard_product_id
       join catalog_shops sh on sh.shop_id = r.shop_id
       ${needsMembership ? sql`left join catalog_membership_kinds mk on cs.is_ai_membership and mk.product_id = r.product_id
@@ -706,9 +710,9 @@ function buildCatalogQuery(input: CatalogQuery, source: CatalogRepository['commo
         ${groupedStandard('cs')} as is_ai_membership
       from catalog_groups cs
       ${standardWords.length ? sql`where ${sql.join(standardWords.map(matchWord), sql` and `)}` : sql``}
-    ), catalog_shops as ${scopedSearch ? sql`not materialized` : sql`materialized`} (
+    ), catalog_shops as materialized (
       select sh.id as shop_id,
-        ${scopedSearch || input.shopQuery ? sql`lower(normalize(sh.name, NFKC))` : sql`null::text`} as search_text
+        ${input.shopQuery ? sql`lower(normalize(sh.name, NFKC))` : sql`null::text`} as search_text
       from shops sh where sh.enabled = true and sh.deleted_at is null
     ), eligible_skus as not materialized (
       ${eligibleSkus(pricesOnly ? 'catalog_read_offer_prices' : 'catalog_read_offers')}

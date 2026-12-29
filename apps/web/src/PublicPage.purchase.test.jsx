@@ -152,7 +152,8 @@ test.each([
   const minimum = document.querySelector('.single-minimum');
   expect(minimum).toHaveTextContent(priceStatus === 'estimated' ? '暂无实测价' : '¥12.5 起');
   const price = card.querySelector('.quote-price');
-  expect(price).not.toHaveTextContent(/单件实测|与标价一致|手续费|ⓘ/);
+  expect(price).not.toHaveTextContent(/单件实测|与标价一致|ⓘ/);
+  expect(within(price).getByText('支付宝-2%手续费')).toBeVisible();
   expect(Boolean(within(price).queryByText('预估'))).toBe(priceStatus === 'estimated');
   const amount = within(price).getByText('¥12.5');
   expect(amount.closest('button')).toBeNull();
@@ -203,6 +204,7 @@ test('only the estimate label explains pricing on hover, focus and tap', async (
   mockApi({ priceStatus: 'estimated', paymentMethod: '支付价（预估：售价）' });
   await renderWithOffers();
   const card = await screen.findByRole('article');
+  expect(card.querySelector('.quote-payment')).toBeNull();
   const estimate = within(card).getByRole('button', { name: '预估' });
   const note = '按标价估算，以商家为准';
   fireEvent.pointerEnter(estimate, { pointerType: 'mouse' });
@@ -789,7 +791,7 @@ test.each([[120, 500], [-120, 380]])('product search returns to the sticky origi
   vi.stubGlobal('scrollTo', scrollTo);
   vi.spyOn(window, 'scrollY', 'get').mockReturnValue(500);
   await renderWithOffers();
-  const input = await screen.findByRole('textbox', { name: '搜索商铺或报价' });
+  const input = await screen.findByRole('textbox', { name: '搜索商品名称、描述或规格' });
   vi.spyOn(document.querySelector('.product-detail-controls'), 'getBoundingClientRect').mockReturnValue({ bottom });
   fireEvent.change(input, { target: { value: '月付' } });
   await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(0, target));
@@ -807,16 +809,15 @@ test.each(['/', '/products/42'])('keeps buying notes off the quote pages after c
 });
 
 test('refresh keeps product page filters and starts continuous loading from the first batch', async () => {
-  const params = new URLSearchParams({ detailPage: '1', detailPageSize: '12', currency: 'USD', offerSort: 'updated', shopQuery: '示例' });
+  const params = new URLSearchParams({ detailPage: '1', detailPageSize: '12', currency: 'USD', offerSort: 'updated', q: '月付', searchMode: 'literal' });
   window.history.replaceState({}, '', '/products/42?' + params); const calls = mockApi(); await renderWithOffers();
   await screen.findByText('¥12.5');
   const request = calls.find(url => url.searchParams.has('detailKind'));
   expect(request.searchParams.get('detailPage')).toBe('0');
   expect(request.searchParams.get('currency')).toBe('USD');
   expect(new URLSearchParams(window.location.search).get('currency')).toBe('USD');
-  expect(request.searchParams.has('shopQuery')).toBe(false);
-  expect(request.searchParams.get('q')).toBe('示例');
-  expect(screen.getByRole('textbox', { name: '搜索商铺或报价' })).toHaveValue('示例');
+  expect(request.searchParams.get('q')).toBe('月付');
+  expect(screen.getByRole('textbox', { name: '搜索商品名称、描述或规格' })).toHaveValue('月付');
   expect(screen.getByRole('button', { name: '报价排序' })).toHaveTextContent('最近更新');
 });
 

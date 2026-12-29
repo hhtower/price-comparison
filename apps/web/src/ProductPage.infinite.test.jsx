@@ -60,7 +60,7 @@ test('compact product page hides site navigation and appends quotes until all ar
   const controls = document.querySelector('.product-detail-controls');
   expect(controls).toContainElement(screen.getByRole('heading', { level: 1, name: product.name }));
   const toolbar = document.querySelector('.product-page-details > .detail-query-panel');
-  expect(toolbar).toContainElement(screen.getByRole('textbox', { name: '搜索商铺或报价' }));
+  expect(toolbar).toContainElement(screen.getByRole('textbox', { name: '搜索商品名称、描述或规格' }));
   expect(toolbar).not.toContainElement(controls);
   expect(toolbar).toContainElement(screen.getByRole('group', { name: '报价视图' }));
   expect(screen.queryByRole('button', { name: '重置' })).toBeNull();
@@ -85,7 +85,7 @@ test('filtering resets continuous results and keeps filters in the URL', async (
   await screen.findByText('报价0');
   await act(async () => virtual.endReached());
   await screen.findByText('报价12');
-  fireEvent.change(screen.getByRole('textbox', { name: '搜索商铺或报价' }), { target: { value: '筛选' } });
+  fireEvent.change(screen.getByRole('textbox', { name: '搜索商品名称、描述或规格' }), { target: { value: '筛选' } });
   fireEvent.submit(screen.getByRole('form', { name: '详情查询' }));
   await screen.findByText('筛选0');
   expect(screen.queryByText('报价12')).not.toBeInTheDocument();
@@ -99,7 +99,7 @@ test('detail queries reserve the summary height until the viewport width changes
   await screen.findByText('报价0');
   const header = document.querySelector('.product-detail-controls');
   vi.spyOn(header, 'getBoundingClientRect').mockReturnValue({ height: 129, bottom: 129 });
-  fireEvent.change(screen.getByRole('textbox', { name: '搜索商铺或报价' }), { target: { value: '筛选' } });
+  fireEvent.change(screen.getByRole('textbox', { name: '搜索商品名称、描述或规格' }), { target: { value: '筛选' } });
   fireEvent.submit(screen.getByRole('form', { name: '详情查询' }));
   await screen.findByText('筛选0');
   expect(screen.getByRole('button', { name: '重置' })).toBeEnabled();
@@ -151,7 +151,7 @@ test('detail Enter searches immediately once and keeps applied price filters whe
   expect(calls.filter(({ url }) => url.searchParams.has('priceMin'))).toHaveLength(0);
   fireEvent.click(screen.getByRole('button', { name: '应用筛选（1）' }));
   await screen.findByRole('button', { name: '筛选（1）' });
-  fireEvent.change(screen.getByRole('textbox', { name: '搜索商铺或报价' }), { target: { value: '筛选' } });
+  fireEvent.change(screen.getByRole('textbox', { name: '搜索商品名称、描述或规格' }), { target: { value: '筛选' } });
   await act(async () => fireEvent.submit(screen.getByRole('form', { name: '详情查询' })));
   expect(calls.some(({ url }) => url.searchParams.get('q') === '筛选')).toBe(true);
   await act(async () => new Promise(resolve => setTimeout(resolve, 300)));
@@ -214,7 +214,7 @@ test('crawlable quote page starts at the requested batch and resets pagination o
   await act(async () => virtual.endReached());
   await screen.findByText('报价24');
   expect(screen.getByText('已显示本页起的全部 13 条报价')).toBeInTheDocument();
-  fireEvent.change(screen.getByRole('textbox', { name: '搜索商铺或报价' }), { target: { value: '筛选' } });
+  fireEvent.change(screen.getByRole('textbox', { name: '搜索商品名称、描述或规格' }), { target: { value: '筛选' } });
   fireEvent.submit(screen.getByRole('form', { name: '详情查询' }));
   await screen.findByText('筛选0');
   expect(new URLSearchParams(window.location.search).has('page')).toBe(false);
@@ -271,14 +271,14 @@ test.each(['offers', 'shops'])('one-click reset keeps the current %s scope and r
   window.history.replaceState({}, '', '/products/42?' + params);
   render(<App />);
   await screen.findByText(kind === 'shops' ? '商铺0' : '筛选0');
-  fireEvent.change(screen.getByRole('textbox', { name: '搜索商铺或报价' }), { target: { value: '待执行搜索' } });
+  fireEvent.change(screen.getByRole('textbox', { name: '搜索商品名称、描述或规格' }), { target: { value: '待执行搜索' } });
   await act(async () => fireEvent.click(screen.getByRole('button', { name: '重置', exact: true })));
   const result = new URLSearchParams(window.location.search);
   for (const key of ['q', 'priceMin', 'priceMax', 'tag', 'warrantyDaysMin']) expect(result.has(key)).toBe(false);
   expect(result.get('offerSort')).toBe('price');
   expect(result.get('detailKind')).toBe(kind);
   expect(result.get('shopId')).toBe(kind === 'offers' ? '7' : null);
-  expect(screen.getByRole('textbox', { name: '搜索商铺或报价' })).toHaveValue('');
+  expect(screen.getByRole('textbox', { name: '搜索商品名称、描述或规格' })).toHaveValue('');
   expect(screen.getByRole('button', { name: '筛选', exact: true })).toBeInTheDocument();
   await act(async () => new Promise(resolve => setTimeout(resolve, 300)));
   expect(calls.some(({ url }) => url.searchParams.get('q') === '待执行搜索')).toBe(false);
@@ -421,7 +421,7 @@ test('changing filters cancels a pending batch and discards its old results', as
   await screen.findByText('报价0');
   await act(async () => virtual.endReached());
   expect(pendingSignal.aborted).toBe(false);
-  fireEvent.change(screen.getByRole('textbox', { name: '搜索商铺或报价' }), { target: { value: '筛选' } });
+  fireEvent.change(screen.getByRole('textbox', { name: '搜索商品名称、描述或规格' }), { target: { value: '筛选' } });
   fireEvent.submit(screen.getByRole('form', { name: '详情查询' }));
   await screen.findByText('筛选0');
   expect(pendingSignal.aborted).toBe(true);

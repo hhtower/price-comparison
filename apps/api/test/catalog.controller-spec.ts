@@ -158,7 +158,7 @@ test('both catalog endpoints reject malformed and repeated shop and price parame
   assert.equal(reads, 0);
 });
 
-test('literal detail search preserves purchase words in shop names for lists and facets', async () => {
+test('literal detail search preserves purchase words in merchant descriptions for lists and facets', async () => {
   const actual: CatalogQuery[] = [];
   const service = new CatalogService({
     search: async (query: CatalogQuery) => { actual.push(query); return { items: [], total: 0, platformFacets: [] }; },

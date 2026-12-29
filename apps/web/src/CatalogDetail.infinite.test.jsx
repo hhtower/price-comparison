@@ -208,7 +208,7 @@ test('a new modal search cancels a pending batch and starts again at the top', a
   await act(async () => virtual.endReached());
   expect(signal.aborted).toBe(false);
   modal.querySelector('.detail-scroll').scrollTop = 180;
-  fireEvent.change(within(modal).getByRole('textbox', { name: '搜索商铺或报价' }), { target: { value: '筛选' } });
+  fireEvent.change(within(modal).getByRole('textbox', { name: '搜索商品名称、描述或规格' }), { target: { value: '筛选' } });
   fireEvent.submit(within(modal).getByRole('form', { name: '详情查询' }));
   await within(modal).findByText('已显示全部 2 条报价');
   expect(signal.aborted).toBe(true);

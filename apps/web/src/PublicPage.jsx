@@ -235,6 +235,13 @@ function OfferHint({ children, note, className }) {
 
 const ESTIMATE_NOTE = '按标价估算，以商家为准';
 
+function paymentChannel(method) {
+  const text = method?.trim();
+  if (!text || /^(公开支付渠道$|\w+ 汇率折算)/u.test(text)) return null;
+  if (text.startsWith('支付价（预估：')) return text.match(/^支付价（预估：网页渠道 (.+)）$/u)?.[1];
+  return text;
+}
+
 function OfferPrice({ offer, className = '', detailed = false }) {
   const available = availableOffer(offer);
   const amount = available ? formatMoney(offer.price, offer.currency) : '—';
@@ -242,6 +249,7 @@ function OfferPrice({ offer, className = '', detailed = false }) {
   const listedAmount = offer?.listedPrice != null && String(offer.listedPrice).trim() && Number.isFinite(listed) && listed >= 0
     ? formatMoney(listed, offer.currency) : '—';
   const estimated = offer?.priceStatus === 'estimated';
+  const channel = detailed && available && paymentChannel(offer.paymentMethod);
   const expired = offer?.priceStatus === 'expired';
   const showListed = listedAmount !== '—' && amount !== listedAmount;
   const measuredBulk = verifiedBulk(offer);
@@ -262,6 +270,7 @@ function OfferPrice({ offer, className = '', detailed = false }) {
       : <span className="offer-price-suffix price-estimate">预估</span>)}
     {!detailed && expired && <small>价格已过期{offer.priceVerifiedAt && ` · ${new Date(offer.priceVerifiedAt).toLocaleDateString('zh-CN')}`}</small>}
     {showListed && <span className="offer-listed-price">{!detailed && <span className="offer-price-separator" aria-hidden="true"> / </span>}标价 {detailed || !available ? listedAmount : formatMoney(listed, '')}{measuredBulk && '/件'}</span>}
+    {channel && <small className="quote-payment">{channel}</small>}
   </span>;
 }
 
@@ -554,9 +563,13 @@ function merchantTitle(name, standardName) {
   return <><span className="quote-prefix">{standardName}</span>{suffix}</>;
 }
 
+export const QuotePlatformContext = React.createContext(null);
+
 function QuoteShopIdentity({ offer }) {
+  const platform = React.useContext(QuotePlatformContext)?.(offer);
   return <>
-    <strong><svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" aria-hidden="true"><path d="M3 3h14l1 5a2.7 2.7 0 0 1-5.33 0 2.67 2.67 0 0 1-5.34 0A2.7 2.7 0 0 1 2 8zM4 11v6h12v-6M8 17v-4h4v4" /></svg>{offer.shop || '未知商铺'}</strong>
+    <strong>{platform ? <img src={platform.logo} alt={platform.name} title={platform.name} width="20" height="20" />
+      : <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" aria-hidden="true"><path d="M3 3h14l1 5a2.7 2.7 0 0 1-5.33 0 2.67 2.67 0 0 1-5.34 0A2.7 2.7 0 0 1 2 8zM4 11v6h12v-6M8 17v-4h4v4" /></svg>}{offer.shop || '未知商铺'}</strong>
     <ShopScore offer={offer} compact />
     {offer.independentShop && <OfferHint className="offer-shop-badge" note="商家独立运营，风险相对更高。付款前请核对商家身份、售后条款和支付保障。">⚠ 自建站</OfferHint>}
   </>;
@@ -663,7 +676,7 @@ function readDetailSearch(params, item) {
       inferred.push({ name: 'supported_client', value: client.value });
     }
   }
-  return { keyword: [parsed.text, params.get('shopQuery')].filter(Boolean).join(' ').slice(0, 500),
+  return { keyword: parsed.text.slice(0, 500),
     tags: [...new Set([...tags, ...inferred.map(tagKey)])], invalidFilters,
     offerSort: ['price', 'priceDesc', 'updated', 'sales'].includes(params.get('offerSort')) ? params.get('offerSort') : 'price',
     newcomer: params.has('newcomer') && newcomer,
@@ -1083,7 +1096,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
         {!mobile && views}
         <label className="search-field">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5" /><path d="m16 16 5 5" /></svg>
-          <input aria-label="搜索商铺或报价" placeholder={mobile && selectedCount ? '搜索' : '搜商铺或报价'} maxLength={500} value={keyword} onChange={event => setKeyword(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault(); }} />
+          <input aria-label="搜索商品名称、描述或规格" placeholder={mobile && selectedCount ? '搜索' : '搜名称、描述或规格'} maxLength={500} value={keyword} onChange={event => setKeyword(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault(); }} />
           {keyword ? <button type="button" className="text-button" aria-label="清除搜索" onClick={() => setKeyword('')}>×</button> : null}
         </label>
         {standalone ? <OfferSort mobile={mobile} value={state.offerSort} onOpen={() => setFilterOpen(false)} onChange={offerSort => update({ offerSort })} /> :

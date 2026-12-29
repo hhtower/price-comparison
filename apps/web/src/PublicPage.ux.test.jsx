@@ -88,8 +88,8 @@ test('detail search and sort apply directly while filter drafts stay isolated', 
   fireEvent.click(dialog.getByRole('button', { name: '筛选', exact: true }));
   fireEvent.change(await dialog.findByRole('spinbutton', { name: '最低价格' }), { target: { value: '1.111' } });
   fireEvent.click(await dialog.findByRole('checkbox', { name: /已接码/ }));
-  fireEvent.change(dialog.getByRole('textbox', { name: '搜索商铺或报价' }), { target: { value: '甲店' } });
-  await waitFor(() => expect(requests.some(url => url.searchParams.get('q') === '甲店' && url.searchParams.has('detailKind'))).toBe(true));
+  fireEvent.change(dialog.getByRole('textbox', { name: '搜索商品名称、描述或规格' }), { target: { value: '月卡' } });
+  await waitFor(() => expect(requests.some(url => url.searchParams.get('q') === '月卡' && url.searchParams.has('detailKind'))).toBe(true));
   fireEvent.change(dialog.getByRole('combobox', { name: '报价排序' }), { target: { value: 'updated' } });
   await waitFor(() => expect(requests.filter(url => url.searchParams.has('detailKind')).at(-1).searchParams.get('offerSort')).toBe('updated'));
   const params = requests.filter(url => url.searchParams.has('detailKind')).at(-1).searchParams;
@@ -109,7 +109,7 @@ test('detail search and sort apply directly while filter drafts stay isolated', 
   fireEvent.click(await dialog.findByRole('button', { name: '清除全部', exact: true }));
   fireEvent.click(dialog.getByRole('button', { name: /应用筛选/ }));
   await waitFor(() => expect(dialog.getByRole('button', { name: '筛选', exact: true })).toBeInTheDocument());
-  expect(dialog.getByRole('textbox', { name: '搜索商铺或报价' })).toHaveValue('甲店');
+  expect(dialog.getByRole('textbox', { name: '搜索商品名称、描述或规格' })).toHaveValue('月卡');
   expect(dialog.getByRole('combobox', { name: '报价排序' })).toHaveValue('updated');
 });
 
@@ -143,9 +143,9 @@ test('modal reset clears applied filters, invalid drafts, pagination and a pendi
   fireEvent.change(await dialog.findByRole('spinbutton', { name: '最低价格' }), { target: { value: '1.111' } });
   fireEvent.click(await dialog.findByRole('button', { name: /应用筛选/ }));
   expect(dialog.getByRole('alert')).toBeInTheDocument();
-  fireEvent.change(dialog.getByRole('textbox', { name: '搜索商铺或报价' }), { target: { value: '不存在' } });
+  fireEvent.change(dialog.getByRole('textbox', { name: '搜索商品名称、描述或规格' }), { target: { value: '不存在' } });
   await act(async () => fireEvent.click(dialog.getByRole('button', { name: '重置', exact: true })));
-  expect(dialog.getByRole('textbox', { name: '搜索商铺或报价' })).toHaveValue('');
+  expect(dialog.getByRole('textbox', { name: '搜索商品名称、描述或规格' })).toHaveValue('');
   expect(dialog.getByRole('combobox', { name: '报价排序' })).toHaveValue('price');
   expect(dialog.queryByRole('navigation', { name: '报价分页' })).not.toBeInTheDocument();
   expect(dialog.queryByRole('region', { name: '筛选报价' })).not.toBeInTheDocument();
@@ -205,20 +205,20 @@ test('filters the complete quote query but resets conditions and pagination when
   fireEvent.click(await screen.findByRole('button', { name: '15 条报价' }));
   const dialog = within(screen.getByRole('dialog', { name: /ChatGPT Plus/ }));
   await dialog.findByText('报价12');
-  fireEvent.change(dialog.getByRole('textbox', { name: '搜索商铺或报价' }), { target: { value: '甲店 已接码' } });
+  fireEvent.change(dialog.getByRole('textbox', { name: '搜索商品名称、描述或规格' }), { target: { value: '月卡 已接码' } });
   fireEvent.submit(dialog.getByRole('form', { name: '详情查询' }));
   fireEvent.click(dialog.getByRole('button', { name: '筛选', exact: true }));
   fireEvent.change(await dialog.findByRole('spinbutton', { name: '最低价格' }), { target: { value: '10' } });
   fireEvent.change(await dialog.findByRole('spinbutton', { name: '最高价格' }), { target: { value: '20' } });
   fireEvent.click(dialog.getByRole('button', { name: /应用筛选/ }));
-  await waitFor(() => expect(requests.some(url => !url.searchParams.has('shopQuery') && url.searchParams.get('priceMin') === '10' && url.searchParams.get('priceMax') === '20' && url.searchParams.get('q') === '甲店 已接码')).toBe(true));
+  await waitFor(() => expect(requests.some(url => !url.searchParams.has('shopQuery') && url.searchParams.get('priceMin') === '10' && url.searchParams.get('priceMax') === '20' && url.searchParams.get('q') === '月卡 已接码')).toBe(true));
   fireEvent.change(dialog.getByRole('combobox', { name: '报价排序' }), { target: { value: 'updated' } });
 
   await waitFor(() => expect(requests.at(-1).searchParams.get('offerSort')).toBe('updated'));
   fireEvent.click(dialog.getByRole('button', { name: '筛选（1）' }));
-  await waitFor(() => expect(requests.some(url => url.pathname.endsWith('/facets') && url.searchParams.get('q') === '甲店 已接码' && url.searchParams.get('priceMin') === '10' && url.searchParams.get('priceMax') === '20')).toBe(true));
+  await waitFor(() => expect(requests.some(url => url.pathname.endsWith('/facets') && url.searchParams.get('q') === '月卡 已接码' && url.searchParams.get('priceMin') === '10' && url.searchParams.get('priceMax') === '20')).toBe(true));
   fireEvent.click(await dialog.findByRole('checkbox', { name: /已接码/ }));
-  expect(dialog.getByRole('textbox', { name: '搜索商铺或报价' })).toHaveValue('甲店 已接码');
+  expect(dialog.getByRole('textbox', { name: '搜索商品名称、描述或规格' })).toHaveValue('月卡 已接码');
   expect(dialog.getByRole('textbox', { name: '实测结算数量' })).toHaveValue('');
   fireEvent.click(dialog.getByRole('button', { name: /应用筛选/ }));
   await waitFor(() => expect(dialog.getByRole('button', { name: '筛选（2）' })).toBeInTheDocument());
@@ -229,7 +229,7 @@ test('filters the complete quote query but resets conditions and pagination when
   const reopened = within(screen.getByRole('dialog'));
   expect(await reopened.findByText('报价12')).toBeInTheDocument();
   expect(reopened.queryByRole('navigation', { name: '报价分页' })).not.toBeInTheDocument();
-  expect(reopened.getByRole('textbox', { name: '搜索商铺或报价' })).toHaveValue('');
+  expect(reopened.getByRole('textbox', { name: '搜索商品名称、描述或规格' })).toHaveValue('');
   expect(reopened.queryByRole('spinbutton', { name: '最低价格' })).not.toBeInTheDocument();
   expect(reopened.queryByRole('spinbutton', { name: '最高价格' })).not.toBeInTheDocument();
   expect(reopened.getByRole('combobox', { name: '报价排序' })).toHaveValue('price');
@@ -246,23 +246,23 @@ test('opens a shop quote list, recovers from an empty filter and reopens the ful
   fireEvent.click(await within(screen.getByRole('dialog')).findByRole('button', { name: /甲店/ }));
   await waitFor(() => expect(requests.some(url => url.searchParams.get('shopId') === '1' && url.searchParams.get('detailKind') === 'offers')).toBe(true));
   expect(await within(screen.getByRole('dialog')).findByText('报价1')).toBeInTheDocument();
-  fireEvent.change(screen.getByRole('textbox', { name: '搜索商铺或报价' }), { target: { value: '不存在' } });
+  fireEvent.change(screen.getByRole('textbox', { name: '搜索商品名称、描述或规格' }), { target: { value: '不存在' } });
   fireEvent.change(screen.getByRole('combobox', { name: '报价排序' }), { target: { value: 'updated' } });
   fireEvent.submit(within(screen.getByRole('dialog')).getByRole('form', { name: '详情查询' }));
   expect(await screen.findByText('没有匹配的报价')).toBeInTheDocument();
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '重置', exact: true }));
   expect(await within(screen.getByRole('dialog')).findByText('报价1')).toBeInTheDocument();
   expect(screen.getByRole('combobox', { name: '报价排序' })).toHaveValue('price');
-  expect(screen.getByRole('textbox', { name: '搜索商铺或报价' })).toHaveValue('');
+  expect(screen.getByRole('textbox', { name: '搜索商品名称、描述或规格' })).toHaveValue('');
   expect(within(screen.getByRole('dialog')).getByRole('heading')).toHaveTextContent('甲店');
   expect(within(screen.getByRole('dialog')).queryByText('报价2')).not.toBeInTheDocument();
-  fireEvent.change(screen.getByRole('textbox', { name: '搜索商铺或报价' }), { target: { value: '甲店' } });
+  fireEvent.change(screen.getByRole('textbox', { name: '搜索商品名称、描述或规格' }), { target: { value: '月卡' } });
   fireEvent.submit(within(screen.getByRole('dialog')).getByRole('form', { name: '详情查询' }));
   fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
   fireEvent.click(screen.getByRole('button', { name: '2 家商铺' }));
   const reopened = within(screen.getByRole('dialog', { name: 'ChatGPT Plus · 商铺' }));
   expect(await reopened.findByRole('button', { name: /乙店/ })).toBeInTheDocument();
-  expect(reopened.getByRole('textbox', { name: '搜索商铺或报价' })).toHaveValue('');
+  expect(reopened.getByRole('textbox', { name: '搜索商品名称、描述或规格' })).toHaveValue('');
   expect(reopened.queryByRole('combobox', { name: '每页数量' })).not.toBeInTheDocument();
   expect(reopened.queryByRole('button', { name: '← 返回商铺列表' })).not.toBeInTheDocument();
 });
@@ -288,7 +288,7 @@ test('expands the quote preview and compares up to three offers', async () => {
   expect(comparison.queryByText('报价1')).not.toBeInTheDocument();
 });
 
-test('shop search uses shop names and Escape dismisses only the condition popover', async () => {
+test('grouped offers use literal keywords and Escape dismisses only the condition popover', async () => {
   const user = userEvent.setup();
   mount();
   await user.click(await screen.findByRole('button', { name: '2 家商铺' }));
@@ -296,8 +296,8 @@ test('shop search uses shop names and Escape dismisses only the condition popove
   const dialog = within(detail);
   await dialog.findByRole('button', { name: /甲店/ });
   expect(dialog.queryByRole('textbox', { name: '搜索报价' })).not.toBeInTheDocument();
-  await user.type(dialog.getByRole('textbox', { name: '搜索商铺或报价' }), '甲店{Enter}');
-  await waitFor(() => expect(requests.some(url => url.searchParams.get('detailKind') === 'shops' && url.searchParams.get('q') === '甲店' && url.searchParams.get('searchMode') === 'literal' && !url.searchParams.has('shopQuery'))).toBe(true));
+  await user.type(dialog.getByRole('textbox', { name: '搜索商品名称、描述或规格' }), '月卡{Enter}');
+  await waitFor(() => expect(requests.some(url => url.searchParams.get('detailKind') === 'shops' && url.searchParams.get('q') === '月卡' && url.searchParams.get('searchMode') === 'literal' && !url.searchParams.has('shopQuery'))).toBe(true));
   const trigger = dialog.getByRole('button', { name: '筛选', exact: true });
   await user.click(trigger);
   await dialog.findByRole('checkbox', { name: /已接码/ });
@@ -331,7 +331,7 @@ test.each(['offers', 'shops'])('opening %s inherits list filters and restores th
   const dialog = within(screen.getByRole('dialog'));
   expect(await dialog.findByText(kind === 'shops' ? '匹配店' : 'Plus 匹配报价')).toBeInTheDocument();
   expect(dialog.queryByText(kind === 'shops' ? '未匹配店' : 'Plus 未匹配报价')).not.toBeInTheDocument();
-  expect(dialog.getByRole('textbox', { name: '搜索商铺或报价' })).toHaveValue('plus');
+  expect(dialog.getByRole('textbox', { name: '搜索商品名称、描述或规格' })).toHaveValue('plus');
   expect(dialog.getByRole('button', { name: '筛选（3）' })).toBeInTheDocument();
   await waitFor(() => {
     const params = requests.filter(url => url.searchParams.has('detailKind')).at(-1).searchParams;
@@ -415,10 +415,10 @@ test('paginated offers request CNY-only prices and apply an upper-only bound wit
   expect(dialog.queryByText('美元一元')).not.toBeInTheDocument();
 });
 
-test('one detail search displays matches in shop names, quote names or nonempty specifications', async () => {
+test('one detail search displays title, description and specification matches', async () => {
   const localOffers = [
     { ...offers[0], name: '星河账号', shop: '甲店', spec: '旧规格关键词' },
-    { ...offers[1], name: '普通账号', shop: '星河商铺' },
+    { ...offers[1], name: '描述匹配账号', shop: '乙店' },
     { ...offers[2], name: '规格匹配账号', shop: '丙店', spec: '星河' },
     { ...offers[3], name: '不相关账号', shop: '丁店', spec: '' },
   ];
@@ -437,10 +437,10 @@ test('one detail search displays matches in shop names, quote names or nonempty 
   fireEvent.click(await screen.findByRole('button', { name: '15 条报价' }));
   const dialog = within(screen.getByRole('dialog'));
   await dialog.findByText('不相关账号');
-  fireEvent.change(dialog.getByRole('textbox', { name: '搜索商铺或报价' }), { target: { value: '星河' } });
+  fireEvent.change(dialog.getByRole('textbox', { name: '搜索商品名称、描述或规格' }), { target: { value: '星河' } });
   fireEvent.submit(dialog.getByRole('form', { name: '详情查询' }));
   expect(await dialog.findByText('星河账号')).toBeInTheDocument();
-  expect(dialog.getByText('普通账号')).toBeInTheDocument();
+  expect(dialog.getByText('描述匹配账号')).toBeInTheDocument();
   expect(dialog.getByText('规格匹配账号')).toBeInTheDocument();
   expect(dialog.queryByText('不相关账号')).not.toBeInTheDocument();
   const params = requests.filter(url => url.searchParams.has('detailKind')).at(-1).searchParams;

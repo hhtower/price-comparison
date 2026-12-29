@@ -1858,8 +1858,8 @@ describe('catalog SQL read model', () => {
     }
   });
 
-  test('detail searches match shop names and quote titles but never merchant specs', async () => {
-    await database.updateTable('shops').set({ name: '星河代充' }).where('id', '=', shopOne).execute();
+  test('detail searches match quote titles, specs and visible descriptions', async () => {
+    await database.updateTable('products').set({ source_description: '<p title="隐藏词">支持<b>离线</b>，不支持续费</p>' }).where('id', '=', productOne).execute();
     await database.insertInto('product_tags').values({ product_id: productOne, name: 'bulk_purchase', value: jsonb('supported') }).execute();
     const other = await database.insertInto('shops').values({ name: '其他商铺', platform: 'alpha', url: 'https://other-shop.invalid', enabled: true }).returning('id').executeTakeFirstOrThrow();
     const matchingName = await addSku(other.id, 'name-match', '12');
@@ -1870,15 +1870,19 @@ describe('catalog SQL read model', () => {
       const page = await readPublished({ standardProductId: String(standardOne), detailKind, search: '星河', tags: [], limit: 20, detailPageSize: 50 });
       const item = page.items[0]!;
       const ids = item.detail!.entries.map(entry => 'offer' in entry ? entry.offer.productId : entry.productId);
-      assert.ok(ids.includes(String(productOne)), 'shop name must match');
       assert.ok(ids.includes(String(matchingName)), 'quote name must match');
-      assert.ok(!ids.includes(String(specOnly)), 'a spec-only match must not be returned');
-      assert.equal(item.shopCount, 2);
+      assert.equal(ids.includes(String(specOnly)), detailKind === 'offers');
+      assert.equal(item.productCount, 2);
+      assert.equal(item.shopCount, 1);
     }
     const service = new CatalogService(repository, createCache());
-    const literal = { standardProductId: String(standardOne), q: '星河代充', searchMode: 'literal', currency: 'CNY' };
-    const matchingShop = (await service.getCatalog({ ...literal, detailKind: 'offers' })).items[0]!;
-    assert.ok(matchingShop.detail!.entries.some(entry => 'productId' in entry && entry.productId === String(productOne)));
+    const literal = { standardProductId: String(standardOne), q: 'ＬＡＲＧＥ 支持离线', searchMode: 'literal', currency: 'CNY' };
+    const result = await service.getCatalog({ ...literal, detailKind: 'offers' });
+    assert.deepEqual(detailOffers(result.items[0]!).map(offer => offer.productId), [String(productOne)]);
+    assert.ok(!JSON.stringify(result).includes('隐藏词'));
+    for (const q of ['支持续费', '隐藏词']) {
+      assert.equal((await service.getCatalog({ ...literal, detailKind: 'offers', q })).total, 0);
+    }
     const facets = await service.getFacets(literal);
     assert.ok(facets.tagFacets.some(tag => tag.name === 'bulk_purchase' && tag.value === 'supported'));
   });
@@ -2456,7 +2460,7 @@ describe('catalog SQL read model', () => {
     assert.ok(page.items[0]!.offers[0]!.tags.every(tag => tag.name !== 'delivery' && tag.value !== 'unknown'));
   });
 
-  test('daily and rapid words in merchant specs never match search or create retired facets', async () => {
+  test('daily and rapid words in specs match only detail searches without creating retired facets', async () => {
     const daily = await addSku(shopOne, 'daily', '4');
     await database.updateTable('products').set({ spec: '日抛号' }).where('id', '=', daily).execute();
     const both = await addSku(shopOne, 'both', '6');
@@ -2465,8 +2469,8 @@ describe('catalog SQL read model', () => {
     for (const q of ['日抛', '速刷']) {
       assert.equal((await service.getCatalog({ q })).offerTotal, 0);
       const scope = { standardProductId: String(standardOne), q, searchMode: 'literal' };
-      for (const detailKind of ['offers', 'shops']) assert.equal((await service.getCatalog({ ...scope, detailKind })).offerTotal, 0);
-      assert.deepEqual((await service.getFacets(scope)).tagFacets, []);
+      for (const detailKind of ['offers', 'shops']) assert.equal((await service.getCatalog({ ...scope, detailKind })).offerTotal, q === '日抛' ? 2 : 1);
+      assert.ok(!(await service.getFacets(scope)).tagFacets.some(tag => tag.name === 'intended_use'));
     }
     assert.ok(!(await service.getFacets({})).tagFacets.some(tag => tag.name === 'intended_use'));
     await assert.rejects(service.getCatalog({ tags: [{ name: 'intended_use', value: 'rapid' }] }), { code: 'INVALID_FILTER' });
