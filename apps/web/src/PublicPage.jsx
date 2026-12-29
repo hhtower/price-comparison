@@ -260,17 +260,19 @@ function QuotePayment({ offer }) {
   const icon = paymentIcons.find(([pattern]) => pattern.test(channel));
   const percent = channel.normalize('NFKC').match(/\d+(?:\.\d+)?\s*%/gu)?.at(-1);
   let fee = percent ? parseFloat(percent) : /[免无]手续费/u.test(channel) ? 0 : null;
+  let zeroDetail = '免手续费';
   if (fee === null) {
     const listed = Number(offer.listedPrice);
     const paid = Number(offer.price);
     if (offer.priceStatus === 'verified' && (offer.settlementQuantity ?? 1) === 1 && !(offer.merchantMinimum > 1) && listed > 0 && paid >= listed) {
       fee = Number(((paid - listed) * 100 / listed).toFixed(2));
+      if (fee === 0) zeroDetail = paid === listed ? '结算价与标价一致' : '价差不足 0.01%';
     }
   }
   const name = channel.match(/^USDT(?:-\w+|[（(]\w+[）)])/iu)?.[0] ?? icon?.[1] ?? (percent ? '' : channel);
   const rate = fee === null ? '—' : fee === 0 ? '' : `${percent ? '' : '≈'}${fee}%`;
-  const detail = fee === null ? '手续费未知' : fee === 0 ? '' : `手续费${percent ? '' : '约'} ${fee}%`;
-  const note = [name, detail].filter(Boolean).join(' · ') || '费用明细';
+  const detail = fee === null ? '手续费未知' : fee === 0 ? zeroDetail : `手续费${percent ? '' : '约'} ${fee}%`;
+  const note = name ? `${name} · ${detail}` : detail;
   return <OfferHint className="quote-payment" note={note}>
     {icon ? <img src={icon[2]} width="18" height="18" alt={icon[1]} />
       : <svg role="img" aria-label="费用明细" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
@@ -280,7 +282,7 @@ function QuotePayment({ offer }) {
   </OfferHint>;
 }
 
-function OfferPrice({ offer, className = '', detailed = false }) {
+function OfferPrice({ offer, className = '', detailed = false, showListedCurrency = detailed }) {
   const available = availableOffer(offer);
   const amount = available ? formatMoney(offer.price, offer.currency) : '—';
   const listed = Number(offer?.listedPrice);
@@ -290,7 +292,7 @@ function OfferPrice({ offer, className = '', detailed = false }) {
   const expired = offer?.priceStatus === 'expired';
   const showListed = listedAmount !== '—' && amount !== listedAmount;
   const measuredBulk = verifiedBulk(offer);
-  const listedPrice = showListed && <span className="offer-listed-price">{!detailed && <span className="offer-price-separator" aria-hidden="true"> / </span>}标价 {detailed || !available ? listedAmount : formatMoney(listed, '')}{measuredBulk && '/件'}</span>;
+  const listedPrice = showListed && <span className="offer-listed-price">{!detailed && <span className="offer-price-separator" aria-hidden="true"> / </span>}标价 {showListedCurrency || !available ? listedAmount : formatMoney(listed, '')}{measuredBulk && '/件'}</span>;
   const minimum = measuredBulk && (offer.merchantMinimum ?? offer.settlementQuantity);
   const total = measuredBulk && offer.settlementTotalAmount != null ? formatMoney(offer.settlementTotalAmount, offer.currency) : null;
   const hint = available ? [offer.paymentMethod,
@@ -602,11 +604,19 @@ function merchantTitle(name, standardName) {
 
 export const QuotePlatformContext = React.createContext(null);
 
-function QuoteShopIdentity({ offer }) {
+function QuoteShopName({ offer, compact = false }) {
   const platform = React.useContext(QuotePlatformContext)?.(offer);
+  const size = compact ? 16 : 20;
   return <>
-    <strong>{platform ? <img src={platform.logo} alt={platform.name} title={platform.name} width="20" height="20" />
-      : <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" aria-hidden="true"><path d="M3 3h14l1 5a2.7 2.7 0 0 1-5.33 0 2.67 2.67 0 0 1-5.34 0A2.7 2.7 0 0 1 2 8zM4 11v6h12v-6M8 17v-4h4v4" /></svg>}{offer.shop || '未知商铺'}</strong>
+    {platform ? <img src={platform.logo} alt={platform.name} title={platform.name} width={size} height={size} />
+      : !compact && <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" aria-hidden="true"><path d="M3 3h14l1 5a2.7 2.7 0 0 1-5.33 0 2.67 2.67 0 0 1-5.34 0A2.7 2.7 0 0 1 2 8zM4 11v6h12v-6M8 17v-4h4v4" /></svg>}
+    {offer.shop || '未知商铺'}
+  </>;
+}
+
+function QuoteShopIdentity({ offer }) {
+  return <>
+    <strong><QuoteShopName offer={offer} /></strong>
     <ShopScore offer={offer} compact />
     {offer.independentShop && <OfferHint className="offer-shop-badge" note="商家独立运营，风险相对更高。付款前请核对商家身份、售后条款和支付保障。">⚠ 自建站</OfferHint>}
   </>;
@@ -649,7 +659,7 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, m
     <div className="shop-offer" key={offerIdentity(offer, rank)}>
       <div className="shop-tile">
         <span className="offer-meta">
-          <span className="offer-shop-identity"><span className={`offer-rank ${rankClass}`} aria-label={`第 ${rank} 条报价`}>{rank}</span><span className="offer-shop">{offer.shop || '未知商铺'}</span><ShopScore offer={offer} /><ShopBadge offer={offer} /></span>
+          <span className="offer-shop-identity"><span className={`offer-rank ${rankClass}`} aria-label={`第 ${rank} 条报价`}>{rank}</span><span className="offer-shop"><QuoteShopName offer={offer} compact /></span><ShopScore offer={offer} /><ShopBadge offer={offer} /></span>
           <span className="offer-availability">
             <span className="offer-stock" data-available={currentInventory(offer)} title="采集时显示有货，实际库存以商家页面为准">{stock}</span>
             {sales}
@@ -659,7 +669,7 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, m
         <strong className="offer-name" title={fullName}>{fullName}</strong>
         <OfferFacts formatValue={displayPurchaseValue} tags={offer.tags} merchantMinimum={offer.merchantMinimum} settlementQuantity={offer.settlementQuantity} priceStatus={offer.priceStatus} membershipKind={offer.membershipKind} limit={factLimit} onOpenDetails={() => onOfferDetails(offer, item)} />
         <span className="offer-footer">
-          <OfferPrice offer={offer} className={`tile-price ${best ? 'best' : ''}`} />
+          <OfferPrice offer={offer} showListedCurrency className={`tile-price ${best ? 'best' : ''}`} />
           <span className="offer-actions">{compare}<button type="button" className="offer-details-button" onClick={details}>商品说明</button>{merchantLink}</span>
         </span>
         {history}

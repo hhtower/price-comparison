@@ -435,6 +435,8 @@
   white-space: nowrap;
 }
 
+.compact-catalog .offer-shop > img { margin-right: 5px; vertical-align: middle; object-fit: contain; }
+
 .compact-catalog .shop-tile .offer-name {
   display: block;
   flex-grow: 0;

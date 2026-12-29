@@ -2,6 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App.jsx';
+import { QuotePlatformContext } from './PublicPage.jsx';
 
 const measurement = vi.hoisted(() => ({ automatic: true, callback: null }));
 vi.mock('react-virtuoso', () => ({ Virtuoso: ({ data, itemContent, totalListHeightChanged }) => {
@@ -203,9 +204,10 @@ test('open quote hints follow the space below the sticky toolbar while scrolling
 test.each([
   ['支付宝支付', '支付宝', '≈4.17%'],
   ['微信支付', '微信支付', '≈4.17%'],
-  ['微信支付', '微信支付', '', { price: '12' }],
-  ['支付宝-无手续费', '支付宝', ''],
-  ['支付价（预估：网页渠道 微信支付 0.00%）', '微信支付', ''],
+  ['微信支付', '微信支付', '', { price: '12' }, '结算价与标价一致'],
+  ['微信支付', '微信支付', '', { price: '1000.01', listedPrice: '1000' }, '价差不足 0.01%'],
+  ['支付宝-无手续费', '支付宝', '', {}, '免手续费'],
+  ['支付价（预估：网页渠道 微信支付 0.00%）', '微信支付', '', {}, '免手续费'],
   ['支付宝(手续费5%)', '支付宝', '5%'],
   ['支付宝', '支付宝', '—', { settlementQuantity: 2 }],
   ['微信', '微信支付', '—', { listedPrice: '0' }],
@@ -218,7 +220,7 @@ test.each([
   ['USDT 汇率折算（预估：含6%手续费）', 'USDT', '6%'],
   ['USD 汇率折算（预估：含6%手续费）', '费用明细', '6%'],
   ['银行卡', '费用明细', '—', { price: '11' }],
-])('quote payment shows just an icon and rate for %s', async (paymentMethod, name, rate, overrides) => {
+])('quote payment shows just an icon and rate for %s', async (paymentMethod, name, rate, overrides, zeroDetail) => {
   window.history.replaceState({}, '', '/products/42');
   mockApi({ paymentMethod, listedPrice: '12', ...overrides });
   await renderWithOffers();
@@ -227,7 +229,7 @@ test.each([
   expect(payment.textContent).toBe(rate);
   fireEvent.click(payment);
   const tooltip = screen.getByRole('tooltip');
-  if (!rate) expect(tooltip.textContent).toBe(name);
+  if (!rate) expect(tooltip.textContent).toBe(`${name} · ${zeroDetail}`);
   else expect(tooltip).toHaveTextContent('手续费');
   if (paymentMethod === '微信支付' && rate) expect(payment).toHaveAccessibleDescription('微信支付 · 手续费约 4.17%');
   if (paymentMethod.startsWith('USDT-')) expect(tooltip).toHaveTextContent('USDT-bep20');
@@ -241,7 +243,7 @@ test('a second tap dismisses the payment hint even when the first tap focused th
   fireEvent.pointerDown(payment, { pointerType: 'touch' });
   fireEvent.focus(payment);
   fireEvent.click(payment);
-  expect(payment).toHaveAccessibleDescription('微信支付');
+  expect(payment).toHaveAccessibleDescription('微信支付 · 结算价与标价一致');
   fireEvent.pointerDown(payment, { pointerType: 'touch' });
   fireEvent.click(payment);
   expect(payment).toHaveAttribute('aria-expanded', 'false');
@@ -420,7 +422,7 @@ test.each([
   const tile = screen.getAllByRole('link', { name: '去商家' })[0].closest('.shop-tile');
   expect(within(tile).getByText(expected, { exact: true })).toBeInTheDocument();
   expect(document.querySelector('.lowest-note')).toHaveTextContent(settlementQuantity > 1 ? '暂无实测价' : `${expected} 起`);
-  expect(tile.querySelector('.offer-listed-price')).toHaveTextContent('标价 9');
+  expect(tile.querySelector('.offer-listed-price')).toHaveTextContent('标价 ¥9');
   expect(tile).not.toHaveTextContent('件合计');
   expect(screen.queryByText(/10件起购|1件起购/)).not.toBeInTheDocument();
   if (!(settlementQuantity > 1)) expect(within(tile).queryByRole('group', { name: '商品标签' })).not.toBeInTheDocument();
@@ -758,13 +760,25 @@ test.each(['质保 12 天', '质保 2.5 小时', '质保（期限未注明）'])
   expect(calls.every(url => !url.searchParams.has('warrantyDaysMin'))).toBe(true);
 });
 
+test('catalog tiles show the supplied platform beside the shop without adding payment controls', async () => {
+  mockApi();
+  const platform = offer => offer.productId === quote.productId ? { name: '示例平台', logo: '/platform.svg' } : null;
+  render(<QuotePlatformContext.Provider value={platform}><App /></QuotePlatformContext.Provider>);
+  fireEvent.click(await screen.findByRole('button', { name: product.name }));
+  const logo = await screen.findByRole('img', { name: '示例平台' });
+  expect(logo).toHaveAttribute('src', '/platform.svg');
+  expect(logo.closest('.offer-shop')).toHaveTextContent(quote.shop);
+  expect(document.querySelectorAll('.offer-shop img')).toHaveLength(1);
+  expect(document.querySelector('.shop-tile .quote-payment')).toBeNull();
+});
+
 test('homepage shows compact settlement and listed prices with verification time in a hint and one click merchant links', async () => {
   mockApi(); await renderWithOffers();
   const title = await screen.findByRole('button', { name: 'Codex 手机接码' });
   if (title.getAttribute('aria-expanded') !== 'true') fireEvent.click(title);
   expect(within(title.closest('article')).getByRole('link', { name: '更多报价：Codex 手机接码' })).toHaveAttribute('href', '/products/42?newcomer=false');
   expect(screen.getAllByText('¥12.5')).toHaveLength(2);
-  expect(document.querySelector('.tile-price')).toHaveTextContent('¥12.5 / 标价 9');
+  expect(document.querySelector('.tile-price')).toHaveTextContent('¥12.5 / 标价 ¥9');
   expect(document.querySelector('.lowest-note')).toHaveTextContent('¥12.5 起');
   expect(document.querySelector('.lowest-note')).not.toHaveTextContent('标价');
   expect(screen.getByLabelText(/预估价.*售价/).closest('.tile-price')).toHaveTextContent(/^¥18预估$/);
@@ -791,7 +805,7 @@ test.each([
 ])('compact listed price %j displays as %s without replacing settlement', async (listedPrice, expected) => {
   mockApi({ listedPrice }); await renderWithOffers();
   await screen.findByRole('button', { name: product.name });
-  expect(document.querySelector('.tile-price').textContent).toBe(expected === '—' || expected === '12.5' ? '¥12.5' : `¥12.5 / 标价 ${expected}`);
+  expect(document.querySelector('.tile-price').textContent).toBe(expected === '—' || expected === '12.5' ? '¥12.5' : `¥12.5 / 标价 ¥${expected}`);
 });
 
 test('direct product page is nonmodal, defaults to CNY and loads batches with dedicated SEO', async () => {
