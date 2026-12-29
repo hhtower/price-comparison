@@ -22,6 +22,7 @@ export interface CrawlProduct {
 }
 export interface PlatformAdapter {
   id: string; name: string; hosts: string[];
+  resolveShopUrl?(url: URL, fetchImpl: typeof fetch): Promise<string>;
   usesExchangeRate?: boolean;
   platformIdsByHost?: ReadonlyMap<string, string>;
   responseFormat?: 'html' | 'mixed';

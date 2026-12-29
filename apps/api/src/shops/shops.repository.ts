@@ -61,12 +61,12 @@ export class ShopsRepository {
     return transaction ? write(transaction) : this.database.transaction().execute(write);
   }
 
-  async findById(id: bigint): Promise<Shop | undefined> {
+  async findById(id: bigint, deleted = false): Promise<Shop | undefined> {
     return this.database
       .selectFrom('shops')
       .selectAll()
       .where('id', '=', id)
-      .where('deleted_at', 'is', null)
+      .where('deleted_at', deleted ? 'is not' : 'is', null)
       .executeTakeFirst();
   }
 
@@ -93,6 +93,9 @@ export class ShopsRepository {
       if (!shop && expectedSource) throw new DomainConflictError('SHOP_SOURCE_CHANGED', '商铺来源已改变，请重新验证后保存');
       if (shop) await bumpCatalogVersion(transaction);
       return shop;
+    }).catch(error => {
+      if (error?.code === '23505' && error.constraint === 'shops_url_key') throw new DomainConflictError('SHOP_EXISTS', '该商铺已存在');
+      throw error;
     });
   }
 
@@ -104,9 +107,10 @@ export class ShopsRepository {
     });
   }
 
-  async restore(id: bigint): Promise<Shop | undefined> {
+  async restore(id: bigint, expectedUrl: string): Promise<Shop | undefined> {
     return this.database.transaction().execute(async (transaction) => {
-      const shop = await transaction.updateTable('shops').set({ deleted_at: null, enabled: true }).where('id', '=', id).where('deleted_at', 'is not', null).returningAll().executeTakeFirst();
+      const shop = await transaction.updateTable('shops').set({ deleted_at: null, enabled: true }).where('id', '=', id)
+        .where('url', '=', expectedUrl).where('deleted_at', 'is not', null).returningAll().executeTakeFirst();
       if (shop) await bumpCatalogVersion(transaction);
       return shop;
     });

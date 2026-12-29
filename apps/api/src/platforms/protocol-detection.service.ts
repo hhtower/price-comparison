@@ -6,7 +6,7 @@ import { createQualityFetch, type QualityLookup } from '../quality/quality-netwo
 import type { HostRateLimiter, PrepareHostSlot } from '../crawler/rate-limiter.js';
 import { boundedResponse } from '../crawler/response-body.js';
 import { mergeDefaultHeaders, retryAfterMs } from '../crawler/fetch-client.js';
-import { platforms, probePlatforms, FX_URL, type CrawlProduct } from './index.js';
+import { platforms, probePlatforms, FX_URL, type CrawlProduct, type PlatformAdapter } from './index.js';
 import { createRedirectFetch, type RedirectOriginStore } from '../crawler/redirect-fetch.js';
 import { canonicalPlatformHost, retryProbe } from '#source-hosts';
 import { validateCrawlKey } from '../shops/crawl-key.js';
@@ -64,7 +64,23 @@ export class ProtocolDetectionService {
     return last!;
   }
 
-  private async probeViaEgress(url: URL, protocol: string | undefined, egress: DetectionEgress, externalSignal?: AbortSignal, apiKey?: string): Promise<{ result: ProtocolDetection; retryEgress: boolean }> {
+  async resolveShopUrl(value: string): Promise<string> {
+    const url = new URL(value);
+    const adapter = platforms.find(item => item.hosts.includes(url.hostname));
+    if (!adapter?.resolveShopUrl) return value;
+    if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash) {
+      throw new DomainValidationError('INVALID_SHOP_URL', '商铺地址无效');
+    }
+    for (const egress of this.options.egresses ?? [{}]) {
+      const outcome = await this.probeViaEgress(url, adapter.id, egress, undefined, undefined, adapter.resolveShopUrl);
+      if (outcome.shopUrl) return outcome.shopUrl;
+      if (!outcome.retryEgress) break;
+    }
+    throw new DomainValidationError('SHOP_IDENTITY_UNVERIFIED', '无法核实店铺身份，请稍后重试');
+  }
+
+  private async probeViaEgress(url: URL, protocol: string | undefined, egress: DetectionEgress, externalSignal?: AbortSignal,
+    apiKey?: string, resolve?: PlatformAdapter['resolveShopUrl']): Promise<{ result: ProtocolDetection; retryEgress: boolean; shopUrl?: string }> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(new Error('协议探测超时')), this.options.timeoutMs ?? 30_000);
     const signal = externalSignal ? AbortSignal.any([controller.signal, externalSignal]) : controller.signal;
@@ -147,6 +163,15 @@ export class ProtocolDetectionService {
       return response;
     };
     try {
+      if (resolve) {
+        try {
+          const canonical = new URL(await resolve(new URL(url), fetchImpl));
+          if (canonical.origin === url.origin && !canonical.username && !canonical.password && !canonical.hash) {
+            return { result, retryEgress: false, shopUrl: canonical.href };
+          }
+        } catch { return { result, retryEgress: !merchantDenied }; }
+        return { result, retryEgress: false };
+      }
       const status = await probePlatforms(url, protocol, async adapter => {
         try {
           expectsHtml = adapter.responseFormat === 'html';

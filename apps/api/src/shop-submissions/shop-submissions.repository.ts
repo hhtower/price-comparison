@@ -25,10 +25,20 @@ export class ShopSubmissionsRepository {
     });
   }
 
-  async create(input: { platform: string; url: string; name: string; crawlKey?: string }, shopsRepository: ShopsRepository): Promise<ShopSubmission> {
+  async checkExisting(url: string): Promise<void> {
+    if (await this.database.selectFrom('shop_submissions').select('id').where('url', '=', url).executeTakeFirst()) {
+      throw new DomainConflictError('SHOP_SUBMISSION_EXISTS', '该商铺地址已提交');
+    }
+    if (await this.database.selectFrom('shops').select('id').where('url', '=', url).executeTakeFirst()) {
+      throw new DomainConflictError('SHOP_EXISTS', '该商铺已存在');
+    }
+  }
+
+  async create(input: { platform: string; url: string; name: string; crawlKey?: string }, shopsRepository: ShopsRepository, verified = false): Promise<ShopSubmission> {
     const url = normalizeShopUrl(input.url);
     if (!url) throw new DomainValidationError('INVALID_URL', '商铺 URL 无效');
-    const protocol = input.crawlKey ? undefined : platforms.find(adapter => adapter.hosts.includes(new URL(url).hostname))?.id;
+    const adapter = platforms.find(item => item.hosts.includes(new URL(url).hostname));
+    const protocol = input.crawlKey || (adapter?.resolveShopUrl && !verified) ? undefined : adapter?.id;
     const ciphertext = input.crawlKey ? encryptCrawlKey(input.crawlKey, url) : null;
     try {
       return await this.database.transaction().execute(async transaction => {

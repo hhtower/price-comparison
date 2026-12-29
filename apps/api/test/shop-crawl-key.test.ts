@@ -162,6 +162,7 @@ test('rotation is verified, revocation works offline, and source changes cannot 
     findById: async () => current,
     update: async (_id: bigint, input: any, expected: any) => { writes.push({ input, expected }); return current; },
   } as any, {
+    resolveShopUrl: async (value: string) => value,
     requireMatch: async (...args: any[]) => { checks.push(args); return 'catalog-json-v1'; },
   } as any);
   await assert.rejects(service.update(1n, { url: 'https://other.example/' }), { code: 'CRAWL_KEY_SOURCE_CHANGED' });

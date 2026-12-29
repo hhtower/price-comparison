@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { DomainNotFoundError, DomainValidationError } from '../common/errors.js';
+import { DomainConflictError, DomainNotFoundError, DomainValidationError } from '../common/errors.js';
 import { ProtocolDetectionService } from '../platforms/protocol-detection.service.js';
 import { normalizeHttpUrl, requiredText } from './shop-input.js';
 import { decryptCrawlKey } from './crawl-key.js';
@@ -19,14 +19,15 @@ export class ShopsService {
   async upsert(input: ShopUpsert): Promise<Shop> {
     const platform = requiredText(input.platform, 'platform');
     const name = requiredText(input.name, 'name');
-    const url = normalizeHttpUrl(input.url);
+    const source = normalizeHttpUrl(input.url);
+    const url = await this.protocols.resolveShopUrl(source);
     const protocol = input.protocol === undefined && !input.crawlKey ? undefined
       : await this.protocols.requireMatch(url, input.protocol || undefined, ...(input.crawlKey ? [input.crawlKey] : []));
     return this.shops.upsert({
       ...input,
       ...(protocol === undefined ? {} : { protocol }),
       platform, name, url,
-    });
+    }, undefined, { createOnly: url !== source });
   }
 
   async get(id: bigint): Promise<Shop> {
@@ -42,7 +43,7 @@ export class ShopsService {
     const normalized: ShopUpdate = {
       ...(input.platform !== undefined ? { platform: requiredText(input.platform, 'platform') } : {}),
       ...(input.name !== undefined ? { name: requiredText(input.name, 'name') } : {}),
-      ...(input.url !== undefined ? { url: normalizeHttpUrl(input.url) } : {}),
+      ...(input.url !== undefined ? { url: await this.protocols.resolveShopUrl(normalizeHttpUrl(input.url)) } : {}),
       ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
       ...(input.crawlKey !== undefined ? { crawlKey: input.crawlKey } : {}),
     };
@@ -74,7 +75,12 @@ export class ShopsService {
   }
 
   async restore(id: bigint): Promise<Shop> {
-    const shop = await this.shops.restore(id);
+    const deleted = await this.shops.findById(id, true);
+    if (!deleted) throw new DomainNotFoundError('SHOP_NOT_FOUND', '商铺不存在或未删除');
+    if (await this.protocols.resolveShopUrl(deleted.url) !== deleted.url) {
+      throw new DomainConflictError('SHOP_SOURCE_CHANGED', '商铺地址已变更，请核对原店铺后重新提交');
+    }
+    const shop = await this.shops.restore(id, deleted.url);
     if (!shop) throw new DomainNotFoundError('SHOP_NOT_FOUND', '商铺不存在或未删除');
     return shop;
   }
