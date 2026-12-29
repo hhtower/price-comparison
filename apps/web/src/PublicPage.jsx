@@ -250,25 +250,24 @@ function QuotePayment({ offer }) {
   const channel = method.match(/^支付价（预估：网页渠道 (.+)）$/u)?.[1] ?? method;
   const icon = paymentIcons.find(([pattern]) => pattern.test(channel));
   const percent = channel.normalize('NFKC').match(/\d+(?:\.\d+)?\s*%/gu)?.at(-1);
-  let rate = percent?.replace(/\s/gu, '') ?? (/[免无]手续费/u.test(channel) ? '0%' : null);
-  let note = method;
-  if (!rate) {
+  let fee = percent ? parseFloat(percent) : /[免无]手续费/u.test(channel) ? 0 : null;
+  if (fee === null) {
     const listed = Number(offer.listedPrice);
     const paid = Number(offer.price);
     if (offer.priceStatus === 'verified' && (offer.settlementQuantity ?? 1) === 1 && !(offer.merchantMinimum > 1) && listed > 0 && paid >= listed) {
-      rate = `≈${Number(((paid - listed) * 100 / listed).toFixed(2))}%`;
-      note += ' · 按单件结算价与标价的差额折算，不代表渠道公布费率';
-    } else {
-      rate = '—';
-      note += ' · 费率未知';
+      fee = Number(((paid - listed) * 100 / listed).toFixed(2));
     }
   }
+  const name = channel.match(/^USDT(?:-\w+|[（(]\w+[）)])/iu)?.[0] ?? icon?.[1] ?? (percent ? '' : channel);
+  const rate = fee === null ? '—' : fee === 0 ? '' : `${percent ? '' : '≈'}${fee}%`;
+  const detail = fee === null ? '手续费未知' : fee === 0 ? '' : `手续费${percent ? '' : '约'} ${fee}%`;
+  const note = [name, detail].filter(Boolean).join(' · ') || '费用明细';
   return <OfferHint className="quote-payment" note={note}>
     {icon ? <img src={icon[2]} width="18" height="18" alt={icon[1]} />
       : <svg role="img" aria-label="费用明细" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
         <path d="M4 2h12v16l-3-2-3 2-3-2-3 2zM7 7h6M7 11h6" />
       </svg>}
-    {rate}
+    {rate && <span>{rate}</span>}
   </OfferHint>;
 }
 

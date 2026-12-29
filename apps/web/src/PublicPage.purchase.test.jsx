@@ -202,8 +202,10 @@ test('open quote hints follow the space below the sticky toolbar while scrolling
 
 test.each([
   ['支付宝支付', '支付宝', '≈4.17%'],
-  ['微信支付', '微信支付', '≈0%', { price: '12' }],
-  ['支付宝-无手续费', '支付宝', '0%'],
+  ['微信支付', '微信支付', '≈4.17%'],
+  ['微信支付', '微信支付', '', { price: '12' }],
+  ['支付宝-无手续费', '支付宝', ''],
+  ['支付价（预估：网页渠道 微信支付 0.00%）', '微信支付', ''],
   ['支付宝(手续费5%)', '支付宝', '5%'],
   ['支付宝', '支付宝', '—', { settlementQuantity: 2 }],
   ['微信', '微信支付', '—', { listedPrice: '0' }],
@@ -224,8 +226,11 @@ test.each([
   expect(within(payment).getByRole('img', { name })).toBeVisible();
   expect(payment.textContent).toBe(rate);
   fireEvent.click(payment);
-  expect(screen.getByRole('tooltip')).toHaveTextContent(paymentMethod);
-  if (rate.startsWith('≈')) expect(payment).toHaveAccessibleDescription(/单件结算价与标价的差额/);
+  const tooltip = screen.getByRole('tooltip');
+  if (!rate) expect(tooltip.textContent).toBe(name);
+  else expect(tooltip).toHaveTextContent('手续费');
+  if (paymentMethod === '微信支付' && rate) expect(payment).toHaveAccessibleDescription('微信支付 · 手续费约 4.17%');
+  if (paymentMethod.startsWith('USDT-')) expect(tooltip).toHaveTextContent('USDT-bep20');
 });
 
 test('only the estimate label explains pricing on hover, focus and tap', async () => {
