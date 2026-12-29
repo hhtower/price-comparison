@@ -35,7 +35,7 @@ function mockApi({ failNext = false, sameNames = false } = {}) {
       if (sameNames) {
         const grouped = url.searchParams.get('groupByName') === 'true';
         const quotes = entries.map(offer => ({ ...offer, name: '同名套餐', productId: String(Number(offer.productId) + 1) }));
-        const values = grouped ? [{ ...quotes[0], sameNameCount: 8 }] : quotes.slice(0, 8 - page * size);
+        const values = grouped ? [{ ...quotes[0], displayName: '展示套餐', sameNameCount: 8 }] : quotes.slice(0, 8 - page * size);
         return Response.json({ items: [{ ...product, productCount: 8, detail: { entries: values, total: grouped ? 1 : 8 } }] });
       }
       const values = url.searchParams.get('detailKind') === 'shops' ? entries.map(offer => ({ key: offer.shopId, name: offer.shop, count: offer.shopId === '12' ? 14 : 1, offer })) : entries;
@@ -301,7 +301,7 @@ test('all quotes group same names by default and expand across shops without cha
   const calls = mockApi({ sameNames: true });
   window.history.replaceState({}, '', '/products/42?offerSort=sales&priceMax=30');
   render(<App />);
-  const toggle = await screen.findByRole('button', { name: '同名套餐，另有 7 条同名报价' });
+  const toggle = await screen.findByRole('button', { name: '展示套餐，另有 7 条同名报价' });
   expect(screen.getByRole('button', { name: '全部报价' })).toHaveTextContent('全部报价8');
   expect(screen.getByRole('group', { name: '报价视图' }).querySelectorAll('button')).toHaveLength(2);
   expect(screen.queryByText('商铺1')).toBeNull();
@@ -315,7 +315,8 @@ test('all quotes group same names by default and expand across shops without cha
   const pages = calls.map(({ url }) => url.searchParams).filter(params => params.get('sameNameAs') === '1');
   expect(pages.map(params => params.get('detailPage'))).toEqual(['0', '1']);
   expect(pages.every(params => !params.has('groupByName') && !params.has('shopId') && params.get('offerSort') === 'sales' && params.get('priceMax') === '30')).toBe(true);
-  fireEvent.click(screen.getByRole('button', { name: '同名套餐，收起' }));
+  expect(screen.getAllByText('同名套餐')).toHaveLength(7);
+  fireEvent.click(screen.getByRole('button', { name: '展示套餐，收起' }));
   expect(screen.queryByText('商铺1')).toBeNull();
   expect(window.location.href).toBe(before);
 });

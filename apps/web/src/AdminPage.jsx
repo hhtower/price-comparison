@@ -460,7 +460,10 @@ function ConnectedShops({ setMessage, initialStandardProduct = null, onViewProdu
   );
 }
 
+export const ProductActionsContext = React.createContext(null);
+
 function ProductManagement({ setMessage }) {
+  const ProductActions = React.useContext(ProductActionsContext);
   const [managementTab, setManagementTab] = useState('raw');
   const [shops, setShops] = useState(emptyPage);
   const [products, setProducts] = useState(emptyPage);
@@ -1193,6 +1196,7 @@ function ProductManagement({ setMessage }) {
                       <strong title={product.name}>{/^https?:\/\//i.test(product.url || '')
                         ? <a className="product-name-link" href={product.url} target="_blank" rel="noopener noreferrer">{product.name}</a>
                         : product.name}</strong>
+                      {ProductActions && !product.deletedAt && <ProductActions product={product} onSaved={() => setProductReload(value => value + 1)} />}
                       {product.spec && <small className="product-spec">{product.spec}</small>}
                       {product.latestPrice ? <small className="product-spec">{product.latestCurrency || 'CNY'} {formatMoney(product.latestPrice, '')}</small> : null}
                       {product.tags?.length ? <div className="tag-chips">{product.tags.map(tag => <span key={JSON.stringify(tag)} className="tag-chip">{tag.name}：{purchaseTagLabel(tag) || (typeof tag.value === 'string' ? tag.value : tagValueKey(tag.value))}</span>)}</div> : null}

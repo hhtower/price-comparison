@@ -596,6 +596,10 @@ function ShopBadge({ offer }) {
   </span>;
 }
 
+function offerTitle(offer, item) {
+  return offer.displayName || offer.name || item.name;
+}
+
 function merchantTitle(name, standardName) {
   if (!standardName || !name.startsWith(standardName)) return name;
   const suffix = name.slice(standardName.length);
@@ -628,7 +632,7 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, m
   const best = minPrice != null && amount != null && offer.priceStatus === 'verified' && availableOffer(offer)
     && (offer.settlementQuantity ?? 1) === quantity && !(offer.merchantMinimum > quantity) && Number(amount) === Number(minPrice);
   const checked = comparison?.some(entry => offerIdentity(entry.offer) === offerIdentity(offer));
-  const fullName = offer.name || item.name;
+  const fullName = offerTitle(offer, item);
   const details = () => onOfferDetails(offer, item);
   const compare = onCompare && <label className="offer-check">
     <input type="checkbox" aria-label={`对比报价 ${fullName} ${offer.shop || ''}`} checked={Boolean(checked)} disabled={!checked && comparison.length >= 3} onChange={() => onCompare(offer, item)} />
@@ -689,7 +693,7 @@ function OfferComparison({ entries, onRemove, onClose, onOfferDetails }) {
   }).sort((left, right) => Number(right.differs) - Number(left.differs));
   return <ModalDialog open className="offer-comparison" style={{ '--comparison-columns': entries.length }} aria-labelledby="offer-comparison-title" onClose={onClose}>
     <header className="dialog-header"><h2 id="offer-comparison-title">报价对比</h2><button type="button" aria-label="关闭报价对比" onClick={onClose}>×</button></header>
-    <div className="comparison-scroll" tabIndex={0} role="region" aria-label="报价对比表"><div className="comparison-table"><table><thead><tr><th scope="col">报价</th>{entries.map(({ offer, item }) => <th scope="col" key={offerIdentity(offer)}><div className="comparison-offer-heading"><strong>{offer.name || item.name}</strong><button type="button" aria-label={`移除${offer.name || item.name}`} onClick={() => onRemove(offer, item)}>×</button></div></th>)}</tr></thead><tbody>
+    <div className="comparison-scroll" tabIndex={0} role="region" aria-label="报价对比表"><div className="comparison-table"><table><thead><tr><th scope="col">报价</th>{entries.map(({ offer, item }) => <th scope="col" key={offerIdentity(offer)}><div className="comparison-offer-heading"><strong>{offerTitle(offer, item)}</strong><button type="button" aria-label={`移除${offerTitle(offer, item)}`} onClick={() => onRemove(offer, item)}>×</button></div></th>)}</tr></thead><tbody>
       {[['商品', ({ item }) => formatStandardName(item.name)],
         ['商铺', ({ offer }) => <>{offer.shop}<ShopScore offer={offer} /><ShopBadge offer={offer} /></>],
         ['价格', ({ offer }) => <OfferPrice offer={offer} />],
@@ -1028,7 +1032,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   function renderEntry(row, index) {
     const rank = (state.page - 1) * state.pageSize + index + 1;
     if (!isShops && !(row.sameNameCount > 1)) return <OfferCard {...cardProps} key={offerIdentity(row, index)} offer={row} rank={rank} />;
-    const entry = isShops ? row : { key: row.productId, name: row.name, count: row.sameNameCount, offer: row };
+    const entry = isShops ? row : { key: row.productId, name: offerTitle(row, detail.item), count: row.sameNameCount, offer: row };
     if (isShops && !standalone) return <button type="button" className="catalog-shop-entry" key={entry.key} onClick={() => openShop(entry)}>
       <span className="catalog-shop-identity"><span className="offer-rank">{rank}</span><span className="catalog-shop-copy"><strong><span className="catalog-shop-name">{entry.name}</span><ShopScore offer={entry.offer} /><ShopBadge offer={entry.offer} /></strong><span>{entry.count} 条报价</span></span></span><strong className="catalog-shop-price"><OfferPrice offer={entry.offer} /> →</strong>
     </button>;
@@ -1781,8 +1785,8 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
       {toast ? <div className="catalog-toast" role="status" aria-live="polite">{toast}</div> : null}
       {comparison.length ? <div className="comparison-bar" role="region" aria-label="已选报价">
         {productId && <><strong aria-live="polite">已选 {comparison.length} / 3</strong><div className="comparison-picks">
-          {comparison.map(({ offer, item }) => <button className="comparison-remove" type="button" key={offerIdentity(offer)} aria-label={`取消对比 ${offer.shop || ''} ${offer.name || item.name}`} onClick={() => toggleComparison(offer, item)}>
-            <span>{offer.shop || offer.name}</span> ×
+          {comparison.map(({ offer, item }) => <button className="comparison-remove" type="button" key={offerIdentity(offer)} aria-label={`取消对比 ${offer.shop || ''} ${offerTitle(offer, item)}`} onClick={() => toggleComparison(offer, item)}>
+            <span>{offer.shop || offerTitle(offer, item)}</span> ×
           </button>)}
         </div></>}
         <button type="button" className="text-button" onClick={() => setComparison([])}>清空</button>

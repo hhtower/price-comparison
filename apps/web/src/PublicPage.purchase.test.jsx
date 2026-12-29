@@ -13,7 +13,7 @@ const product = { id: '42', name: 'Codex 手机接码', platform: 'openai', kind
 const quote = { productId: '9', shop: '示例店', name: '接码服务', spec: '月付 · 已接码 · 质保30天', price: '12.50', listedPrice: '9.00', currency: 'CNY',
   priceStatus: 'verified', priceVerifiedAt: new Date().toISOString(), priceExpiresAt: new Date(Date.now() + 3600000).toISOString(),
   inventoryExpiresAt: new Date(Date.now() + 3600000).toISOString(), paymentMethod: '支付宝', productUrl: 'https://example.com/buy', tags: [], capturedAt: new Date().toISOString() };
-function mockApi({ pair = false, offerName = quote.name, secondTags, status = 200, merged = false, expires = false, inventoryExpiresAt = quote.inventoryExpiresAt, priceStatus = quote.priceStatus, tags = [], membershipKind, merchantMinimum, settlementQuantity, settlementTotalAmount, paymentMethod = quote.paymentMethod, price = quote.price, listedPrice = quote.listedPrice, facets = [{ name: 'bulk_purchase', value: 'supported' }], products = [product, { id: '43', name: 'Claude Max 20x', platform: 'anthropic', kind: '账号与订阅' }] } = {}) {
+function mockApi({ pair = false, offerName = quote.name, displayName, secondTags, status = 200, merged = false, expires = false, inventoryExpiresAt = quote.inventoryExpiresAt, priceStatus = quote.priceStatus, tags = [], membershipKind, merchantMinimum, settlementQuantity, settlementTotalAmount, paymentMethod = quote.paymentMethod, price = quote.price, listedPrice = quote.listedPrice, facets = [{ name: 'bulk_purchase', value: 'supported' }], products = [product, { id: '43', name: 'Claude Max 20x', platform: 'anthropic', kind: '账号与订阅' }] } = {}) {
   let reads = 0;
   const calls = [];
   vi.stubGlobal('fetch', vi.fn(async input => {
@@ -25,7 +25,7 @@ function mockApi({ pair = false, offerName = quote.name, secondTags, status = 20
     if (url.pathname === '/api/catalog') {
       reads++;
       if (url.searchParams.has('detailKind') && url.searchParams.get('standardProductId') !== product.id) return Response.json({ error: 'standardProductId required for detail' }, { status: 400 });
-      const offer = expires ? { ...quote, inventoryExpiresAt, priceExpiresAt: new Date(Date.now() + (reads === 1 ? 200 : -1)).toISOString() } : { ...quote, name: offerName, inventoryExpiresAt, priceStatus, tags, membershipKind, merchantMinimum, settlementQuantity, settlementTotalAmount, price, listedPrice, paymentMethod };
+      const offer = expires ? { ...quote, inventoryExpiresAt, priceExpiresAt: new Date(Date.now() + (reads === 1 ? 200 : -1)).toISOString() } : { ...quote, name: offerName, displayName, inventoryExpiresAt, priceStatus, tags, membershipKind, merchantMinimum, settlementQuantity, settlementTotalAmount, price, listedPrice, paymentMethod };
       const minPrice = priceStatus === 'verified' && !(settlementQuantity > 1 || merchantMinimum > 1) ? price : pair ? '35' : null;
       return Response.json({ nextExpiryAt: expires && reads === 1 ? offer.priceExpiresAt : offer.inventoryExpiresAt, total: 1, platformFacets: ['openai', 'anthropic'], items: [{ ...product, offers: [offer, { ...quote, inventoryExpiresAt, tags: secondTags, productId: '10', price: '18.00', listedPrice: '18.00', priceStatus: 'estimated', paymentMethod: '支付价（预估：售价）' }], minPrice, productCount: 25, shopCount: 2,
         ...(url.searchParams.has('detailKind') ? { detail: { kind: url.searchParams.get('detailKind'), page: Number(url.searchParams.get('detailPage')),
@@ -589,6 +589,21 @@ test('a similar model number does not split the merchant title', async () => {
   const heading = within(await screen.findByRole('article')).getByTitle(offerName);
   expect(heading.textContent).toBe(offerName);
   expect(heading.querySelector('.quote-prefix')).toBeNull();
+});
+
+test('报价卡片、说明与对比优先保留展示名，不二次清洗', async () => {
+  window.history.replaceState({}, '', '/products/42');
+  const displayName = '★ 个人订阅';
+  mockApi({ pair: true, displayName, offerName: '商家月付', tags: [{ name: 'duration', value: 30 }] });
+  await renderWithOffers();
+  const card = within((await screen.findAllByRole('article'))[0]);
+  expect(card.getByLabelText('商品标签')).toHaveTextContent('1个月');
+  fireEvent.click(card.getByRole('button', { name: `${displayName}，查看商品说明` }));
+  const details = within(screen.getByRole('dialog', { name: displayName }));
+  fireEvent.click(details.getByRole('button', { name: '关闭商品说明' }));
+  fireEvent.click(card.getByRole('checkbox', { name: /对比报价 ★ 个人订阅/ }));
+  openComparison();
+  expect(within(screen.getByRole('dialog', { name: '报价对比' })).getByText(displayName)).toBeInTheDocument();
 });
 
 test('detail rows keep the full merchant title and only add missing facts', async () => {

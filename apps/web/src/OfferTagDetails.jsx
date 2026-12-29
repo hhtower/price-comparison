@@ -56,7 +56,7 @@ export function OfferFacts({ tags, merchantMinimum, settlementQuantity, priceSta
 
 export default function OfferTagDetails({ offer, item, onClose, onReport, formatValue, children, footer }) {
   const facts = offerConditions(offer, formatValue);
-  const displayName = sanitizeOfferName(offer.name || item.name);
+  const displayName = offer.displayName || sanitizeOfferName(offer.name || item.name);
   return <ModalDialog open className="offer-tag-details" aria-labelledby="offer-tag-details-title" onClose={onClose}>
     <header className="dialog-header"><div className="offer-tag-details-summary"><h2 id="offer-tag-details-title" title={displayName}>{displayName}</h2><p>店铺：{offer.shop || '未知商铺'}{offer.independentShop ? <span className="offer-shop-risk-note"> · 自建站，风险相对更高</span> : ''}{offer.spec ? ` · ${offer.spec}` : ''}</p></div><button type="button" aria-label="关闭商品说明" onClick={onClose}>×</button></header>
     <div className="offer-tag-details-body" tabIndex={0} role="region" aria-label="商品条件">
