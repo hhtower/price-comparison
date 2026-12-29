@@ -34,7 +34,10 @@ test.each(['tools', 'assistant', 'mcp'])('a host header replaces the %s navigati
   render(<App PageHeader={({ page }) => <header aria-label="站点导航">{page}</header>} />);
   expect(screen.getByRole('banner', { name: '站点导航' })).toHaveTextContent(page);
   expect(document.querySelector('.assistant-header')).toBeNull();
-  if (page === 'assistant') await screen.findByText('导购助手暂未启用');
+  if (page === 'assistant') {
+    await act(() => vi.dynamicImportSettled());
+    await screen.findByText('导购助手暂未启用');
+  }
   if (page === 'tools') expect(screen.getByText('检测结果仅供参考')).toBeVisible();
   expect(screen.getByRole('main')).toBeVisible();
   expect(document.querySelector('.quality-header, .assistant-header, .mcp-header')).toBeNull();
