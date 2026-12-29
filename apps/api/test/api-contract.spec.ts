@@ -63,7 +63,7 @@ test('every production client request maps to an implemented server route', () =
         return ['approve', 'reject'].map((action) => ({ method, path: path.replace(':action', action), key: `${method} /v1/admin/shop-submissions/:id/${action}` }));
       }
       if (normalized === '/v1/admin/product-reports/:id/:action') {
-        return ['resolve', 'dismiss'].map((action) => ({ method, path: path.replace(':action', action), key: `${method} /v1/admin/product-reports/:id/${action}` }));
+        return ['resolve', 'dismiss', 'revoke-penalty'].map((action) => ({ method, path: path.replace(':action', action), key: `${method} /v1/admin/product-reports/:id/${action}` }));
       }
       if (normalized === '/v1/admin/products/:endpoint') {
         return ['batch-delete', 'batch-restore'].map((endpoint) => ({ method, path: path.replace(':endpoint', endpoint), key: `${method} /v1/admin/products/${endpoint}` }));

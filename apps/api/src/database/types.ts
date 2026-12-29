@@ -29,7 +29,7 @@ export type PublicationUnitStatus = 'queued' | 'running' | 'succeeded' | 'blocke
 export type StandardizationExecutionStatus = 'registered' | 'processing' | 'completed' | 'superseded' | 'cancelled';
 export type StandardizationOutboxStatus = 'queued' | 'running' | 'succeeded' | 'deferred' | 'failed' | 'cancelled';
 export type ProductChangeEventType = 'created' | 'evidence_changed' | 'restored';
-export type ProductDeletionSource = 'manual' | 'linked' | 'crawler_missing' | 'order_blocked' | 'legacy';
+export type ProductDeletionSource = 'manual' | 'linked' | 'crawler_missing' | 'order_blocked' | 'legacy' | 'report';
 export type AttributeJobType = 'tag_extraction' | 'membership_features' | 'text_review';
 export type AiJobType = 'incremental' | 'calibration' | 'manual_full' | AttributeJobType;
 export function isAttributeJobType(value: string): value is AttributeJobType {
@@ -512,6 +512,14 @@ export type ProductReportStatus = 'pending' | 'resolved' | 'dismissed';
 export interface ProductReportTable {
   id: Generated<bigint>;
   product_id: bigint | null;
+  shop_id: bigint | null;
+  shop_url: string | null;
+  delisted: Generated<boolean>;
+  review_note: Generated<string>;
+  finding: 'deception' | 'other' | null;
+  penalty_points: Generated<number>;
+  revoked_at: NullableTimestamp;
+  revoked_by: string | null;
   product_name: string;
   shop_name: string;
   product_url: string;

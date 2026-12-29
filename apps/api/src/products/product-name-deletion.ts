@@ -82,7 +82,7 @@ export async function softDeleteProductNames(
   source: ProductDeletionSource = 'manual',
 ): Promise<bigint[]> {
   if (!ids.length) return [];
-  const local = source === 'crawler_missing' || source === 'order_blocked';
+  const local = source === 'crawler_missing' || source === 'order_blocked' || source === 'report';
   const names = await lockProductRowNames(db, ids, [], local);
   const rows = await db.updateTable('products as p')
     .set({

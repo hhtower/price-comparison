@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { DomainNotFoundError, DomainValidationError } from '../common/errors.js';
 import type { ProductReportReason, ProductReportStatus } from '../database/types.js';
-import { ProductReportsRepository } from './product-reports.repository.js';
+import { ProductReportsRepository, type ReportDecision } from './product-reports.repository.js';
 
 @Injectable()
 export class ProductReportsService {
@@ -15,6 +15,17 @@ export class ProductReportsService {
     return report;
   }
 
-  list(status: ProductReportStatus, page: number, pageSize: number) { return this.reports.list(status, page, pageSize); }
-  review(id: bigint, status: Exclude<ProductReportStatus, 'pending'>, reviewer: string | null) { return this.reports.review(id, status, reviewer); }
+  list(status: ProductReportStatus, page: number, pageSize: number, reason?: ProductReportReason) {
+    return this.reports.list(status, page, pageSize, reason);
+  }
+
+  async review(id: bigint, status: Exclude<ProductReportStatus, 'pending'>, reviewer: string, decision: ReportDecision = {}) {
+    const note = decision.note?.trim() ?? '';
+    if ((decision.points || decision.finding) && (!decision.points || !decision.finding || !note || status !== 'resolved')) {
+      throw new DomainValidationError('INVALID_REPORT_PENALTY', '扣分须选择核实结论、填写分值和核实依据');
+    }
+    return this.reports.review(id, status, reviewer, { ...decision, note });
+  }
+
+  revokePenalty(id: bigint, reviewer: string) { return this.reports.revokePenalty(id, reviewer); }
 }

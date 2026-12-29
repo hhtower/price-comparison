@@ -181,41 +181,138 @@ const REPORT_REASONS = {
   unsafe: '疑似欺诈或违规', other: '其他问题',
 };
 
+const REPORT_STATUSES = { pending: '待处理', resolved: '已处理', dismissed: '不成立' };
+const PRODUCT_STATES = { normal: '未下架', deleted: '已下架', missing: '商品不存在', changed: '商品信息已变更' };
+const FINDINGS = { deception: '欺骗或误导', other: '其他违规' };
+
+function ReportReview({ item, busy, error, onClose, onSubmit }) {
+  const [delist, setDelist] = useState(false);
+  const [finding, setFinding] = useState('');
+  const [points, setPoints] = useState('');
+  const [note, setNote] = useState('');
+  const canPenalize = !item.hasPenalty && ['normal', 'deleted'].includes(item.productState);
+  const preview = finding && Number.isInteger(Number(points)) && points >= 1 && points <= 100;
+  const submit = event => {
+    event.preventDefault();
+    onSubmit(item.id, 'resolve', { delist, note: note.trim(), ...(finding ? { finding, points: Number(points) } : {}) });
+  };
+  return <ModalDialog open className="management-dialog report-dialog-admin" aria-labelledby="review-title" onClose={onClose}>
+    <form onSubmit={submit}>
+      <h2 id="review-title">核实举报 #{item.id}</h2>
+      <div className="report-summary"><strong>{item.productName}</strong><div>{item.shopName} · 商品 #{item.productId || '—'}</div>
+        <p>{REPORT_REASONS[item.reason]} · {item.details || '无补充说明'}</p></div>
+      <label className="report-delist"><input type="checkbox" checked={delist} disabled={busy || item.productState !== 'normal'} onChange={event => setDelist(event.target.checked)} />仅下架该商品</label>
+      <small>{item.productState === 'normal' ? '不影响同名商品或整店，可在商品管理的回收站恢复。' : PRODUCT_STATES[item.productState]}</small>
+      <div className="report-scoring">
+        <label>商铺评分<select value={finding} disabled={busy || !canPenalize} onChange={event => setFinding(event.target.value)}>
+          <option value="">不扣分</option>
+          {Object.entries(FINDINGS).map(([key, label]) => <option key={key} value={key}>核实为{label}</option>)}
+        </select></label>
+        {finding && <label>扣分值<input type="number" min="1" max="100" step="1" required placeholder="1–100" value={points} disabled={busy} onChange={event => setPoints(event.target.value)} /></label>}
+      </div>
+      <small aria-live="polite">
+        {item.shopScore != null ? `已发布 ${Number(item.shopScore)} 分` : '暂无已发布评分'}
+        {preview && `，预计扣后 ${Math.max(0, Number(item.shopScore ?? 0) - Number(points)).toFixed(2)} 分`}。
+        {item.hasPenalty ? '该商品已有生效中的扣分，不能重复扣分。' : finding ? '扣分影响全店，最低 0 分。前台只显示汇总，可在已处理中撤销。' : '下架不会自动扣分。仅在核实违规后计入商铺评分。'}
+      </small>
+      <label>核实依据（仅管理员可见）<textarea rows="3" maxLength="1000" required={Boolean(finding)} value={note} disabled={busy} onChange={event => setNote(event.target.value)} placeholder={finding ? '必填，请说明核实到的事实' : '选填，记录处理原因'} /></label>
+      {error && <p role="alert">{error}</p>}
+      <div className="dialog-actions"><button type="button" className="reject" disabled={busy} onClick={onClose}>取消</button>
+        <button type="submit" className={delist || finding ? 'report-danger' : 'approve'} disabled={busy || Boolean(finding && (!points || !note.trim()))}>
+          {busy ? '提交中…' : `确认${delist ? '下架' : '结案'}${finding ? `并扣 ${points || '…'} 分` : ''}`}
+        </button></div>
+    </form>
+  </ModalDialog>;
+}
+
 function ProductReports({ setMessage }) {
   const [data, setData] = useState(emptyPage);
   const [status, setStatus] = useState('pending');
+  const [reason, setReason] = useState('');
   const [reload, setReload] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [selected, setSelected] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
 
   useEffect(() => {
     let active = true;
-    requestJson(`/api/admin/product-reports?status=${status}&page=${data.page}&limit=${PAGE_SIZE}`)
-      .then((result) => {
+    setLoading(true);
+    setError('');
+    const filter = reason ? `&reason=${reason}` : '';
+    requestJson(`/api/admin/product-reports?status=${status}&page=${data.page}&limit=${PAGE_SIZE}${filter}`)
+      .then(result => {
         if (!active) return;
-        const normalized = normalizePage(result);
-        if (normalized.page > 1 && !normalized.items.length) setData({ ...normalized, page: normalized.page - 1 });
-        else setData(normalized);
+        const page = normalizePage(result);
+        const last = Math.max(1, Math.ceil(page.total / PAGE_SIZE));
+        setData(page.page > last ? { ...emptyPage, page: last } : page);
       })
-      .catch((error) => active && setMessage(error.message));
+      .catch(error => { if (active) setError(error.message); })
+      .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [status, data.page, reload, setMessage]);
+  }, [status, reason, data.page, reload]);
 
-  const review = async (id, action) => {
+  const review = async (id, action, decision) => {
+    if (busy || (action === 'dismiss' && !window.confirm('确认举报不成立？不会下架商品或扣分。'))
+      || (action === 'revoke-penalty' && !window.confirm('确认撤销该笔扣分？将重新计算商铺评分，不会恢复已下架的商品。'))) return;
+    setBusy(true);
+    setError('');
     try {
-      await requestJson(`/api/admin/product-reports/${id}/${action}`, { method: 'POST' });
-      setReload((value) => value + 1);
-      setMessage(action === 'resolve' ? '举报已标记为处理完成' : '举报已标记为不成立');
-    } catch (error) { setMessage(error.message); }
+      await requestJson(`/api/admin/product-reports/${id}/${action}`, { method: 'POST', body: JSON.stringify(decision) });
+      setSelected(null);
+      setReload(value => value + 1);
+      setMessage(action === 'dismiss' ? '举报已标记为不成立' : action === 'revoke-penalty' ? '已撤销扣分，商铺评分将重新计算'
+        : `举报已处理${decision.delist ? '，该商品已下架' : ''}${decision.points ? `，商铺将扣 ${decision.points} 分` : ''}`);
+    } catch (error) {
+      if ([404, 409].includes(error.status)) {
+        setSelected(null);
+        setMessage(error.message);
+        setReload(value => value + 1);
+      } else setError(error.message);
+    } finally { setBusy(false); }
   };
 
-  return (
-    <section id="product-reports" className="admin-section active-section">
-      <div className="section-toolbar"><label className="report-status-filter">查看<select aria-label="举报状态" value={status} onChange={(event) => { setStatus(event.target.value); setData(emptyPage); }}><option value="pending">待处理</option><option value="resolved">处理完成</option><option value="dismissed">不成立</option></select></label></div>
-      <div className="review-list admin-scroll-area">
-        {data.items.length ? data.items.map((item) => <article key={item.id} className="review-card product-report-card"><div><h3>{item.productName}</h3><p>{item.shopName} · {item.currency} {formatMoney(item.price, '')} · {REPORT_REASONS[item.reason] || item.reason}</p>{item.details ? <p className="report-details">{item.details}</p> : null}<a href={item.productUrl} target="_blank" rel="noreferrer">查看原始商品 ↗</a><small>报价采集于 {formatTime(item.priceCapturedAt)} · 举报于 {formatTime(item.createdAt)}</small></div>{status === 'pending' ? <div className="review-actions"><button type="button" className="approve" onClick={() => review(item.id, 'resolve')}>处理完成</button><button type="button" className="reject" onClick={() => review(item.id, 'dismiss')}>不成立</button></div> : null}</article>) : <EmptyState>暂无{status === 'pending' ? '待处理' : status === 'resolved' ? '已处理' : '不成立的'}举报</EmptyState>}
+  return <section id="product-reports" className="admin-section active-section">
+    <div className="report-toolbar">
+      <div className="management-tabs" role="group" aria-label="举报状态">
+        {Object.entries(REPORT_STATUSES).map(([key, label]) => <button type="button" key={key} aria-pressed={status === key} className={status === key ? 'active' : ''}
+          disabled={busy} onClick={() => { if (key !== status) { setStatus(key); setData(emptyPage); setMessage(''); } }}>{label}</button>)}
       </div>
-      <Pagination total={data.total} page={data.page} pageSize={PAGE_SIZE} onChange={(page) => setData({ ...data, page })} label="商品举报" />
-    </section>
-  );
+      <select aria-label="举报原因" value={reason} disabled={busy} onChange={event => { setReason(event.target.value); setData(emptyPage); setMessage(''); }}>
+        <option value="">全部原因</option>
+        {Object.entries(REPORT_REASONS).map(([key, text]) => <option key={key} value={key}>{text}</option>)}
+      </select>
+      <button type="button" className="reject" disabled={busy || loading} onClick={() => setReload(value => value + 1)}>刷新</button>
+    </div>
+    {error && !selected && <p role="alert">{error}</p>}
+    <div className="review-list admin-scroll-area" aria-busy={loading}>
+      {loading ? <EmptyState>正在加载举报…</EmptyState> : data.items.length ? data.items.map(item => <article key={item.id} className="product-report-card">
+        <header><strong>{REPORT_REASONS[item.reason]}</strong><span>举报 #{item.id}</span><time>{formatTime(item.createdAt)}</time></header>
+        <div className="report-product"><h3>{item.productName}</h3>
+          <div>{item.shopName} · {item.currency} {formatMoney(item.price, '')}</div>
+          <small>报价采集于 {formatTime(item.priceCapturedAt)}</small>
+          <div className="report-links"><span>{item.productId && `商品 #${item.productId} · `}{PRODUCT_STATES[item.productState]}</span>
+            {/^https?:\/\//i.test(item.productUrl) && <a href={item.productUrl} target="_blank" rel="noopener noreferrer">查看原始商品 ↗</a>}</div>
+        </div>
+        <div className="report-description"><small>举报说明</small><p>{item.details || '无补充说明'}</p>
+          {status === 'pending' && item.hasPenalty && <strong>该商品已有扣分</strong>}
+          {item.reviewedAt && <div className="report-outcome">
+            <strong>{item.delisted ? '已执行单品下架' : REPORT_STATUSES[status]}{item.points > 0 && ` · ${FINDINGS[item.finding]} · 扣 ${item.points} 分${item.revokedAt ? '（已撤销）' : ''}`}</strong>
+            {item.reviewNote && <p>{item.reviewNote}</p>}
+            <small>管理员 #{item.reviewer || '—'} · {formatTime(item.reviewedAt)}</small>
+            {item.revokedAt && <small>管理员 #{item.revokedBy} 撤销扣分 · {formatTime(item.revokedAt)}</small>}
+          </div>}
+        </div>
+        <div className="review-actions">
+          {status === 'pending' ? <><button type="button" className="approve" disabled={busy} onClick={() => { setError(''); setSelected(item); }}>核实处理</button>
+            <button type="button" className="reject" disabled={busy} onClick={() => review(item.id, 'dismiss')}>不成立</button></>
+            : item.points > 0 && !item.revokedAt && <button type="button" className="reject" disabled={busy} onClick={() => review(item.id, 'revoke-penalty')}>撤销扣分</button>}
+        </div>
+      </article>) : !error && <EmptyState>暂无{REPORT_STATUSES[status]}举报</EmptyState>}
+    </div>
+    <Pagination total={data.total} page={data.page} pageSize={PAGE_SIZE} disabled={busy || loading} onChange={page => setData({ ...data, items: [], page })} label="商品举报" />
+    {selected && <ReportReview item={selected} busy={busy} error={error} onSubmit={review} onClose={() => { if (!busy) { setSelected(null); setError(''); } }} />}
+  </section>;
 }
 
 function ConnectedShops({ setMessage, initialStandardProduct = null, onViewProducts, onChanged }) {

@@ -196,6 +196,7 @@ export function prepareShopEvidence(shop: Source & { platform: string; shop_rati
 }
 
 export type ShopRatingDetails = {
+  reports?: { count: number; deception: number; points: number };
   deposit: { amountMinor: number | null; currency: string | null; contribution: string } | null;
   volume: { count: number; unit: 'people' | 'count'; contribution: string } | null;
   productSales?: { total: number; observed: number; contribution: string };
@@ -203,20 +204,21 @@ export type ShopRatingDetails = {
 };
 
 export function readShopRating(value: JsonValue | null, source: Source, now: number,
-  text?: { listings: Listing[]; reviewed: number } | null): { score: string | null; nextExpiryAt: number | null; details: ShopRatingDetails | null } {
+  text?: { listings: Listing[]; reviewed: number } | null, reports?: ShopRatingDetails['reports'] | null): { score: string | null; nextExpiryAt: number | null; details: ShopRatingDetails | null } {
   const state = storedState(value, source);
   const observed = (field: { observedAt: number } | null | undefined) => field != null && field.observedAt <= now;
   const deposit = observed(state?.deposit) ? state!.deposit! : null;
   const volume = observed(state?.volume) ? state!.volume! : null;
   const productSales = observed(state?.productSales) ? salesSummary(state!.productSales!.value) : null;
   const currentText = text?.listings.length ? text : null;
-  if (!deposit && !volume && !currentText && !productSales?.observed) return { score: null, nextExpiryAt: null, details: null };
+  if (!deposit && !volume && !currentText && !productSales?.observed && !reports) return { score: null, nextExpiryAt: null, details: null };
   const input: RatingInput = {
     deposit: deposit?.value ?? { amountMinor: null, currency: null, purpose: null }, volume: volume?.value ?? null,
     productSales, listings: currentText?.listings ?? null,
   };
   const noDeposit = { amountMinor: null, currency: null, purpose: null };
-  return { score: scoreShopRating(input).toFixed(2), nextExpiryAt: null, details: {
+  return { score: Math.max(0, scoreShopRating(input) - (reports?.points ?? 0)).toFixed(2), nextExpiryAt: null, details: {
+    ...(reports ? { reports } : {}),
     deposit: deposit ? { amountMinor: deposit.value.amountMinor, currency: deposit.value.currency,
       contribution: scoreShopRating({ ...input, volume: null, productSales: null, listings: null }).toFixed(2) } : null,
     volume: volume ? { count: volume.value,

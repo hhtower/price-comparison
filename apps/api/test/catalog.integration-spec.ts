@@ -12,6 +12,8 @@ import { CatalogService, normalizeCatalogQuery } from '../src/catalog/catalog.se
 import { bumpCatalogVersion, CatalogVersionRepository } from '../src/catalog/catalog-version.repository.js';
 import { createCache } from '../src/cache/cache.js';
 import { ProductsRepository } from '../src/products/products.repository.js';
+import { ProductReportsRepository } from '../src/product-reports/product-reports.repository.js';
+import { ProductReportsService } from '../src/product-reports/product-reports.service.js';
 import { assertCatalogPlan } from './fixtures/catalog-plan.js';
 import { isFilterableProductTag } from '@price-comparison/catalog/product-tag-policy';
 import { tagValueKey, type PurchaseTag, PURCHASE_ATTRIBUTE_DEFINITIONS } from '@price-comparison/catalog/purchase-attributes';
@@ -787,6 +789,75 @@ describe('catalog SQL read model', () => {
     await publishChanges();
     assert.ok(await version());
     assert.notDeepEqual(await version(), before);
+  });
+
+  test('confirmed reports affect only the reviewed shop, survive delisting and can be revoked', async () => {
+    const reports = new ProductReportsService(new ProductReportsRepository(database));
+    const products = new ProductsRepository(database);
+    const source = { url: 'https://catalog-shop.invalid', protocol: 'catalog-json-v1' };
+    const state = mergeShopObservation(null, source, { deposit: null, volume: 1000,
+      observedAt: new Date().toISOString(), counterDefinition: 'count' }, Date.now());
+    await database.updateTable('shops').set({ shop_rating: jsonb(state) }).where('id', '=', shopOne).execute();
+    const peer = await database.insertInto('shops').values({ name: 'Peer', platform: 'alpha', url: 'https://peer.invalid', enabled: true }).returning('id').executeTakeFirstOrThrow();
+    await database.updateTable('products').set({ name: 'Widget One source', shop_id: peer.id }).where('id', '=', productThree).execute();
+    const first = await reports.create(productOne, 'unsafe', '举报人原文');
+    const duplicate = await reports.create(productOne, 'unsafe', '重复');
+    const rating = async () => {
+      await publishChanges();
+      return (await sql<{ score: string; details: { reports?: unknown } }>`select score, details from catalog_shop_ratings where shop_id = ${shopOne}`.execute(database)).rows[0]!;
+    };
+    assert.equal(Number((await rating()).score), 5);
+    const decision = { finding: 'deception' as const, points: 3, note: '内部依据' };
+    await assert.rejects(reports.review(first.id, 'resolved', '7', { ...decision, note: ' ' }), { code: 'INVALID_REPORT_PENALTY' });
+    await reports.review(first.id, 'resolved', '7', { ...decision, delist: true });
+    assert.equal(await products.findById(productOne), undefined);
+    assert.ok(await products.findById(productThree));
+    const scored = await rating();
+    assert.equal(Number(scored.score), 2);
+    assert.deepEqual(scored.details.reports, { count: 1, deception: 1, points: 3 });
+    assert.doesNotMatch(JSON.stringify(scored.details), /内部依据|举报人原文/);
+    const pending = await reports.list('pending', 1, 10, 'unsafe');
+    assert.equal(pending.items[0]?.product_state, 'deleted');
+    assert.equal(pending.items[0]?.has_penalty, true);
+    assert.equal(pending.items[0]?.shop_score, '2.00');
+    await assert.rejects(reports.review(first.id, 'dismissed', '7'), { code: 'PRODUCT_REPORT_ALREADY_REVIEWED' });
+    await assert.rejects(reports.review(duplicate.id, 'resolved', '7', decision), { code: 'PRODUCT_ALREADY_PENALIZED' });
+    await reports.review(duplicate.id, 'dismissed', '7');
+    assert.equal(Number((await rating()).score), 2);
+    await reports.revokePenalty(first.id, '8');
+    await assert.rejects(reports.revokePenalty(first.id, '8'), { code: 'NO_ACTIVE_PENALTY' });
+    assert.equal(Number((await rating()).score), 5);
+    assert.equal(await products.findById(productOne), undefined);
+    assert.ok(await products.restore(productOne));
+  });
+
+  test('report review refuses changed targets, leaves ordinary resolutions unscored and floors deductions at zero', async () => {
+    const reports = new ProductReportsService(new ProductReportsRepository(database));
+    const first = await reports.create(productOne, 'misleading', '');
+    await database.updateTable('products').set({ name: 'New listing' }).where('id', '=', productOne).execute();
+    await assert.rejects(reports.review(first.id, 'resolved', '7', { delist: true }), { code: 'REPORT_PRODUCT_CHANGED' });
+    assert.ok(await new ProductsRepository(database).findById(productOne));
+    assert.equal((await reports.review(first.id, 'resolved', '7')).penalty_points, 0);
+    const second = await reports.create(productTwo, 'other', 'other');
+    await reports.review(second.id, 'resolved', '7', { finding: 'other', points: 10, note: '已核实' });
+    await publishChanges();
+    const result = (await sql<{ score: string }>`select score from catalog_shop_ratings where shop_id = ${shopOne}`.execute(database)).rows[0];
+    assert.equal(Number(result?.score), 0);
+    assert.ok(await new ProductsRepository(database).findById(productTwo));
+  });
+
+  test('concurrent report reviews cannot double charge or partially delist', async () => {
+    const reports = new ProductReportsService(new ProductReportsRepository(database));
+    const first = await reports.create(productOne, 'unsafe', '');
+    const second = await reports.create(productOne, 'misleading', '');
+    const decision = { finding: 'deception' as const, points: 5, note: 'verified' };
+    const outcomes = await Promise.allSettled([first, second].map(report => reports.review(report.id, 'resolved', '7', decision)));
+    assert.equal(outcomes.filter(result => result.status === 'fulfilled').length, 1);
+    const pending = (await reports.list('pending', 1, 10)).items[0]!;
+    await assert.rejects(reports.review(pending.id, 'resolved', '7', { ...decision, delist: true }), { code: 'PRODUCT_ALREADY_PENALIZED' });
+    assert.ok(await new ProductsRepository(database).findById(productOne));
+    assert.equal((await reports.review(pending.id, 'resolved', '7', { delist: true })).penalty_points, 0);
+    assert.equal(await new ProductsRepository(database).findById(productOne), undefined);
   });
 
   test('shop rating backlog batches different shops and acknowledges duplicate events together', async () => {

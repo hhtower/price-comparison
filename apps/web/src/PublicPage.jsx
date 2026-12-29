@@ -525,8 +525,10 @@ function ShopScore({ offer, compact = false }) {
                 ? `已取得 ${details.productSales.observed} / ${details.productSales.total} 件商品` : '未取得'}</td><td>{details.productSales ? `${Number(details.productSales.contribution)} 分` : '—'}</td></tr>
               <tr><th scope="row">信息披露</th><td>{details.text ? `已审核 ${details.text.reviewed} / ${details.text.total} 件商品` : '未取得'}</td><td>{details.text ? `${Number(details.text.disclosureContribution)} 分` : '—'}</td></tr>
               <tr><th scope="row">描述一致性</th><td>{details.text ? `已审核 ${details.text.reviewed} / ${details.text.total} 件商品` : '未取得'}</td><td>{details.text ? `${Number(details.text.consistencyContribution)} 分` : '—'}</td></tr>
+              {details.reports && <tr><th scope="row">核实举报</th><td>{details.reports.count} 件商品{details.reports.deception > 0 && `，其中 ${details.reports.deception} 件涉及欺骗或误导`}</td><td>−{details.reports.points} 分</td></tr>}
             </tbody>
           </table> : <p>暂无评分明细</p>}
+          {details?.reports && <p className="shop-score-note">仅计入经管理员核实且未撤销的扣分，商铺总分最低为 0 分。</p>}
           {details?.volume || details?.productSales?.observed > 0 ? <p className="shop-score-note">销售数据未经真实性核验。</p> : null}
         </ModalDialog>
       </div>, document.body)}</> : null;

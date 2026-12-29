@@ -75,6 +75,15 @@ test.each(['offers', 'shops'])('%s label shop scores and omit absent scores with
   expect(within(modal).queryByText(/商铺评分|暂无评分|\/100/)).not.toBeInTheDocument();
 });
 
+test('shop score explains confirmed report deductions without showing complaint text', async () => {
+  mockApi({ quoteOverrides: { 0: { shopScore: '0.00', shopScoreDetails: { reports: { count: 2, deception: 1, points: 9 } } } } });
+  const modal = await open();
+  fireEvent.click(modal.querySelector('.shop-score'));
+  const dialog = screen.getByRole('dialog', { name: '商铺评分说明' });
+  expect(within(dialog).getByRole('row', { name: '核实举报 2 件商品，其中 1 件涉及欺骗或误导 −9 分' })).toBeInTheDocument();
+  expect(within(dialog).getByText(/商铺总分最低为 0 分/)).toBeInTheDocument();
+});
+
 test('text score dialog shows actual reviewed scope and separate contributions', async () => {
   mockApi(); const modal = await open();
   fireEvent.click(within(modal).getByRole('button', { name: '商铺评分 12.5' }));

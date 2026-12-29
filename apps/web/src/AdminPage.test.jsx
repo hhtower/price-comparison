@@ -195,8 +195,8 @@ describe('AdminPage', () => {
   test.each([
     ['商品管理', '/api/admin/products', { latestPrice: '2.006', latestCurrency: 'CNY' }, 'CNY 2.01'],
     ['商品管理', '/api/admin/products', { latestPrice: '12.50', latestCurrency: 'CNY' }, 'CNY 12.5'],
-    ['商品举报', '/api/admin/product-reports', { price: '0.333333333333', currency: 'USD', reason: 'price_mismatch' }, '测试商铺 · USD 0.33 · 价格或库存不符'],
-    ['商品举报', '/api/admin/product-reports', { price: '350.00', currency: 'USD', reason: 'price_mismatch' }, '测试商铺 · USD 350 · 价格或库存不符'],
+    ['商品举报', '/api/admin/product-reports', { price: '0.333333333333', currency: 'USD', reason: 'price_mismatch' }, '测试商铺 · USD 0.33'],
+    ['商品举报', '/api/admin/product-reports', { price: '350.00', currency: 'USD', reason: 'price_mismatch' }, '测试商铺 · USD 350'],
   ])('%s prices display at most two decimals without trailing zeros: %j', async (tab, endpoint, priceFields, expected) => {
     vi.stubGlobal('fetch', vi.fn(async input => {
       const url = new URL(input, 'http://localhost');
@@ -206,6 +206,60 @@ describe('AdminPage', () => {
     render(<AdminPage initialAuthenticated />);
     await userEvent.setup().click(await screen.findByRole('button', { name: tab }));
     expect(await screen.findByText(expected, { exact: true })).toBeInTheDocument();
+  });
+
+  test('report reviews require explicit evidence for a deduction and support revocation', async () => {
+    const user = userEvent.setup(), writes = [];
+    const item = { id: '8', productId: '120', productName: '商品样例', shopName: '测试店', shopScore: '21.50', productState: 'normal', reason: 'unsafe', details: '低价引流' };
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    vi.stubGlobal('fetch', vi.fn(async (input, init) => {
+      const url = new URL(input, 'http://localhost');
+      if (init?.method === 'POST') {
+        writes.push([url.pathname, init.body && JSON.parse(init.body)]);
+        return jsonResponse({});
+      }
+      if (url.searchParams.get('reason') !== 'unsafe') return jsonResponse(paged([]));
+      if (url.searchParams.get('status') === 'resolved') return jsonResponse(paged([{ ...item, reviewedAt: '2026-12-29T11:00:00Z',
+        finding: 'deception', points: 9, delisted: true, productState: 'deleted', reviewNote: '核实记录' }]));
+      return jsonResponse(paged(writes.length ? [] : [item]));
+    }));
+    render(<AdminPage initialAuthenticated />);
+    await user.click(await screen.findByRole('button', { name: '商品举报' }));
+    await user.selectOptions(screen.getByLabelText('举报原因'), 'unsafe');
+    await user.click(await screen.findByRole('button', { name: '核实处理' }));
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByLabelText('仅下架该商品')).not.toBeChecked();
+    expect(dialog.getByLabelText('商铺评分')).toHaveValue('');
+    await user.click(dialog.getByLabelText('仅下架该商品'));
+    await user.selectOptions(dialog.getByLabelText('商铺评分'), 'deception');
+    await user.type(dialog.getByLabelText('扣分值'), '9');
+    expect(dialog.getByText(/已发布 21.5 分，预计扣后 12.50 分/)).toBeInTheDocument();
+    const submit = dialog.getByRole('button', { name: '确认下架并扣 9 分' });
+    expect(submit).toBeDisabled();
+    await user.type(dialog.getByLabelText(/核实依据/), ' 核实记录 ');
+    await user.click(submit);
+    expect(writes).toEqual([['/api/admin/product-reports/8/resolve', { delist: true, finding: 'deception', points: 9, note: '核实记录' }]]);
+    await user.click(screen.getByRole('button', { name: '已处理' }));
+    expect(await screen.findByText('核实记录')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '撤销扣分' }));
+    expect(writes[1][0]).toBe('/api/admin/product-reports/8/revoke-penalty');
+  });
+
+  test('changed products can be closed without delisting or rating effects', async () => {
+    const user = userEvent.setup(), writes = [];
+    vi.stubGlobal('fetch', vi.fn(async (input, init) => {
+      if (init?.method === 'POST') writes.push(JSON.parse(init.body));
+      return jsonResponse(paged(input.startsWith('/api/admin/product-reports') && !writes.length
+        ? [{ id: '1', productName: '原始商品', productState: 'changed', reason: 'unsafe', productUrl: 'javascript:alert(1)' }] : []));
+    }));
+    render(<AdminPage initialAuthenticated />);
+    await user.click(await screen.findByRole('button', { name: '商品举报' }));
+    await user.click(await screen.findByRole('button', { name: '核实处理' }));
+    expect(screen.getByLabelText('仅下架该商品')).toBeDisabled();
+    expect(screen.getByLabelText('商铺评分')).toBeDisabled();
+    expect(screen.queryByText('查看原始商品 ↗')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '确认结案' }));
+    expect(writes).toEqual([{ delist: false, note: '' }]);
   });
 
   test('raw products show an explicit cannot-process result', async () => {

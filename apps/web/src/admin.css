@@ -11,7 +11,6 @@ body.admin-shell:has(#panel:not([hidden])){height:100dvh;overflow:hidden}.admin-
 .admin-message{margin:0 0 10px;color:var(--accent);font-size:12px}
 .section-toolbar{display:flex;align-items:center;justify-content:flex-end;min-height:34px;margin-bottom:16px}
 .section-toolbar .section-actions{margin-left:auto}
-.section-toolbar .report-status-filter{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px}
 .section-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;white-space:nowrap}
 .section-actions .outline-button{padding:8px 12px;font-size:13px;font-weight:600}
 .section-actions .check-line,#standard-products .product-toolbar .check-line{display:inline-flex;align-items:center;gap:7px;padding:8px 11px;background:#f6f8f8;border:1px solid var(--line);color:var(--ink);font-size:12px;white-space:nowrap}
@@ -69,13 +68,39 @@ body.admin-shell:has(#panel:not([hidden])){height:100dvh;overflow:hidden}.admin-
 .login-brand .brand-mark{width:42px;height:42px}
 .login-brand .brand-copy{font-size:22px;letter-spacing:-.04em}
 .login-brand .brand-role{color:var(--accent)}
-.product-report-card{align-items:start}
-.product-report-card a{display:inline-block;margin:3px 0;color:var(--accent);font-size:12px;font-weight:700}
-.product-report-card small{display:block;color:var(--muted);font-size:11px}
-.product-report-card .report-details{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
-.report-status-filter{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px}
-.report-status-filter select{border:1px solid var(--line);border-radius:7px;background:#fff;padding:7px 10px}
-@media(max-width:760px){.product-report-card{grid-template-columns:1fr}.product-report-card .review-actions{flex-wrap:wrap}}
+.report-toolbar,.report-toolbar .management-tabs,.product-report-card header,.report-links{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.report-toolbar{margin-bottom:16px}
+.report-toolbar .management-tabs{gap:2px;margin-right:auto;border-bottom:1px solid var(--line)}
+#product-reports :is(select,textarea,input:not([type=checkbox])),.report-toolbar>.reject{border:1px solid #cfdbda;border-radius:7px;background:white;color:var(--ink);padding:8px 10px;font:inherit;font-size:13px}
+#product-reports button{cursor:pointer;border-radius:7px;font-size:13px}
+#product-reports :disabled{opacity:.55;cursor:not-allowed}
+#product-reports [role=alert]{color:#ac302d;font-size:13px}
+#product-reports .review-list{align-content:start;grid-template-columns:minmax(0,1fr)}
+.product-report-card{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr) auto;align-items:start;gap:12px 22px;background:white;border:1px solid #dce5e4;border-radius:12px;padding:16px 20px;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.product-report-card header{grid-column:1/-1;color:var(--muted);font-size:12px}
+.product-report-card header strong{padding:3px 9px;border-radius:5px;background:#fff2da;color:#8b510e}
+.product-report-card time{margin-left:auto;font-variant-numeric:tabular-nums}
+.product-report-card h3{margin:0 0 3px;font-size:15px}
+.report-links{margin-top:6px;font-size:12px}
+.report-links a,.report-outcome strong{color:var(--accent);font-weight:700}
+#product-reports small{display:block;color:#607278;font-size:12px}
+.report-description p,.report-summary p{margin:3px 0;white-space:pre-wrap}
+.report-outcome{margin-top:10px;padding-top:8px;border-top:1px solid var(--line)}
+.product-report-card .review-actions{flex-direction:column;align-self:center}
+.report-dialog-admin{width:min(480px,100%);border-radius:14px}
+.report-dialog-admin form{display:grid;gap:12px;padding:22px;background:white;font-size:14px;overflow-wrap:anywhere}
+.report-dialog-admin h2{font-size:18px;margin:0}
+.report-summary{padding:12px;border-radius:8px;background:#f2f6f6;font-size:13px;max-height:22dvh;overflow:auto}
+.report-dialog-admin label{display:grid;gap:6px;font-size:13px;font-weight:600;min-width:0}
+.report-dialog-admin .report-delist{display:flex;align-items:center;gap:6px}
+.report-dialog-admin input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;margin:0}
+.report-dialog-admin small{margin-top:-7px}
+.report-scoring{display:grid;grid-template-columns:1fr minmax(80px,30%);gap:12px}
+.report-dialog-admin :is(select,textarea,input[type=number]){min-width:0;width:100%}
+.report-dialog-admin textarea{resize:vertical}
+.report-danger{background:#b93831;color:#fff}
+@media(max-width:1050px){.product-report-card{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.product-report-card .review-actions{flex-direction:row;grid-column:1/-1;justify-content:flex-end}.product-report-card .review-actions:empty{display:none}}
+@media(max-width:760px){.report-toolbar .management-tabs{width:100%}.report-toolbar select{flex:1}.product-report-card{grid-template-columns:1fr;padding:14px}.product-report-card time{margin-left:0}.product-report-card .review-actions button{flex:1;min-height:40px}.report-dialog-admin form{padding:16px}}
 #standard-products > .management-tabs{display:flex;align-items:flex-end;gap:4px;flex:0 0 auto;margin:0 0 16px;border-bottom:1px solid var(--line);overflow-x:auto}
 .management-tabs button{border:0;border-bottom:2px solid transparent;background:transparent;color:var(--muted);padding:10px 14px 9px;white-space:nowrap;cursor:pointer;font-size:13px;font-weight:650}
 .management-tabs button:hover{color:var(--ink);background:#eef5f3}

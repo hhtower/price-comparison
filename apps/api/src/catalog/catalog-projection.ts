@@ -1,7 +1,7 @@
 import { sql, type Kysely, type RawBuilder } from 'kysely';
 import type { DatabaseSchema } from '../database/types.js';
 import { createTextReviewAccumulator, prepareTextReview, type ProductReviewRow } from '../shops/shop-text-review.js';
-import { readShopRating } from '../shops/shop-rating.js';
+import { readShopRating, type ShopRatingDetails } from '../shops/shop-rating.js';
 import { failedMembershipFeatures, membershipGroupKind } from '../standardization/membership-classification.js';
 import { catalogFeature } from './google-mail.js';
 import { MEMBERSHIP_POLICY_VERSION, membershipGroupingVersion, type MembershipKind } from '@price-comparison/catalog/membership-policy';
@@ -71,6 +71,10 @@ export async function publishCatalogBatch(database: Kysely<DatabaseSchema>, queu
     const events = (await sql<{ id: bigint }>`select id from catalog_projection_changes where ${predicate}`.execute(tx)).rows;
     if (change.shop_id !== null) {
       const shops = await tx.selectFrom('shops').select(['id', 'url', 'protocol', 'platform', 'shop_rating', 'rating_manifest'])
+        .select(sql<ShopRatingDetails['reports'] | null>`(select jsonb_build_object('count', count(*),
+          'deception', count(*) filter (where finding = 'deception'), 'points', sum(penalty_points))
+          from product_reports where shop_id = shops.id and shop_url = shops.url
+          and penalty_points > 0 and revoked_at is null having count(*) > 0)`.as('reports'))
         .where('id', 'in', shopIds).orderBy('id').execute();
       const reviews = new Map(shops.map(shop => [shop.id, createTextReviewAccumulator(shop.rating_manifest, shop, now)]));
       const reviewed = shops.filter(shop => reviews.get(shop.id)).map(shop => String(shop.id));
@@ -94,7 +98,7 @@ export async function publishCatalogBatch(database: Kysely<DatabaseSchema>, queu
         } finally { await sql`close catalog_reviews`.execute(tx); }
       }
       const ratings = shops.map(shop => {
-        const rating = readShopRating(shop.shop_rating, shop, now, reviews.get(shop.id)?.finish());
+        const rating = readShopRating(shop.shop_rating, shop, now, reviews.get(shop.id)?.finish(), shop.reports);
         return sql`(${shop.id}::bigint, ${rating.score}::text, ${JSON.stringify(rating.details)}::jsonb, ${new Date(now)}::timestamptz)`;
       });
       if (ratings.length) await sql`insert into catalog_shop_ratings (shop_id, score, details, computed_at)
