@@ -15,6 +15,9 @@ test('known machine names describe products and explicit purposes without changi
   ]) assert.equal(standardProductDisplayName(input!), expected);
   assert.equal(canonicalProductDisplayName({ family: 'openai', product: 'chatgpt', tier: 'free' }), 'ChatGPT 普通账号');
   assert.equal(standardProductKind({ family: 'openai', product: 'codex', tier: 'sms' }), '手机接码');
+  const invitation = { family: 'anthropic', product: 'claude_pro_trial_invitation', tier: 'standard' };
+  assert.equal(canonicalProductDisplayName(invitation), 'Claude Pro 试用邀请链接');
+  assert.equal(standardProductKind(invitation), '其他');
   assert.equal(standardProductKind({ family: 'unknown', product: 'widget', tier: 'free' }), '其他');
 });
 

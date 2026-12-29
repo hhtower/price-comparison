@@ -20,6 +20,7 @@ const SERVICES: Record<string, readonly [string, string]> = {
   codex_referral_service: ['openai', 'Codex 邀请奖励服务'],
   claude_kyc: ['anthropic', 'Claude KYC 认证服务'],
   claude_kyc_link_extraction: ['anthropic', 'Claude KYC 链接提取服务'],
+  claude_pro_trial_invitation: ['anthropic', 'Claude Pro 试用邀请链接'],
   antigravity_activation_service: ['google', '反重力激活服务'],
   mail_receive_service_mixed_domains: ['microsoft', '微软邮箱收件服务'],
   icloud_mail: ['apple', 'iCloud 隐私邮箱收件服务'],

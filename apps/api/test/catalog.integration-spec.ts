@@ -24,6 +24,7 @@ import { publishCatalogBatch, publishNextCatalogChange } from '../src/catalog/ca
 import * as catalogScope from '../src/database/migrations/104_catalog_change_scope_20261227.js';
 import * as shopEvents from '../src/database/migrations/108_catalog_shop_events_20261228.js';
 import { up as addAntigravityAccount } from '../src/database/migrations/084_antigravity_account_20261216.js';
+import { up as addClaudeInvitation } from '../src/database/migrations/111_claude_pro_trial_invitation_20261229.js';
 import { up as projectClients, down as restoreClients } from '../src/database/migrations/087_client_evidence_20261217.js';
 import { up as projectFeatures, down as restoreFeatures } from '../src/database/migrations/088_feature_evidence_20261217.js';
 import { up as projectMinimum, down as restoreMinimum } from '../src/database/migrations/089_merchant_minimum_20261217.js';
@@ -439,6 +440,25 @@ describe('catalog SQL read model', () => {
       assert.ok(!(await service.getFacets({ q })).tagFacets.some(tag => tag.name === 'access_channel'));
       assert.equal((await service.getCatalog({ q, standardProductId: String(standardTwo) })).total, 0);
     }
+  });
+
+  test('Claude trial invitation migration adds one candidate without moving Pro offers', async () => {
+    await database.updateTable('standard_products').set({ name: 'Claude Pro', platform: 'anthropic',
+      canonical_family: 'anthropic', canonical_product: 'claude', canonical_tier: 'pro' }).where('id', '=', standardOne).execute();
+    const version = async () => (await database.selectFrom('standardization_catalog_versions').select('version').executeTakeFirstOrThrow()).version;
+    const before = await version();
+    await addClaudeInvitation(database);
+    await addClaudeInvitation(database);
+    assert.equal(await version(), before + 1n);
+    const rows = await database.selectFrom('standard_products').selectAll().where('canonical_product', '=', 'claude_pro_trial_invitation').execute();
+    assert.equal(rows.length, 1);
+    const invitation = rows[0]!;
+    assert.equal(invitation.name, 'Claude Pro 试用邀请链接');
+    assert.equal(invitation.standard_key, buildCanonicalStandardKey({ family: 'anthropic', product: 'claude_pro_trial_invitation', tier: 'standard' }));
+    assert.ok(invitation.aliases.includes('Guest Pass'));
+    assert.equal(invitation.verification_state, 'verified');
+    assert.equal(await database.selectFrom('standard_product_members').select('product_id').where('standard_product_id', '=', invitation.id).executeTakeFirst(), undefined);
+    assert.equal((await repository.search(normalizeCatalogQuery({ q: 'Guest Pass' }))).total, 0);
   });
 
   test('Antigravity account migration preserves quarantine and separates tutorials', async () => {

@@ -3,7 +3,7 @@ import { canonicalizeMatchText } from './fingerprint.js';
 import { EXPLICIT_SALE, saleEvidenceView } from './sale-evidence.js';
 import { visibleEvidenceText } from './evidence-text.js';
 
-export const IDENTITY_POLICY_VERSION = 'catalog-identity-20261217-v43';
+export const IDENTITY_POLICY_VERSION = 'catalog-identity-20261229-v44';
 
 export interface Identity { family: string; product: string; tier: string }
 
@@ -20,6 +20,7 @@ export const FINITE_CATALOG: Readonly<Record<string, readonly string[]>> = {
   'openai/chatgpt_student_verification': ['standard'], 'openai/chatgpt_card_binding_service': ['standard'],
   'openai/chatgpt_reauth_card': ['standard'], 'openai/chatgpt_team_discount_code': ['standard'],
   'anthropic/claude': TIERS.claude!, 'anthropic/claude_sms': ['standard'],
+  'anthropic/claude_pro_trial_invitation': ['standard'],
   'anthropic/claude_kyc': ['standard'], 'anthropic/claude_kyc_link_extraction': ['standard'],
   'google/gemini': [...TIERS.gemini!, 'tutorial'], 'google/google_sms': ['standard'],
   'google/gcp_account': ['standard'], 'google/voice': ['standard'],
@@ -451,6 +452,18 @@ function assessXMembership(evidence: Record<string, unknown>): ProductEvidenceAs
   return { kind: 'account', identity: { family: 'x', product: 'premium_membership', tier }, rules: ['explicit_x_membership_tier'] };
 }
 
+function isClaudeTrialInvitation(evidence: Record<string, unknown>): boolean {
+  if (!/claude|克劳德/iu.test(String(evidence.name))) return false;
+  const title = evidenceText({ name: evidence.name, spec: evidence.spec })
+    .replace(/(?:仅限|自备|需要|需用|不含|不提供)\s*新?账[号户]/gu, ' ')
+    .replace(/(?:\d+|[一二三四五六七八九十]+)\s*[天日]/gu, ' ').trim();
+  if (NON_ACCOUNT.test(title) || ACCOUNT.test(title) || /team|business|chatgpt|gemini|赠送|附赠|不含|不提供|不包含|不附带|没有|非\s*claude/u.test(title)) return false;
+  if (/(?<![a-z])(?:claude|克劳德)\s*pro[\s|【-]*(?:试用邀请链接|邀请链接|(?:试用)?邀请码|试用码|guest[ -]*pass(?![a-z]))/u.test(title)) return true;
+  return /^(?:claude|克劳德)\s*pro$/u.test(title)
+    && evidenceStrings([evidence.evidence, (evidence.sourceData as Record<string, unknown> | undefined)?.evidence]).some(value =>
+      /^(?:claude\s*pro\s*)?guest[ -]*pass(?![a-z])/iu.test(value.trim()));
+}
+
 function assessTeamDiscountCode(title: string, text: string): ProductEvidenceAssessment | undefined {
   if (!/(?<![a-z])(?:team|business)(?![a-z])/u.test(text)) return undefined;
   let sold = /^(?:chatgpt\s*)?(?:team|business)\s*(?:优惠码|优惠券|discount\s+code|promo\s+code|coupon)$/u.test(title.trim());
@@ -475,6 +488,8 @@ export function assessProductEvidence(evidence: Record<string, unknown>, format:
   if (account === 'standalone') return { kind: 'account', rules: ['explicit_antigravity_account'],
     identity: { family: 'google', product: 'antigravity_account', tier: 'standard' } };
   evidence = saleEvidenceView(evidence, format);
+  if (isClaudeTrialInvitation(evidence)) return { kind: 'other', rules: ['claude_trial_invitation'],
+    identity: { family: 'anthropic', product: 'claude_pro_trial_invitation', tier: 'standard' } };
   if (TIME_EXTENSION_CARD.test(evidenceText({ name: evidence.name, spec: evidence.spec })))
     return { kind: 'other', rules: ['non_account_product', 'time_extension_card'] };
   const withoutUse = (value: unknown) => typeof value === 'string' ? expandPlanAliases(
@@ -646,6 +661,8 @@ export function assessProductEvidence(evidence: Record<string, unknown>, format:
 function explicitSubscriptionTitle(evidence: Record<string, unknown>, format: 'raw' | 'text'): ProductEvidenceAssessment | null {
   const title = { name: evidence.name };
   const assessment = assessProductEvidence(title, format);
+  if (assessment.identity?.product === 'claude' && assessment.identity.tier === 'pro'
+    && isClaudeTrialInvitation(saleEvidenceView(evidence, format))) return null;
   return assessment.rules.some(rule => rule === 'explicit_brand' || rule === 'conflicting_brands' || rule === 'explicit_codex_credits') ? assessment : null;
 }
 
@@ -657,7 +674,7 @@ export function identityEvidenceByPriority(evidence: Record<string, unknown>, fo
 
 /** Only an explicit sold identity constrains AI; brandless defaults remain model work. */
 export function explicitIdentityConflict(input: Identity, evidence: Record<string, unknown>, format: 'raw' | 'text' = 'raw'): string | null {
-  if (input.product === 'chatgpt_team_discount_code') return identityEvidenceConflict(input, evidence, format);
+  if (input.product === 'chatgpt_team_discount_code' || input.product === 'claude_pro_trial_invitation') return identityEvidenceConflict(input, evidence, format);
   const constraint = titleIdentityConstraint(normalizeIdentity(input), evidence, format);
   if (constraint) return constraint;
   const title = explicitSubscriptionTitle(evidence, format);
@@ -675,7 +692,7 @@ export function explicitIdentityConflict(input: Identity, evidence: Record<strin
     && (full.rules.includes('registration_only_mailbox') || (full.identity?.family === 'openai' && full.identity.product === 'chatgpt'))) {
     return 'The mailbox is used to register the account being sold';
   }
-  if (full.rules.includes('explicit_antigravity_account') || full.rules.includes('discount_code_product')
+  if (full.rules.includes('explicit_antigravity_account') || full.rules.includes('discount_code_product') || full.rules.includes('claude_trial_invitation')
     || title?.rules.some(rule => ['conflicting_brands', 'conflicting_plans', 'conflicting_multipliers'].includes(rule))
     || full.identity && full.rules.includes('explicit_brand')) return identityEvidenceConflict(input, evidence, format);
   return null;
@@ -811,6 +828,8 @@ export function identityEvidenceConflict(input: Identity, evidence: Record<strin
     return 'The evidence does not establish the selected X membership tier';
   } else if (identity.product === 'chatgpt_team_discount_code') {
     return 'The evidence does not establish a Team discount code';
+  } else if (identity.product === 'claude_pro_trial_invitation') {
+    return 'The evidence does not establish a Claude Pro trial invitation';
   } else if (identity.product.endsWith('_sms')) {
     return 'The evidence does not establish an SMS verification service';
   } else if (TIERS[identity.product]) {

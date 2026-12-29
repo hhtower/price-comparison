@@ -6,7 +6,8 @@ import { buildExtractionPayload } from '../src/ai/adaptive-batching.js';
 import { validateStandardizationEvidence } from '../src/ai/standardization-evidence.js';
 
 test('finite platforms cannot grow attribute or unknown-plan identities', () => {
-  assert.equal(Object.values(FINITE_CATALOG).reduce((sum, tiers) => sum + tiers.length, 0), 73);
+  assert.equal(Object.values(FINITE_CATALOG).reduce((sum, tiers) => sum + tiers.length, 0), 74);
+  assert.deepEqual(FINITE_CATALOG['anthropic/claude_pro_trial_invitation'], ['standard']);
   assert.deepEqual(FINITE_CATALOG['google/antigravity_account'], ['standard']);
   for (const [family, product, tier] of [
     ['cursor', 'cursor', 'team'], ['xai', 'grok', 'lite'], ['xai', 'grok', 'super_plus'],

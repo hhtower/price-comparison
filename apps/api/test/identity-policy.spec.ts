@@ -3,8 +3,35 @@ import assert from 'node:assert/strict';
 
 import * as policy from '../src/standardization/identity-policy.js';
 import { buildCanonicalStandardKey } from '../src/standardization/canonical-key.js';
-import { buildExtractionPayload } from '../src/ai/adaptive-batching.js';
+import { buildCandidateSearchQuery, buildExtractionPayload } from '../src/ai/adaptive-batching.js';
 import { identityGuardRegressions } from './fixtures/identity-guard-regressions.js';
+
+test('Claude Pro trial invitations are credentials, not activated subscriptions', () => {
+  const invitation = { family: 'anthropic', product: 'claude_pro_trial_invitation', tier: 'standard' };
+  const subscription = { family: 'anthropic', product: 'claude', tier: 'pro' };
+  for (const evidence of [
+    { name: '【Claude Pro 7天邀请链接】仅交付链接' },
+    { name: 'Claude Pro 试用邀请码' },
+    { name: 'Claude Pro 试用邀请链接（仅限新账号）' },
+    { name: 'Claude Pro 七天邀请链接，只发链接，不含账号' },
+    { name: 'Claude Pro Guest Pass' },
+    { name: 'Claude Pro', spec: '14 天试用邀请链接' },
+    buildExtractionPayload({ id: '1', name: 'Claude Pro 7天', spec: '', description: 'Claude Pro Guest Pass 是试用代码，需自行领取。' }),
+  ]) {
+    assert.equal(buildCandidateSearchQuery(evidence).canonicalKey, buildCanonicalStandardKey(invitation));
+    assert.deepEqual(policy.assessProductEvidence(policy.identityEvidenceByPriority(evidence)).identity, invitation);
+    assert.equal(policy.explicitIdentityConflict(invitation, evidence), null);
+    assert.ok(policy.explicitIdentityConflict(subscription, evidence));
+  }
+  for (const name of ['Claude Pro 7天试用账号', 'Claude Pro 代充', 'Claude Pro 成品号（不含邀请链接）']) {
+    const evidence = { name, sourceData: { evidence: 'Claude Pro Guest Pass 是试用代码' } };
+    assert.ok(policy.explicitIdentityConflict(invitation, evidence));
+    assert.equal(policy.explicitIdentityConflict(subscription, evidence), null);
+  }
+  for (const name of ['Claude Pro 7 天', '不含 Claude Pro 邀请链接', 'Claude Pro 不提供邀请链接', 'Claude Team 邀请链接', 'Claude Pro 邀请链接教程', '试用邀请码']) {
+    assert.ok(policy.explicitIdentityConflict(invitation, { name }), name);
+  }
+});
 
 for (const format of ['raw', 'text'] as const) {
   for (const [name, body, identity] of [
