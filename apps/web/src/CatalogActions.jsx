@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import ModalDialog from './components/ModalDialog.jsx';
 import { trackUsage } from './analytics.js';
+import { recordBehavior } from './behavior.js';
 
 export function CommunityLinks({ communityOpen, onCommunityOpen }) {
   return <>
@@ -57,8 +58,8 @@ export function ShopSubmissionDialog({ onClose, onSuccess }) {
         throw new Error(message);
       }
       form.reset(); onSuccess();
-      trackUsage('shop_submit');
-    } catch (cause) { setError(cause instanceof Error ? cause.message : '提交失败，请稍后重试'); } finally { setSubmittingShop(false); }
+      trackUsage('shop_submit', undefined, { control:'shop' });
+    } catch (cause) { recordBehavior('failure', { control:'shop' }); setError(cause instanceof Error ? cause.message : '提交失败，请稍后重试'); } finally { setSubmittingShop(false); }
   };
 
   return <ModalDialog className="shop-dialog" open onClose={onClose} aria-labelledby="shop-submit-title">

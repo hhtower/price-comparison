@@ -196,6 +196,22 @@ test.each(['catalog', 'product', 'quote dialog', 'shop dialog'])('attributes mer
   expect(events('product_view')).toHaveLength(context === 'product' ? 1 : 0);
 });
 
+test('modified and middle activations preserve native navigation and skip right clicks', async () => {
+  server(); await openCatalog();
+  const merchant = await screen.findByRole('link', { name: '去商家' });
+  const more = screen.getByRole('link', { name: /更多报价/ });
+  for (const link of [merchant, more]) {
+    for (const options of [{ ctrlKey:true }, { metaKey:true }]) {
+      link.addEventListener('click', event => event.preventDefault(), { once:true });
+      fireEvent.click(link, options);
+    }
+    for (const button of [1,2]) expect(fireEvent(link, new MouseEvent('auxclick', { bubbles:true, cancelable:true, button }))).toBe(true);
+  }
+  expect(events('outbound')).toHaveLength(3);
+  expect(events('product_detail')).toHaveLength(3);
+  expect(location.pathname).not.toContain('/products/');
+});
+
 test('offers without standard product context stay generic, never falling back to raw offer IDs', async () => {
   server({ missingId: true }); await openCatalog();
   clickLink(await screen.findByRole('link', { name: '去商家' }));

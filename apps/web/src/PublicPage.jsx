@@ -12,7 +12,7 @@ import CommunityDialog from './CommunityDialog.jsx';
 import { CommunityLinks, DisclaimerDialog, ShopSubmissionDialog } from './CatalogActions.jsx';
 import { usePageAnalytics } from './usePageAnalytics.js';
 import { trackUsage } from './analytics.js';
-import { exposure, quoteContext, recordBehavior } from './behavior.js';
+import { exposure, linkActions, quoteContext, recordBehavior } from './behavior.js';
 import { keepPreviousData, QueryClient, QueryClientProvider, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CATALOG_PLATFORMS, groupCatalogPlatforms, normalizeCatalogPlatform } from '@price-comparison/catalog/platform-groups';
 import { supportedClients, MAX_DURATION_DAYS, minimumDaysDimension, normalizeCatalogFilter, parseCatalogSearch, parseOfferSearch, tagValueKey } from '@price-comparison/catalog/purchase-attributes';
@@ -156,9 +156,9 @@ function trackProduct(name, item, kind, detail) {
 }
 
 function navigateProduct(event, href, item, kind) {
+  trackProduct('product_detail', item, kind, { entry: 'catalog', control: 'more_quotes', standardProductId: item.id, feature: kind || undefined });
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  trackProduct('product_detail', item, kind);
   const catalogScroll = window.scrollY;
   const catalogUrl = window.location.pathname + window.location.search;
   window.history.replaceState({ ...window.history.state, catalogScroll }, '', catalogUrl);
@@ -642,7 +642,7 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, m
       <path d={checked ? 'M3 10l5 5 9-10' : 'M3 6h14l-4-4M17 14H3l4 4'} />
     </svg>}对比
   </label>;
-  const merchantLink = offer.productUrl && currentInventory(offer) ? <a href={offer.productUrl} target="_blank" rel="noreferrer" onClick={() => trackProduct('outbound', item, offer.membershipKind, context)}>去商家</a> : null;
+  const merchantLink = offer.productUrl && currentInventory(offer) ? <a href={offer.productUrl} target="_blank" rel="noreferrer" {...linkActions(() => trackProduct('outbound', item, offer.membershipKind, context))}>去商家</a> : null;
   const stock = Number.isSafeInteger(offer.stockQuantity) && offer.stockQuantity > 0 ? `库存 ${offer.stockQuantity}` : '有货';
   const sales = Number.isSafeInteger(offer.soldCount) && offer.soldCount > 0 ? <span className="offer-sales" title="商家公示商品总销量，仅供参考">已售 {offer.soldCount.toLocaleString('zh-CN')}</span> : null;
   const history = showHistory && offer.productId ? <PriceHistory standardProductId={item.id} productId={String(offer.productId)} currency={offer.currency} quantity={offer.priceStatus === 'verified' ? offer.settlementQuantity : undefined} membershipKinds={membershipKinds} newcomer={newcomer} /> : null;
@@ -674,7 +674,7 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, m
           <span className="offer-updated">{formatRelativeTime(offer.capturedAt)}</span>
         </span>
         <strong className="offer-name" title={fullName}>{fullName}</strong>
-        <OfferFacts formatValue={displayPurchaseValue} tags={offer.tags} merchantMinimum={offer.merchantMinimum} settlementQuantity={offer.settlementQuantity} priceStatus={offer.priceStatus} membershipKind={offer.membershipKind} limit={factLimit} onOpenDetails={() => onOfferDetails(offer, item)} />
+        <OfferFacts formatValue={displayPurchaseValue} tags={offer.tags} merchantMinimum={offer.merchantMinimum} settlementQuantity={offer.settlementQuantity} priceStatus={offer.priceStatus} membershipKind={offer.membershipKind} limit={factLimit} onOpenDetails={details} />
         <span className="offer-footer">
           <OfferPrice offer={offer} showListedCurrency className={`tile-price ${best ? 'best' : ''}`} />
           <span className="offer-actions">{compare}<button type="button" className="offer-details-button" onClick={details}>商品说明</button>{merchantLink}</span>
@@ -706,7 +706,7 @@ function OfferComparison({ entries, onRemove, onClose, onOfferDetails }) {
         {entries.map((entry, index) => <td key={offerIdentity(entry.offer)}>{value(entry, index)}</td>)}
       </tr>)}
       <tr><th scope="row">商品说明</th>{entries.map(({ offer, item }) => <td key={offerIdentity(offer)}><button type="button" onClick={() => onOfferDetails(offer, item)}>商品说明</button></td>)}</tr>
-      <tr><th scope="row">购买</th>{entries.map(({ offer, item }) => <td key={offerIdentity(offer)}>{offer.productUrl ? <a className="comparison-merchant-link" href={offer.productUrl} target="_blank" rel="noreferrer" onClick={() => trackProduct('outbound', item, offer.membershipKind, quoteContext('compare', item.id, offer))}>去商家</a> : '—'}</td>)}</tr>
+      <tr><th scope="row">购买</th>{entries.map(({ offer, item }) => <td key={offerIdentity(offer)}>{offer.productUrl ? <a className="comparison-merchant-link" href={offer.productUrl} target="_blank" rel="noreferrer" {...linkActions(() => trackProduct('outbound', item, offer.membershipKind, quoteContext('compare', item.id, offer)))}>去商家</a> : '—'}</td>)}</tr>
     </tbody></table></div></div>
   </ModalDialog>;
 }
@@ -1048,6 +1048,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
     const expanded = entry.count > 1 && expandedGroups.has(entry.key);
     const label = expanded ? '收起' : `另有 ${entry.count - 1} 条${isShops ? '' : '同名'}报价`;
     const toggle = entry.count > 1 && <button type="button" className="shop-toggle" aria-expanded={expanded} aria-label={`${entry.name}，${label}`}
+      data-exposure={isShops && !expanded ? exposure(shop) : undefined}
       ref={button => {
         if (button && focusGroupToggle.current === entry.key) {
           button.focus({ preventScroll: true });
@@ -1259,8 +1260,8 @@ const StandardProductCard = memo(function StandardProductCard({ entry, index, ex
           <h2 id={titleId}><button type="button" aria-label={membershipName(item, kind)} aria-expanded={expanded} aria-controls={offersId} onClick={toggle}><PlatformIcon platform={item.platform} /><span>{heading ?? membershipName(item, kind)}</span></button></h2>
           <p className="product-counts">
             {heading == null && <MembershipHint kind={kind} />}
-            <button type="button" className="count-link" onClick={() => onOpenDetail(item, 'shops', kind ? [kind] : [])}>{shopCount} 家商铺</button><span aria-hidden="true">·</span>
-            <button type="button" className="count-link" onClick={() => onOpenDetail(item, 'offers', kind ? [kind] : [])}>{productCount} 条报价</button><span aria-hidden="true">·</span>
+            <button type="button" className="count-link" data-exposure={exposure({ entry:'catalog', control:'shop_list', standardProductId:item.id })} onClick={() => onOpenDetail(item, 'shops', kind ? [kind] : [])}>{shopCount} 家商铺</button><span aria-hidden="true">·</span>
+            <button type="button" className="count-link" data-exposure={exposure({ entry:'catalog', control:'quote_list', standardProductId:item.id })} onClick={() => onOpenDetail(item, 'offers', kind ? [kind] : [])}>{productCount} 条报价</button><span aria-hidden="true">·</span>
             {updatedLabel === '更新时间未知' ? <span className="product-updated">{updatedLabel}</span> : <time className="product-updated" dateTime={latestCapturedAt} title={'最近采集：' + new Date(latestCapturedAt).toLocaleString('zh-CN')}>{updatedLabel}</time>}
           </p>
           {activeTagLabels.length ? <div className="product-active-tags">{activeTagLabels.map((label) => <span key={label}>{label}</span>)}</div> : null}
@@ -1283,7 +1284,7 @@ const StandardProductCard = memo(function StandardProductCard({ entry, index, ex
         <div className="shop-grid">
         {visible.map((offer, index) => <OfferCard key={offerIdentity(offer, index)} offer={offer} item={item} rank={index + 1} sort={offerSort} minPrice={minPrice} onOfferDetails={onOfferDetails} comparison={comparison} onCompare={onCompare} factLimit={factLimit} />)}
         </div>
-        <div className="product-offers-more"><a href={detailHref} aria-label={`更多报价：${membershipName(item, kind)}`} onClick={event => navigateProduct(event, detailHref, item, kind)}>更多</a></div>
+        <div className="product-offers-more"><a href={detailHref} aria-label={`更多报价：${membershipName(item, kind)}`} data-exposure={exposure({ entry:'catalog', control:'more_quotes', standardProductId:item.id })} {...linkActions(event => navigateProduct(event, detailHref, item, kind))}>更多</a></div>
       </div> : null}
     </article>
   );
@@ -1639,7 +1640,7 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
     params.delete('membershipKind');
     for (const membershipKind of detailMembershipKinds) params.append('membershipKind', membershipKind);
     setCatalogDetail({ kind, item, membershipKind: detailMembershipKinds[0], query: params.toString(), key });
-    trackProduct('product_detail', item, detailMembershipKinds[0]);
+    trackProduct('product_detail', item, detailMembershipKinds[0], { entry:'catalog', control:kind === 'shops' ? 'shop_list' : 'quote_list', standardProductId:item.id, feature:detailMembershipKinds[0] });
   }, [request, effectiveNewcomer, sort]);
   const toggleComparison = useCallback((offer, item, context) => {
     const selected = comparison.some(entry => offerIdentity(entry.offer) === offerIdentity(offer));
@@ -1649,7 +1650,7 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
   }, [comparison]);
   const openComparison = () => { recordBehavior('compare_open'); setComparisonOpen(true); };
   useEffect(() => { if (comparison.length < (productId ? 2 : 1)) setComparisonOpen(false); }, [comparison.length, productId]);
-  const report = useCallback(offer => { setReportOffer(offer); setReportError(''); }, []);
+  const report = useCallback(offer => { recordBehavior('click', { control:'report' }); setReportOffer(offer); setReportError(''); }, []);
   const refreshCatalog = () => { void queryClient.resetQueries(); };
 
   const showToast = (message) => {
@@ -1668,8 +1669,8 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
       if (!response.ok) throw new Error('report failed');
       setReportOffer(null);
       showToast('举报已提交，我们会核查此报价');
-      trackUsage('report_submit');
-    } catch { setReportError('提交失败，请稍后重试'); } finally { setSubmittingReport(false); }
+      trackUsage('report_submit', undefined, { control:'report' });
+    } catch { recordBehavior('failure', { control:'report' }); setReportError('提交失败，请稍后重试'); } finally { setSubmittingReport(false); }
   };
 
   const productDetail = useMemo(() => productQuery.data ? { item: productQuery.data, kind: 'offers', membershipKind, query: '' } : null, [productQuery.data, membershipKind]);

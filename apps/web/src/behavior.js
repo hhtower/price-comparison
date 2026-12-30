@@ -1,5 +1,9 @@
 let capture;
 
+export function linkActions(activate) {
+  return { onClick: activate, onAuxClick: event => { if (event.button === 1) activate(event); } };
+}
+
 export function recordBehavior(name, context) {
   try { capture?.(name, context); } catch { return; }
 }
@@ -50,7 +54,7 @@ export function observeBehavior(send, getScope) {
         if (document.hidden || !target.isConnected || target.dataset.exposure !== value) return;
         let data;
         try { data = JSON.parse(value); } catch { return; }
-        const key = JSON.stringify([data.entry, data.control, data.standardProductId, data.feature, data.shopId, data.productId]);
+        const key = JSON.stringify([data.entry, data.control, data.standardProductId, data.feature, data.shopId, data.productId, data.rank, data.slot]);
         if (getScope?.() === scope && seen.has(key)) return;
         seen.add(key);
         recordBehavior('exposure', data);
