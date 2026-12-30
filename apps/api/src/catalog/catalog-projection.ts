@@ -29,11 +29,11 @@ const classified = sql`r.kind is not null or (select ${failedMembershipFeatures(
 
 async function advanceConfirmations(tx: Kysely<DatabaseSchema>, standardProductId?: bigint) {
   await sql`with pending as materialized (
-      select id from catalog_projection_changes where shop_id is null
+      select id,confirmed_products is not null as confirmation from catalog_projection_changes where shop_id is null
         ${standardProductId === undefined ? sql`` : sql`and standard_product_id=${standardProductId}`}
       order by id limit 4096
     ), consumed as (
-      delete from catalog_projection_changes event using pending where event.id=pending.id and event.confirmed_products is not null
+      delete from catalog_projection_changes where id=any(array(select id from pending where confirmation))
       returning standard_product_id,affected_shop_id,confirmed_products
     ), business as materialized (
       select distinct standard_product_id,affected_shop_id from catalog_projection_changes
