@@ -2,6 +2,7 @@ import React from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import App from './App.jsx';
+import { observeBehavior } from './behavior.js';
 
 const virtual = vi.hoisted(() => ({ endReached: null, scrollToIndex: vi.fn() }));
 vi.mock('react-virtuoso', () => ({ Virtuoso: ({ ref, data, itemContent, endReached, totalListHeightChanged }) => {
@@ -297,7 +298,10 @@ test('applying an unchanged query does not leave a scroll reset pending for the 
   expect(scrollTo).not.toHaveBeenCalled();
 });
 
-test('all quotes group same names by default and expand across shops without changing the view', async () => {
+test('all quotes group same names by default and expand across shops without changing the view', async ({ onTestFinished }) => {
+  const events = [];
+  const stop = observeBehavior(rows => events.push(...rows));
+  onTestFinished(stop);
   const calls = mockApi({ sameNames: true });
   window.history.replaceState({}, '', '/products/42?offerSort=sales&priceMax=30');
   render(<App />);
@@ -311,6 +315,9 @@ test('all quotes group same names by default and expand across shops without cha
   expect(screen.getAllByText('商铺0')).toHaveLength(1);
   fireEvent.click(screen.getByRole('button', { name: '加载更多同名报价' }));
   await screen.findByText('商铺7');
+  stop();
+  expect(events.filter(row => row.control === 'same_more').map(row => [row.name,row.standardProductId,row.productId,row.shopId]))
+    .toEqual([['click','42','1',undefined],['success','42','1',undefined]]);
   expect(document.querySelectorAll('.quote-row')).toHaveLength(8);
   const pages = calls.map(({ url }) => url.searchParams).filter(params => params.get('sameNameAs') === '1');
   expect(pages.map(params => params.get('detailPage'))).toEqual(['0', '1']);
@@ -321,7 +328,10 @@ test('all quotes group same names by default and expand across shops without cha
   expect(window.location.href).toBe(before);
 });
 
-test('shop expansion preserves the list and scroll position and pages through distinct additional quotes', async () => {
+test('shop expansion preserves the list and scroll position and pages through distinct additional quotes', async ({ onTestFinished }) => {
+  const events = [];
+  const stop = observeBehavior(rows => events.push(...rows));
+  onTestFinished(stop);
   const calls = mockApi();
   const scrollTo = vi.fn(); vi.stubGlobal('scrollTo', scrollTo);
   render(<App />);
@@ -355,6 +365,9 @@ test('shop expansion preserves the list and scroll position and pages through di
   fireEvent.click(screen.getByRole('button', { name: '加载更多店内报价' }));
   await screen.findByText('筛选13');
   expect(screen.queryByRole('button', { name: '加载更多店内报价' })).toBeNull();
+  stop();
+  expect(events.filter(row => row.control === 'shop_more' && row.shopId === '12').map(row => row.name))
+    .toEqual(['click','success','click','success']);
   fireEvent.click(collapse);
   expect(screen.queryByText('筛选1')).toBeNull();
   expect(screen.queryByText('共 14 条报价')).toBeNull();

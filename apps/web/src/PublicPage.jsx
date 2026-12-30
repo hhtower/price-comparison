@@ -773,11 +773,18 @@ function GroupQuotes({ params, entry, cardProps }) {
   query.set('detailPageSize', '6');
   const { detailQuery, visible } = useDetailPages(query);
   const offers = visible.filter(offer => offerIdentity(offer) !== offerIdentity(entry.offer));
+  const more = { entry: 'quotes', standardProductId: cardProps.item.id, ...(byName
+    ? { control: 'same_more', productId: entry.key } : { control: 'shop_more', shopId: entry.key }) };
+  async function loadMore() {
+    recordBehavior('click', more);
+    const result = await detailQuery.fetchNextPage();
+    recordBehavior(result.isError ? 'failure' : 'success', more);
+  }
   return <div className="shop-quotes">
     {offers.map(offer => <OfferCard {...cardProps} hideShop={!byName} key={offerIdentity(offer)} offer={offer} />)}
     {detailQuery.isError ? <div role="alert" className="catalog-error">报价加载失败<button type="button" onClick={() => detailQuery.isFetchNextPageError ? detailQuery.fetchNextPage() : detailQuery.refetch()}>重试</button></div>
       : detailQuery.isPending ? <p role="status">正在加载…</p>
-      : detailQuery.hasNextPage ? <button type="button" className="text-button" disabled={detailQuery.isFetching} onClick={() => detailQuery.fetchNextPage()}>加载更多{byName ? '同名' : '店内'}报价</button>
+      : detailQuery.hasNextPage ? <button type="button" className="text-button" data-exposure={exposure(more)} disabled={detailQuery.isFetching} onClick={loadMore}>加载更多{byName ? '同名' : '店内'}报价</button>
       : !offers.length && <p role="status">暂无其他报价</p>}
   </div>;
 }
@@ -1257,7 +1264,7 @@ const StandardProductCard = memo(function StandardProductCard({ entry, index, ex
         if (!event.target.closest('a, button, .membership-note')) toggle(event);
       }}>
         <div className="product-heading">
-          <h2 id={titleId}><button type="button" aria-label={membershipName(item, kind)} aria-expanded={expanded} aria-controls={offersId} onClick={toggle}><PlatformIcon platform={item.platform} /><span>{heading ?? membershipName(item, kind)}</span></button></h2>
+          <h2 id={titleId}><button type="button" data-exposure={exposure({ entry: 'catalog', standardProductId: item.id, control: 'expand', rank: index + 1 })} aria-label={membershipName(item, kind)} aria-expanded={expanded} aria-controls={offersId} onClick={toggle}><PlatformIcon platform={item.platform} /><span>{heading ?? membershipName(item, kind)}</span></button></h2>
           <p className="product-counts">
             {heading == null && <MembershipHint kind={kind} />}
             <button type="button" className="count-link" data-exposure={exposure({ entry:'catalog', control:'shop_list', standardProductId:item.id })} onClick={() => onOpenDetail(item, 'shops', kind ? [kind] : [])}>{shopCount} 家商铺</button><span aria-hidden="true">·</span>

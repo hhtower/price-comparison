@@ -170,7 +170,10 @@ export default function McpPage({ AccountDialog, initialOpen = false, loginSteps
       recordBehavior('success', { control: 'copy' });
       if (version !== secretVersion.current) return;
       setMessage('密钥已复制，请妥善保管。');
-    } catch { if (version === secretVersion.current) setError('无法访问剪贴板，请手动选择并复制密钥。'); }
+    } catch {
+      recordBehavior('failure', { control: 'copy' });
+      if (version === secretVersion.current) setError('无法访问剪贴板，请手动选择并复制密钥。');
+    }
   };
   const endpoint = claimed?.endpoint || config?.endpoint;
   const installInstruction = `请从 ${window.location.origin}/assets/skills/price-comparison/INSTALL.md 安装 price-comparison skill，然后为本站配置接入密钥。`;
@@ -179,8 +182,12 @@ export default function McpPage({ AccountDialog, initialOpen = false, loginSteps
     setMessage(''); setError('');
     try {
       await navigator.clipboard.writeText(installInstruction);
+      recordBehavior('success', { control: 'copy' });
       if (version === secretVersion.current) setMessage('安装指令已复制，发送给你的智能体即可。');
-    } catch { if (version === secretVersion.current) setError('无法访问剪贴板，请手动选择并复制安装指令。'); }
+    } catch {
+      recordBehavior('failure', { control: 'copy' });
+      if (version === secretVersion.current) setError('无法访问剪贴板，请手动选择并复制安装指令。');
+    }
   };
   const showAccount = !credential && !claimed && config && !configError && user !== undefined && !eligible;
   const authenticated = account => {
@@ -263,7 +270,7 @@ export default function McpPage({ AccountDialog, initialOpen = false, loginSteps
         </div> : credential ? <div className="mcp-credential">
           <h2>{credential.action === 'verify' ? '验证你的申请邮箱' : '领取接入密钥'}</h2>
           <p>{credential.action === 'verify' ? '点击后确认邮箱，申请将进入管理员审核。' : '审核已通过。完整密钥只会显示一次，请准备好安全保存。'}</p>
-          <button type="button" disabled={busy} onClick={() => void submit('/api/mcp/applications/' + credential.action, { token: credential.token }, credential.action)}>{credential.action === 'verify' ? '验证邮箱' : '领取密钥'}</button>
+          <button type="button" data-control={credential.action === 'claim' ? 'claim' : 'account'} disabled={busy} onClick={() => void submit('/api/mcp/applications/' + credential.action, { token: credential.token }, credential.action)}>{credential.action === 'verify' ? '验证邮箱' : '领取密钥'}</button>
           <div className="mcp-manual-actions"><button type="button" disabled={busy} onClick={() => { setCredential(null); setError(''); }}>返回账号</button><ContactAdminButton /></div>
         </div> : <>
           {showAccount && <AccountPanel emailEnabled={config.enabled} passwordMinLength={config.passwordMinLength} onAuthenticated={authenticated} />}
@@ -276,10 +283,10 @@ export default function McpPage({ AccountDialog, initialOpen = false, loginSteps
                 <div><dt>使用用途</dt><dd>{application.purpose}</dd></div><div><dt>预计使用量</dt><dd>{application.expectedUsage}</dd></div></dl>
               {application.reviewNote && <p className="mcp-notice">{application.reviewNote}</p>}
               {application.status === 'approved' && !application.canClaim && <p className="mcp-help">密钥已领取或暂不可领取。遗失请联系管理员；泄露须撤销并重新发放。</p>}
-              <div className="mcp-manual-actions">{application.canClaim && <button type="button" disabled={busy || applicationLoading} onClick={() => void submit('/api/mcp/application/claim', {}, 'claim')}>领取密钥</button>}
+              <div className="mcp-manual-actions">{application.canClaim && <button type="button" data-control="claim" disabled={busy || applicationLoading} onClick={() => void submit('/api/mcp/application/claim', {}, 'claim')}>领取密钥</button>}
                 <button type="button" className="mcp-secondary" disabled={busy || applicationLoading} onClick={() => setApplicationReload(value => value + 1)}>刷新状态</button><ContactAdminButton /></div>
             </div> : applicationError ? <button type="button" className="mcp-secondary" disabled={applicationLoading} onClick={() => setApplicationReload(value => value + 1)}>刷新状态</button>
-              : application === null && <form onSubmit={event => {
+              : application === null && <form data-task="apply" onSubmit={event => {
                 event.preventDefault(); void submit('/api/mcp/applications', Object.fromEntries(new FormData(event.currentTarget)), 'apply');
               }}>
                 <h2>申请 Skill / MCP 接入</h2><p className="mcp-help">填写一次使用场景，审核通过后领取共用密钥。已有申请无需重复提交。</p>
