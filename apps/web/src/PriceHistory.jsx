@@ -1,4 +1,5 @@
 import React, { useId, useState } from 'react';
+import { recordBehavior } from './behavior.js';
 import { useQuery } from '@tanstack/react-query';
 import { requestJson } from './api.js';
 import { formatMoney } from './money.js';
@@ -73,6 +74,7 @@ export default function PriceHistory({ standardProductId, productId, currency = 
   const individual = Boolean(productId);
   return <section className={`price-history${individual ? ' price-history-individual' : ''}`} aria-label={individual ? '商家报价价格历史' : '商品价格历史'}>
     <button type="button" className="price-history-toggle" aria-label={individual ? '价格历史' : undefined} title={individual ? '价格历史' : undefined} aria-expanded={open} aria-controls={id} onClick={event => {
+      recordBehavior(open ? 'history_close' : 'history_open', { standardProductId, productId });
       setOpen(value => !value);
       if (event.detail > 0) event.currentTarget.blur();
     }}>

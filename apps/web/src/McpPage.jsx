@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { recordBehavior } from './behavior.js';
 import AccountPanel from './AccountPanel.jsx';
 import Brand from './Brand.jsx';
 import ContactAdminButton from './ContactAdminButton.jsx';
@@ -138,6 +139,7 @@ export default function McpPage({ AccountDialog, initialOpen = false, loginSteps
     try {
       const result = await requestJson(path, { ...OPTIONS, method: 'POST', body: JSON.stringify(body), signal: controller.signal });
       if (controller.signal.aborted) return;
+      if (action !== 'logout') recordBehavior('success', { control: action === 'verify' ? 'account' : action });
       if (action === 'claim') {
         setClaimed(result); setCredential(null);
         setApplication(value => value ? { ...value, canClaim: false } : value);
@@ -149,6 +151,7 @@ export default function McpPage({ AccountDialog, initialOpen = false, loginSteps
       } else setApplicationReload(value => value + 1);
     } catch (failure) {
       if (controller.signal.aborted) return;
+      if (action !== 'logout') recordBehavior('failure', { control: action === 'verify' ? 'account' : action });
       if (failure.status === 401 && !credential) {
         signedOut();
         setError('登录已过期，请重新登录。');
@@ -164,6 +167,7 @@ export default function McpPage({ AccountDialog, initialOpen = false, loginSteps
     const version = secretVersion.current;
     try {
       await navigator.clipboard.writeText(key.apiKey);
+      recordBehavior('success', { control: 'copy' });
       if (version !== secretVersion.current) return;
       setMessage('密钥已复制，请妥善保管。');
     } catch { if (version === secretVersion.current) setError('无法访问剪贴板，请手动选择并复制密钥。'); }

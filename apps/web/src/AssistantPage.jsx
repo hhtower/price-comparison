@@ -12,6 +12,7 @@ import { isFilterableProductTag } from '@price-comparison/catalog/product-tag-po
 import Brand from './Brand.jsx';
 import { assistantApi, ASSISTANT_SERVICE_ERROR } from './assistant-api.js';
 import { trackUsage } from './analytics.js';
+import { exposure, quoteContext } from './behavior.js';
 import { usePageAnalytics } from './usePageAnalytics.js';
 import ContactAdminButton from './ContactAdminButton.jsx';
 import ModalDialog from './components/ModalDialog.jsx';
@@ -175,16 +176,17 @@ function QuoteCard({ card, catalog }) {
     <span>{formatMoney(reference.amount, '')} {reference.currency}
       {reference.currency !== 'CNY' && `（约 ${formatMoney(reference.cnyAmount)}）`}</span>
   </p>;
-  return <article className="assistant-card">
+  const context = quoteContext('assistant', card.standardProductId, { ...offer, ...card });
+  return <article className="assistant-card" data-exposure={exposure(context)}>
     <div className="assistant-card-heading"><h2>{card.title}</h2>{price}</div>
     <div className="assistant-offer-meta"><span>店铺：{offer.shop}</span>{summary && <span>{summary}</span>}</div>
     {officialPrice}
     {rows.length > 0 && <details className="assistant-purchase-notes"><summary>购买须知</summary>
       <dl>{rows.map(([label, value]) => <div key={label}><dt>{label}：</dt><dd>{value}</dd></div>)}</dl>
     </details>}
-    <button type="button" className="assistant-offer-details" aria-haspopup="dialog" onClick={() => { trackUsage('assistant_quote_detail', card.standardProductId ? { standardProductId: card.standardProductId } : undefined); setOpen(true); }}>查看报价详情</button>
+    <button type="button" className="assistant-offer-details" aria-haspopup="dialog" onClick={() => { trackUsage('assistant_quote_detail', card.standardProductId ? { standardProductId: card.standardProductId } : undefined, context); setOpen(true); }}>查看报价详情</button>
     {open && <OfferTagDetails offer={offer} item={{ name: card.title }} onClose={() => setOpen(false)}
-      footer={offer.productUrl && <a className="assistant-detail-merchant-link" aria-label="前往商家核对报价" href={offer.productUrl} target="_blank" rel="noopener noreferrer" onClick={() => trackUsage('assistant_outbound', card.standardProductId ? { standardProductId: card.standardProductId } : undefined)}>去商家</a>}>
+      footer={offer.productUrl && <a className="assistant-detail-merchant-link" aria-label="前往商家核对报价" href={offer.productUrl} target="_blank" rel="noopener noreferrer" onClick={() => trackUsage('assistant_outbound', card.standardProductId ? { standardProductId: card.standardProductId } : undefined, context)}>去商家</a>}>
       <div className="assistant-detail-price">{price}<time dateTime={card.capturedAt}>最近更新 {new Date(card.capturedAt).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}</time></div>
       {officialPrice}
       {detailNotes.length > 0 && <div className="assistant-detail-notes" aria-label="补充说明">{detailNotes.map(note => <p key={note}>{note}</p>)}</div>}

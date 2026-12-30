@@ -1,5 +1,6 @@
 import { ANALYTICS_PAGES, PAGE_ACTIONS, analyticsSearchTerm, validAnalyticsChannel, validReferenceContext, validStandardProductId } from '../../api/src/analytics/analytics-contract.ts';
-const SESSION_IDLE_MS = 30 * 60 * 1000;
+import { recordBehavior } from './behavior.js';
+export const SESSION_IDLE_MS = 30 * 60 * 1000;
 const VISITOR_TTL_MS = 365 * 86400000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const VISITOR_KEY = 'price-radar:visitor';
@@ -168,8 +169,14 @@ export function createVisitTracker() {
       window.removeEventListener('popstate', onHistory);
     };
   }
-  return { start, action };
+  return { start, action, identity: () => ({ ...identities(entryChannel()), ...categories() }) };
 }
 const tracker = createVisitTracker();
 export const startPageVisit = tracker.start;
-export const trackUsage = tracker.action;
+export const analyticsIdentity = tracker.identity;
+export function trackUsage(name, context, detail) {
+  const actionId = tracker.action(name, context);
+  recordBehavior(name, detail ?? { standardProductId: context?.standardProductId, feature: context?.feature,
+    empty: name === 'search' ? context?.empty : undefined });
+  return actionId;
+}

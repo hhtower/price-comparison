@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import ContactAdminButton from './ContactAdminButton.jsx';
 import ModalDialog from './components/ModalDialog.jsx';
 import { requestJson } from './api.js';
+import { recordBehavior } from './behavior.js';
 
 export default function AccountPanel({ onAuthenticated, emailEnabled = true, passwordMinLength = 8, bindEmail = false, enrollmentHint }) {
   const [email, setEmail] = useState('');
@@ -132,12 +133,14 @@ export default function AccountPanel({ onAuthenticated, emailEnabled = true, pas
         setNotice('验证码已发送，10 分钟内有效；新验证码会替换旧验证码。');
       } else if (result?.user?.id && result.user.email) {
         setPassword(''); setCode(''); setDelivery(null); setRegistration(null);
+        recordBehavior('success', { control: bindEmail ? 'account' : 'login' });
         onAuthenticated(result.user);
       } else if (action === 'verify-email' && result?.registrationToken && result.email?.toLowerCase() === email.trim().toLowerCase()) {
         setRegistration(result); setPassword(''); setCode(''); setDelivery(null); setRetryAt(0);
       } else throw new Error('Invalid account response');
     } catch (failure) {
       if (controller.signal.aborted) return;
+      recordBehavior('failure', { control: bindEmail ? 'account' : 'login' });
       const details = failure.data?.error?.details;
       if (body.captchaId && failure.data?.error?.code === 'MCP_CAPTCHA_INVALID') {
         setCaptchaError('图形验证码错误或已过期，请输入新验证码后重试。');

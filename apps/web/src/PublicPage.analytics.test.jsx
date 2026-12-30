@@ -2,6 +2,7 @@ import React, { StrictMode } from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App.jsx';
+import { observeBehavior } from './behavior.js';
 
 vi.mock('react-virtuoso', () => ({ Virtuoso: ({ data, itemContent, endReached }) => <>
   {data.map((item, index) => <React.Fragment key={item.id || index}>{itemContent(index, item)}</React.Fragment>)}
@@ -162,8 +163,13 @@ test.each(['catalog', 'product', 'quote dialog', 'shop dialog'])('attributes mer
     await openCatalog();
     if (context === 'quote dialog') fireEvent.click(screen.getByRole('button', { name: '25 条报价' }));
     if (context === 'shop dialog') {
+      const rows = [];
+      const stop = observeBehavior(batch => rows.push(...batch));
       fireEvent.click(screen.getByRole('button', { name: /家商铺/ }));
       fireEvent.click(await screen.findByRole('button', { name: /Private shop.*25 条报价/ }));
+      stop();
+      expect(rows.filter(row => row.name === 'shop_open')).toEqual([expect.objectContaining({ shopId: '7', standardProductId: product.id })]);
+      expect(rows.find(row => row.name === 'shop_open')).not.toHaveProperty('productId');
     }
   }
   const link = await screen.findByRole('link', { name: '去商家' });

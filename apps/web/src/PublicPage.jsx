@@ -12,6 +12,7 @@ import CommunityDialog from './CommunityDialog.jsx';
 import { CommunityLinks, DisclaimerDialog, ShopSubmissionDialog } from './CatalogActions.jsx';
 import { usePageAnalytics } from './usePageAnalytics.js';
 import { trackUsage } from './analytics.js';
+import { exposure, quoteContext, recordBehavior } from './behavior.js';
 import { keepPreviousData, QueryClient, QueryClientProvider, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CATALOG_PLATFORMS, groupCatalogPlatforms, normalizeCatalogPlatform } from '@price-comparison/catalog/platform-groups';
 import { supportedClients, MAX_DURATION_DAYS, minimumDaysDimension, normalizeCatalogFilter, parseCatalogSearch, parseOfferSearch, tagValueKey } from '@price-comparison/catalog/purchase-attributes';
@@ -149,9 +150,9 @@ function readCatalogLocation(params, catalogPage) {
         : typeof window.history.state?.catalogNewcomer === 'boolean' ? window.history.state.catalogNewcomer : mode === 'newcomer' };
 }
 
-function trackProduct(name, item, kind) {
+function trackProduct(name, item, kind, detail) {
   const feature = kind && kind !== 'unclassified' ? kind : undefined;
-  trackUsage(name, item.id ? { standardProductId: item.id, feature } : undefined);
+  trackUsage(name, item.id ? { standardProductId: item.id, feature } : undefined, detail);
 }
 
 function navigateProduct(event, href, item, kind) {
@@ -627,25 +628,26 @@ function QuoteShopIdentity({ offer }) {
   </>;
 }
 
-function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, minPrice, quantity = 1, showHistory = false, membershipKinds = EMPTY_LIST, newcomer = false, factLimit = 2, row = false, grouped = false, hideShop = false, shopToggle }) {
+function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, minPrice, quantity = 1, showHistory = false, membershipKinds = EMPTY_LIST, newcomer = false, factLimit = 2, row = false, grouped = false, hideShop = false, shopToggle, sort }) {
   const amount = quantity > 1 ? offer.settlementTotalAmount : offer.price;
   const best = minPrice != null && amount != null && offer.priceStatus === 'verified' && availableOffer(offer)
     && (offer.settlementQuantity ?? 1) === quantity && !(offer.merchantMinimum > quantity) && Number(amount) === Number(minPrice);
   const checked = comparison?.some(entry => offerIdentity(entry.offer) === offerIdentity(offer));
   const fullName = offerTitle(offer, item);
-  const details = () => onOfferDetails(offer, item);
+  const context = quoteContext(showHistory ? 'quotes' : 'catalog', item.id, offer, rank, minPrice, quantity, sort);
+  const details = () => onOfferDetails(offer, item, context);
   const compare = onCompare && <label className="offer-check">
-    <input type="checkbox" aria-label={`对比报价 ${fullName} ${offer.shop || ''}`} checked={Boolean(checked)} disabled={!checked && comparison.length >= 3} onChange={() => onCompare(offer, item)} />
+    <input type="checkbox" aria-label={`对比报价 ${fullName} ${offer.shop || ''}`} checked={Boolean(checked)} disabled={!checked && comparison.length >= 3} onChange={() => onCompare(offer, item, context)} />
     {row && <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d={checked ? 'M3 10l5 5 9-10' : 'M3 6h14l-4-4M17 14H3l4 4'} />
     </svg>}对比
   </label>;
-  const merchantLink = offer.productUrl && currentInventory(offer) ? <a href={offer.productUrl} target="_blank" rel="noreferrer" onClick={() => trackProduct('outbound', item, offer.membershipKind)}>去商家</a> : null;
+  const merchantLink = offer.productUrl && currentInventory(offer) ? <a href={offer.productUrl} target="_blank" rel="noreferrer" onClick={() => trackProduct('outbound', item, offer.membershipKind, context)}>去商家</a> : null;
   const stock = Number.isSafeInteger(offer.stockQuantity) && offer.stockQuantity > 0 ? `库存 ${offer.stockQuantity}` : '有货';
   const sales = Number.isSafeInteger(offer.soldCount) && offer.soldCount > 0 ? <span className="offer-sales" title="商家公示商品总销量，仅供参考">已售 {offer.soldCount.toLocaleString('zh-CN')}</span> : null;
   const history = showHistory && offer.productId ? <PriceHistory standardProductId={item.id} productId={String(offer.productId)} currency={offer.currency} quantity={offer.priceStatus === 'verified' ? offer.settlementQuantity : undefined} membershipKinds={membershipKinds} newcomer={newcomer} /> : null;
   const shopIdentity = !hideShop && <QuoteShopIdentity offer={offer} />;
-  if (row) return <article className="shop-offer quote-row">
+  if (row) return <article className="shop-offer quote-row" data-exposure={exposure(context)}>
     <OfferPrice offer={offer} detailed className={`quote-price ${best ? 'best' : ''}`} />
     <div className="quote-spec">
       {grouped && shopIdentity && <div className="quote-shop">{shopIdentity}</div>}
@@ -661,7 +663,7 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, m
   </article>;
   const rankClass = `rank-${Math.min(rank, 4)}`;
   return (
-    <div className="shop-offer" key={offerIdentity(offer, rank)}>
+    <div className="shop-offer" data-exposure={exposure(context)} key={offerIdentity(offer, rank)}>
       <div className="shop-tile">
         <span className="offer-meta">
           <span className="offer-shop-identity"><span className={`offer-rank ${rankClass}`} aria-label={`第 ${rank} 条报价`}>{rank}</span><span className="offer-shop"><QuoteShopName offer={offer} compact /></span><ShopScore offer={offer} /><ShopBadge offer={offer} /></span>
@@ -693,7 +695,7 @@ function OfferComparison({ entries, onRemove, onClose, onOfferDetails }) {
   }).sort((left, right) => Number(right.differs) - Number(left.differs));
   return <ModalDialog open className="offer-comparison" style={{ '--comparison-columns': entries.length }} aria-labelledby="offer-comparison-title" onClose={onClose}>
     <header className="dialog-header"><h2 id="offer-comparison-title">报价对比</h2><button type="button" aria-label="关闭报价对比" onClick={onClose}>×</button></header>
-    <div className="comparison-scroll" tabIndex={0} role="region" aria-label="报价对比表"><div className="comparison-table"><table><thead><tr><th scope="col">报价</th>{entries.map(({ offer, item }) => <th scope="col" key={offerIdentity(offer)}><div className="comparison-offer-heading"><strong>{offerTitle(offer, item)}</strong><button type="button" aria-label={`移除${offerTitle(offer, item)}`} onClick={() => onRemove(offer, item)}>×</button></div></th>)}</tr></thead><tbody>
+    <div className="comparison-scroll" tabIndex={0} role="region" aria-label="报价对比表"><div className="comparison-table"><table><thead><tr><th scope="col">报价</th>{entries.map(({ offer, item }) => <th scope="col" key={offerIdentity(offer)} data-exposure={exposure(quoteContext('compare',item.id,offer))}><div className="comparison-offer-heading"><strong>{offerTitle(offer, item)}</strong><button type="button" aria-label={`移除${offerTitle(offer, item)}`} onClick={() => onRemove(offer, item)}>×</button></div></th>)}</tr></thead><tbody>
       {[['商品', ({ item }) => formatStandardName(item.name)],
         ['商铺', ({ offer }) => <>{offer.shop}<ShopScore offer={offer} /><ShopBadge offer={offer} /></>],
         ['价格', ({ offer }) => <OfferPrice offer={offer} />],
@@ -704,7 +706,7 @@ function OfferComparison({ entries, onRemove, onClose, onOfferDetails }) {
         {entries.map((entry, index) => <td key={offerIdentity(entry.offer)}>{value(entry, index)}</td>)}
       </tr>)}
       <tr><th scope="row">商品说明</th>{entries.map(({ offer, item }) => <td key={offerIdentity(offer)}><button type="button" onClick={() => onOfferDetails(offer, item)}>商品说明</button></td>)}</tr>
-      <tr><th scope="row">购买</th>{entries.map(({ offer, item }) => <td key={offerIdentity(offer)}>{offer.productUrl ? <a className="comparison-merchant-link" href={offer.productUrl} target="_blank" rel="noreferrer" onClick={() => trackProduct('outbound', item, offer.membershipKind)}>去商家</a> : '—'}</td>)}</tr>
+      <tr><th scope="row">购买</th>{entries.map(({ offer, item }) => <td key={offerIdentity(offer)}>{offer.productUrl ? <a className="comparison-merchant-link" href={offer.productUrl} target="_blank" rel="noreferrer" onClick={() => trackProduct('outbound', item, offer.membershipKind, quoteContext('compare', item.id, offer))}>去商家</a> : '—'}</td>)}</tr>
     </tbody></table></div></div>
   </ModalDialog>;
 }
@@ -965,6 +967,11 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
     return Math.ceil(window.scrollY + Math.min(0, bottom));
   };
   const update = patch => {
+    const control = patch.offerSort ? 'sort' : patch.quantity != null && patch.quantity !== state.quantity ? 'quantity'
+      : patch.membershipKinds && String(patch.membershipKinds) !== String(state.membershipKinds) ? 'feature'
+        : patch.checkoutKey !== undefined ? 'payment' : patch.keyword !== undefined ? 'search' : 'filter';
+    recordBehavior('filter', { standardProductId: detail.item.id, control, sort: patch.offerSort,
+      quantity: Number(patch.quantity) || undefined, feature: patch.membershipKinds?.[0] });
     setExpandedGroups(new Set());
     restoreScroll.current = null;
     if (standalone) window.scrollTo(0, queryScrollTop());
@@ -1027,13 +1034,15 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   }
   const minPrice = firstDetailItems[0]?.minPrice;
   const quantity = Number(state.quantity || 1);
-  const cardProps = { item: detail.item, minPrice, quantity, membershipKinds: state.membershipKinds, newcomer: state.newcomer, onOfferDetails, comparison, onCompare,
+  const cardProps = { item: detail.item, minPrice, quantity, sort: state.offerSort, membershipKinds: state.membershipKinds, newcomer: state.newcomer, onOfferDetails, comparison, onCompare,
     factLimit: desktop ? 2 : 1, showHistory: true, row: standalone, grouped: isShops };
   function renderEntry(row, index) {
     const rank = (state.page - 1) * state.pageSize + index + 1;
     if (!isShops && !(row.sameNameCount > 1)) return <OfferCard {...cardProps} key={offerIdentity(row, index)} offer={row} rank={rank} />;
     const entry = isShops ? row : { key: row.productId, name: offerTitle(row, detail.item), count: row.sameNameCount, offer: row };
-    if (isShops && !standalone) return <button type="button" className="catalog-shop-entry" key={entry.key} onClick={() => openShop(entry)}>
+    const shop = { entry: 'quotes', standardProductId: detail.item.id, shopId: entry.key, rank, control: 'shop_quotes' };
+    if (isShops && !standalone) return <button type="button" className="catalog-shop-entry" key={entry.key} data-exposure={exposure(shop)}
+      onClick={() => { recordBehavior('shop_open', shop); openShop(entry); }}>
       <span className="catalog-shop-identity"><span className="offer-rank">{rank}</span><span className="catalog-shop-copy"><strong><span className="catalog-shop-name">{entry.name}</span><ShopScore offer={entry.offer} /><ShopBadge offer={entry.offer} /></strong><span>{entry.count} 条报价</span></span></span><strong className="catalog-shop-price"><OfferPrice offer={entry.offer} /> →</strong>
     </button>;
     const expanded = entry.count > 1 && expandedGroups.has(entry.key);
@@ -1046,6 +1055,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
         }
       }}
       onClick={event => {
+        if (isShops && !expanded) recordBehavior('shop_open', shop);
         if (event.currentTarget === document.activeElement) focusGroupToggle.current = entry.key;
         const next = new Set(expandedGroups);
         if (expanded) {
@@ -1059,7 +1069,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
         <div className="quote-shop">{isShops ? <QuoteShopIdentity offer={entry.offer} /> : <strong className="quote-group-name" title={entry.name}>{entry.name}</strong>}<span>共 {entry.count} 条报价</span></div>
         {toggle}
       </header>}
-      <OfferCard {...cardProps} offer={entry.offer} hideShop={isShops && expanded} shopToggle={!expanded && toggle} />
+      <OfferCard {...cardProps} offer={entry.offer} rank={rank} hideShop={isShops && expanded} shopToggle={!expanded && toggle} />
       {expanded && <GroupQuotes params={params} entry={entry} cardProps={cardProps} />}
     </div>;
   }
@@ -1215,7 +1225,10 @@ function hasOfficialReference(item, group) {
 
 const StandardProductCard = memo(function StandardProductCard({ entry, index, expanded, onToggle, activeTagLabels, onOpenDetail, onOfferDetails, comparison, onCompare, newcomer, factLimit, referenceCatalog, offerSort }) {
   const { item, group, heading, extra } = entry;
-  const toggle = event => onToggle(entry.key, index, expanded ? event.currentTarget : null);
+  const toggle = event => {
+    recordBehavior(expanded ? 'close' : 'click', { standardProductId: item.id, control: 'expand', rank: index + 1 });
+    onToggle(entry.key, index, expanded ? event.currentTarget : null);
+  };
   const kind = group?.kind || '';
   const offers = group?.offers || item.offers || EMPTY_LIST;
   const currency = offers[0]?.currency || 'CNY';
@@ -1238,7 +1251,7 @@ const StandardProductCard = memo(function StandardProductCard({ entry, index, ex
   const discount = formatOfficialDiscount(reference?.percentage);
 
   return (
-    <article className="standard-product-card" aria-labelledby={titleId}>
+    <article className="standard-product-card" data-exposure={exposure({ entry: 'catalog', standardProductId: item.id, rank: index + 1 })} aria-labelledby={titleId}>
       <header className="standard-product-header" data-expanded={expanded} onClick={event => {
         if (!event.target.closest('a, button, .membership-note')) toggle(event);
       }}>
@@ -1268,7 +1281,7 @@ const StandardProductCard = memo(function StandardProductCard({ entry, index, ex
       </header>
       {expanded ? <div className="product-offers-panel" id={offersId}>
         <div className="shop-grid">
-        {visible.map((offer, index) => <OfferCard key={offerIdentity(offer, index)} offer={offer} item={item} rank={index + 1} minPrice={minPrice} onOfferDetails={onOfferDetails} comparison={comparison} onCompare={onCompare} factLimit={factLimit} />)}
+        {visible.map((offer, index) => <OfferCard key={offerIdentity(offer, index)} offer={offer} item={item} rank={index + 1} sort={offerSort} minPrice={minPrice} onOfferDetails={onOfferDetails} comparison={comparison} onCompare={onCompare} factLimit={factLimit} />)}
         </div>
         <div className="product-offers-more"><a href={detailHref} aria-label={`更多报价：${membershipName(item, kind)}`} onClick={event => navigateProduct(event, detailHref, item, kind)}>更多</a></div>
       </div> : null}
@@ -1357,9 +1370,9 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
   const [selectedTags, setSelectedTags] = useState(initial.tags);
   const [invalidFilters, setInvalidFilters] = useState(initial.invalidFilters);
   const [offerDetails, setOfferDetails] = useState(null);
-  const openOfferDetails = useCallback((offer, item) => {
+  const openOfferDetails = useCallback((offer, item, context) => {
     setOfferDetails({ offer, item });
-    trackProduct('product_detail', item, offer.membershipKind);
+    trackProduct('product_detail', item, offer.membershipKind, context ?? quoteContext('compare', item.id, offer));
   }, []);
   const [reportOffer, setReportOffer] = useState(null);
   const [catalogDetail, setCatalogDetail] = useState(null);
@@ -1598,7 +1611,7 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
     }
     setFilterOpen(false);
   };
-  const changeSort = value => { setSort(value); trackUsage('filter'); };
+  const changeSort = value => { setSort(value); trackUsage('filter', undefined, { control: 'sort', sort: value }); };
   const changeNewcomer = enabled => {
     setNewcomer(enabled); setComparison([]);
     if (enabled) { setMembershipKinds([]); setDraftMembershipKinds([]); setQuery(searchMembership.text); setSearch(searchMembership.text); }
@@ -1628,8 +1641,13 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
     setCatalogDetail({ kind, item, membershipKind: detailMembershipKinds[0], query: params.toString(), key });
     trackProduct('product_detail', item, detailMembershipKinds[0]);
   }, [request, effectiveNewcomer, sort]);
-  const toggleComparison = useCallback((offer, item) => setComparison(current => current.some(entry => offerIdentity(entry.offer) === offerIdentity(offer))
-    ? current.filter(entry => offerIdentity(entry.offer) !== offerIdentity(offer)) : current.length < 3 ? [...current, { offer, item }] : current), []);
+  const toggleComparison = useCallback((offer, item, context) => {
+    const selected = comparison.some(entry => offerIdentity(entry.offer) === offerIdentity(offer));
+    if (!selected && comparison.length >= 3) return;
+    recordBehavior(selected ? 'compare_remove' : 'compare_add', context ?? quoteContext('compare', item.id, offer));
+    setComparison(selected ? comparison.filter(entry => offerIdentity(entry.offer) !== offerIdentity(offer)) : [...comparison, { offer, item }]);
+  }, [comparison]);
+  const openComparison = () => { recordBehavior('compare_open'); setComparisonOpen(true); };
   useEffect(() => { if (comparison.length < (productId ? 2 : 1)) setComparisonOpen(false); }, [comparison.length, productId]);
   const report = useCallback(offer => { setReportOffer(offer); setReportError(''); }, []);
   const refreshCatalog = () => { void queryClient.resetQueries(); };
@@ -1665,7 +1683,7 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
   const changePlatform = value => {
     setPlatformPickerOpen(false);
     if (value === platform) return;
-    setPlatform(value); setSelectedProduct(''); setDraftProduct(''); setMembershipKinds([]); setDraftMembershipKinds([]); trackUsage('filter');
+    setPlatform(value); setSelectedProduct(''); setDraftProduct(''); setMembershipKinds([]); setDraftMembershipKinds([]); trackUsage('filter', undefined, { control: 'platform' });
     window.scrollTo(0, 0);
   };
   const platformLabel = platform === '全部' ? '全部平台' : displayPlatform(platform);
@@ -1734,7 +1752,7 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
       {productId ? <div className="product-page-content">
         {invalidFeature || invalidProductPage || productQuery.isPending || productQuery.isError ? <header className="product-page-heading"><a className="product-back-link" href={window.history.state?.catalogUrl || '/'} onClick={returnToCatalog}>返回</a><span className="official-reference-slot" ref={referenceRef} /></header> : null}
         {invalidFeature || invalidProductPage ? <section className="product-route-state" role="alert"><h1>{invalidFeature ? '商品特性不存在' : '商品分页不存在'}</h1></section> : productQuery.isPending ? <CatalogSkeleton /> : productQuery.isError ? <section className="product-route-state" role="alert"><h1>{productQuery.error?.status === 404 ? '商品不存在或已下架' : '商品暂时无法加载'}</h1>{productQuery.error?.status !== 404 ? <button type="button" className="primary-button" onClick={() => productQuery.refetch()}>重试</button> : null}</section> : productDetail && !productQuery.data.mergedIntoId ? <>
-          <CatalogDetailDialog key={productId} standalone desktop={desktopFilters} detail={productDetail} onOfferDetails={openOfferDetails} comparison={comparison} onCompare={toggleComparison} onOpenComparison={() => setComparisonOpen(true)} referenceRef={referenceRef} onProductLoaded={setLoadedProductId} />
+          <CatalogDetailDialog key={productId} standalone desktop={desktopFilters} detail={productDetail} onOfferDetails={openOfferDetails} comparison={comparison} onCompare={toggleComparison} onOpenComparison={openComparison} referenceRef={referenceRef} onProductLoaded={setLoadedProductId} />
         </> : null}
       </div> : <>
       {!desktopFilters && platformPickerOpen ? <ModalDialog open id="catalog-platform-picker" className="platform-picker-dialog" aria-labelledby="platform-picker-title" onClose={() => setPlatformPickerOpen(false)}>
@@ -1789,11 +1807,11 @@ function PublicCatalog({ catalogPage, productId, membershipKind, invalidProductR
             <span>{offer.shop || offerTitle(offer, item)}</span> ×
           </button>)}
         </div></>}
-        <button type="button" className="text-button" onClick={() => setComparison([])}>清空</button>
-        <button type="button" className="primary-button" disabled={Boolean(productId) && comparison.length < 2} onClick={() => setComparisonOpen(true)}>{productId ? comparison.length < 2 ? '再选一条' : '开始对比' : `对比（${comparison.length}）`}</button>
+        <button type="button" className="text-button" onClick={() => { recordBehavior('compare_clear'); setComparison([]); }}>清空</button>
+        <button type="button" className="primary-button" disabled={Boolean(productId) && comparison.length < 2} onClick={openComparison}>{productId ? comparison.length < 2 ? '再选一条' : '开始对比' : `对比（${comparison.length}）`}</button>
       </div> : null}
-      {catalogDetail ? <CatalogDetailDialog key={catalogDetail.key} desktop={desktopFilters} detail={catalogDetail} onClose={() => setCatalogDetail(null)} onOfferDetails={openOfferDetails} comparison={comparison} onCompare={toggleComparison} onOpenComparison={() => setComparisonOpen(true)} /> : null}
-      {comparisonOpen && comparison.length ? <OfferComparison onOfferDetails={openOfferDetails} entries={comparison} onRemove={toggleComparison} onClose={() => setComparisonOpen(false)} /> : null}
+      {catalogDetail ? <CatalogDetailDialog key={catalogDetail.key} desktop={desktopFilters} detail={catalogDetail} onClose={() => setCatalogDetail(null)} onOfferDetails={openOfferDetails} comparison={comparison} onCompare={toggleComparison} onOpenComparison={openComparison} /> : null}
+      {comparisonOpen && comparison.length ? <OfferComparison onOfferDetails={openOfferDetails} entries={comparison} onRemove={toggleComparison} onClose={() => { recordBehavior('compare_close'); setComparisonOpen(false); }} /> : null}
       {offerDetails ? <OfferTagDetails formatValue={displayPurchaseValue} {...offerDetails} onClose={() => setOfferDetails(null)} onReport={report}>
         {productId && <OfferPrice offer={offerDetails.offer} className="detail-payment" />}
       </OfferTagDetails> : null}
