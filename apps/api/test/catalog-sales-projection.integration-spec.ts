@@ -107,9 +107,44 @@ describe('catalog sales projection', { skip: !process.env.TEST_DATABASE_URL, con
     await sql`insert into offers(product_id,idempotency_key,price,captured_at) values(${stable},${randomUUID()},6,'2026-12-06')`.execute(db);
     await sql`update offers set captured_at='2026-12-05' where product_id=${stable} and price=8`.execute(db);
     assert.deepEqual((await read())[0], { product_id: stable, price: 6, current: true });
-    const migration = await import('../src/database/migrations/106_offer_confirmation_20261228.js');
+    const migration = await import('../src/database/migrations/113_offer_deltas_20261230.js');
     await migration.down(db);
     await migration.up(db);
+  });
+
+  test('dual confirmations and price edits patch only offer fields and retain verified history', async () => {
+    const id = await standard();
+    const stable = await product(id, 2, '8');
+    const changed = await product(id, 3, '9');
+    await sql`update offers set settlement_price=price,settlement_total_amount=price,settlement_quantity=1,
+      settlement_payment_method='card',settlement_kind='verified',settlement_verified_at='2026-12-03'
+      where product_id in (${stable},${changed})`.execute(db);
+    await publish();
+    await db.transaction().execute(async transaction => {
+      await sql`create function reject_metadata() returns trigger language plpgsql as $$
+        begin raise exception 'unexpected product rewrite'; end $$;
+        create trigger keep_product before update of product_name on catalog_read_offers
+          for each row execute function reject_metadata();
+        create trigger keep_price before update of listed_price on catalog_read_offer_prices
+          for each row when (old.product_id=${sql.lit(String(stable))}) execute function reject_metadata()`.execute(transaction);
+      await sql`update offers set captured_at='2026-12-04',settlement_verified_at='2026-12-04',
+        settlement_price=case when product_id=${changed} then 7 else settlement_price end,
+        settlement_total_amount=case when product_id=${changed} then 7 else settlement_total_amount end
+        where product_id in (${stable},${changed})`.execute(transaction);
+      await sql`update offers set settlement_verified_at='2026-12-05' where product_id=${stable}`.execute(transaction);
+      await sql`drop trigger keep_product on catalog_read_offers; drop trigger keep_price on catalog_read_offer_prices;
+        drop function reject_metadata()`.execute(transaction);
+    });
+    assert.deepEqual((await sql`select prices.price::int,prices.verification_at='2026-12-04' as current,
+      (prices.captured_at,prices.settlement_verified_at,wide.captured_at,wide.settlement_verified_at)=
+        (source.captured_at,source.settlement_verified_at,source.captured_at,source.settlement_verified_at) as matches
+      from catalog_read_offer_prices prices join catalog_read_offers wide using(product_id) join offers source using(product_id)
+      where prices.standard_product_id=${id} order by product_id`.execute(db)).rows,
+    [{ price: 8, current: true, matches: true }, { price: 7, current: true, matches: true }]);
+    assert.deepEqual((await sql<{ price: number }>`select price::int from offer_price_history where standard_product_id=${id}
+      order by product_id,verified_at`.execute(db)).rows.map(row => row.price), [8, 8, 8, 9, 7]);
+    await publish();
+    assert.equal((await totals('catalog_read_shop_totals', id))[0]?.min_price, 7);
   });
 
   test('confirmation batches advance only matching summaries and never supersede business changes', async () => {

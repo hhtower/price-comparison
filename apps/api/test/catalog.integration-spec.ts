@@ -36,6 +36,7 @@ import { up as addSoldCount, down as removeSoldCount } from '../src/database/mig
 import { up as addSalesRanking, down as removeSalesRanking } from '../src/database/migrations/074_catalog_sales_ranking_20261203.js';
 import * as confirmation from '../src/database/migrations/106_offer_confirmation_20261228.js';
 import * as clocks from '../src/database/migrations/112_offer_clock_projection_20261229.js';
+import * as deltas from '../src/database/migrations/113_offer_deltas_20261230.js';
 
 const quotePolicy = { now: () => Date.now(), ttlMs: 3 * 3_600_000 };
 
@@ -284,6 +285,7 @@ describe('catalog SQL read model', () => {
       from unnest(array['refresh_catalog_read_offers(bigint[])', 'catalog_read_offers_offers_changed()']) signature
       order by signature`.execute(database)).rows;
     const original = await definitions();
+    await deltas.down(database);
     await clocks.down(database);
     await confirmation.down(database);
     await removeSalesRanking(database as Kysely<unknown>);
@@ -293,6 +295,7 @@ describe('catalog SQL read model', () => {
     await addSalesRanking(database as Kysely<unknown>);
     await confirmation.up(database);
     await clocks.up(database);
+    await deltas.up(database);
     assert.deepEqual(await definitions(), original);
     const item = (await readPublished({ tags: [], limit: 20, standardProductId: String(standardOne) })).items[0]!;
     assert.equal(item.offers[0]?.stockQuantity, 17);
