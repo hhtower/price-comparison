@@ -6,6 +6,11 @@ import { CompiledQuery, Kysely, PostgresDialect, sql } from 'kysely';
 import { Pool } from 'pg';
 import { migrateToLatest } from '../scripts/migrate.js';
 import { AiRepository } from '../src/ai/ai.repository.js';
+import { parseStandardizationProtocolResponse } from '../src/ai/ai.schemas.js';
+import { parseStandardizationReviewResponse } from '../src/ai/standardization-review-request.js';
+import { connectTaskRedis, RedisTaskQueue } from '../src/ai/redis-task-queue.js';
+import { runIdentityBackfill } from '../src/ai/redis-identity-worker.js';
+import { createAiConcurrencyCoordinator } from '../src/ai/ai-concurrency.js';
 import { unclassifiedReport } from '../src/ai/ai-retry-pool.js';
 import { retainProductOutcomes } from '../src/ai/standardization-result-source.js';
 import { JobsRepository } from '../src/jobs/jobs.repository.js';
@@ -364,21 +369,81 @@ describe('global AI retry pool', () => {
     assert.equal(refreshed.items.find(row => row.id === id)?.processing_summary?.reasonCode, 'source_changed');
   });
 
-  test('backfill selects only missing current results and creates one shared job under concurrent submissions', async () => {
+  test('volatile backfill publishes a reviewed assignment without storing jobs, then skips it on regeneration',
+    { skip: !process.env.TEST_AI_TASK_REDIS_URL }, async () => {
+    const [product] = await products(1);
+    const standard = await db.insertInto('standard_products').values({
+      name: 'Pool product 0', canonical_family: 'pool', canonical_product: 'product', canonical_tier: 'basic',
+      catalog_definition: 'Pool product 0', verification_state: 'verified',
+    }).returning('id').executeTakeFirstOrThrow();
+    await recordCandidateCatalogChanges(db, [standard.id], IDENTITY_POLICY_VERSION);
+    const prefix = `test:${randomUUID()}:`;
+    const redis = await connectTaskRedis({ AI_TASK_REDIS_URL: process.env.TEST_AI_TASK_REDIS_URL });
+    const tasks = () => sql`select (select count(*) from ai_jobs) jobs, (select count(*) from ai_job_batches) batches,
+      (select count(*) from ai_job_inputs) inputs, (select count(*) from ai_job_input_members) members,
+      (select count(*) from ai_standardization_executions) executions`.execute(db);
+    const before = (await tasks()).rows;
+    let requests = 0;
+    const run = () => runIdentityBackfill(repository, {
+      queue: new RedisTaskQueue(redis, prefix), concurrency: 1,
+      aiCoordinator: createAiConcurrencyCoordinator(redis, { concurrency: 1, key: prefix + 'semaphore' }),
+      environment: { AI_BASE_URL: 'https://mock.invalid/v1', AI_API_KEY: 'mock', AI_MODEL: 'mock' },
+      fetchImpl: async () => {
+        const id = String(product);
+        const item = ++requests === 1 ? { id, standardProductId: String(standard.id), nullReason: null,
+          evidence: [{ path: 'name', quote: 'pool product 0' }] } : { id, approved: true, code: null, evidence: [] };
+        const content = JSON.stringify({ items: [item] });
+        return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+      },
+    }, AbortSignal.timeout(8000));
+    try {
+      assert.deepEqual(await run(), { products: 1, excluded: 0, oversized: 0, succeeded: 1, failed: 0 });
+      assert.deepEqual((await tasks()).rows, before);
+      const assigned = await db.selectFrom('standard_product_members').select('standard_product_id')
+        .where('product_id', '=', product!).executeTakeFirstOrThrow();
+      assert.equal(assigned.standard_product_id, standard.id);
+      assert.deepEqual(await run(), { products: 0, excluded: 0, oversized: 0, succeeded: 0, failed: 0 });
+      assert.equal(requests, 2);
+    } finally {
+      const keys = await redis.keys(prefix + '*');
+      if (keys.length) await redis.del(...keys);
+      redis.disconnect();
+    }
+  });
+
+  test('backfill selects only missing current results and never creates a database task', async () => {
+    const standard = await db.insertInto('standard_products').values({
+      name: 'Pool product', canonical_family: 'pool', canonical_product: 'product', canonical_tier: 'standard',
+      catalog_definition: 'Pool product', verification_state: 'verified',
+    }).returning('id').executeTakeFirstOrThrow();
+    await recordCandidateCatalogChanges(db, [standard.id], IDENTITY_POLICY_VERSION);
     const ids = await products(5);
     const completed = await failed([ids[1]!]);
     await setReason(completed.id, ids[1]!, 'not_sellable');
     await repository.createJob({ model: 'mock', productIds: [ids[2]!] });
     await db.updateTable('products').set({ standardization_locked: true }).where('id', '=', ids[3]!).execute();
     await db.updateTable('products').set({ deleted_at: new Date() }).where('id', '=', ids[4]!).execute();
-    const preview = await repository.backfillMissingResults({ model: 'mock' });
-    assert.deepEqual(preview.productIds, [String(ids[0])]);
-    assert.equal(preview.jobId, null);
-    const applied = await Promise.all([
-      repository.backfillMissingResults({ model: 'mock', apply: true }),
-      repository.backfillMissingResults({ model: 'mock', apply: true }),
-    ]);
-    assert.equal(applied.filter(result => result.jobId !== null).length, 1);
-    assert.equal((await repository.backfillMissingResults({ model: 'mock' })).productIds.length, 0);
+    assert.deepEqual(await repository.missingIdentityIds(), [String(ids[0])]);
+    const before = await db.selectFrom('ai_jobs').select('id').orderBy('id').execute();
+    const batches = [];
+    for await (const batch of repository.planMissingIdentities('mock')) {
+      assert.ok(batch.request);
+      batches.push(batch);
+    }
+    assert.equal(batches.length, 1);
+    assert.deepEqual(batches[0]!.versions.map(version => version.id), [String(ids[0])]);
+    const { request, versions } = batches[0]!;
+    const id = String(ids[0]);
+    const proposals = parseStandardizationProtocolResponse({ items: [{ id, standardProductId: null, nullReason: 'insufficient_source',
+      evidence: [{ path: 'name', quote: 'pool product' }] }] }, [{ id, candidateStandardProductIds: [] }]);
+    const decision = parseStandardizationReviewResponse(JSON.stringify({ items: [{ id, approved: true, code: null, evidence: [] }] }), proposals, request);
+    const publish = (snapshot = versions) => repository.publishMissingIdentities(snapshot, [{ request, decision }], new AbortController().signal);
+    await publish([{ ...versions[0]!, revision: '9999' }]);
+    assert.deepEqual(await repository.missingIdentityIds(), [id]);
+    await Promise.all([publish(), publish()]);
+    assert.deepEqual(await repository.missingIdentityIds(), []);
+    const retained = await sql`select product_id from product_identity_decisions where product_id = ${ids[0]}`.execute(db);
+    assert.equal(retained.rows.length, 1);
+    assert.deepEqual(await db.selectFrom('ai_jobs').select('id').orderBy('id').execute(), before);
   });
 });

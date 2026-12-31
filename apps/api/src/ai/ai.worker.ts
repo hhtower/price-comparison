@@ -7,7 +7,7 @@ import { classifyRetryClass } from '../jobs/jobs.repository.js';
 import { recordAiTimingSafely, type AiTimingRecorder } from '../observability/ai-metrics.js';
 import { validateStandardizationEvidence } from './standardization-evidence.js';
 import { classifyProviderRequestFailure } from './standardization-state.js';
-import { buildStandardizationRequest, assertStandardizationRequestFits, readStandardizationRequestLimits, type BudgetedRequest } from './standardization-request.js';
+import { buildStandardizationRequest, assertStandardizationRequestFits, readStandardizationRequestLimits, type BudgetedRequest, type StandardizationRequest } from './standardization-request.js';
 import { buildTagExtractionRequest, parseTagExtractionResponse } from './tag-extraction-request.js';
 import { buildTagWarrantyRequest, parseWarrantyResponse, type WarrantyLabels } from './tag-warranty-request.js';
 import { buildMembershipFeatureRequest, buildMembershipFeatureReviewRequest,
@@ -132,7 +132,13 @@ export function createAiWorker(service: WorkerRuntimeService, options: FactoryOp
   });
 }
 
-export function createOpenAiModelCall(repository: AiRepository, environment: NodeJS.ProcessEnv = process.env, fetchImpl?: typeof fetch, logger?: WorkerLogger): StandardizationModelCall {
+type ModelInputs = Pick<AiRepository, 'getTagExtractionBatchInputs'> | {
+  getBatchRequest(id: bigint): Promise<StandardizationRequest & {
+    jobId: bigint; stage: Exclude<ReviewStage, 'warranty'>; proposals?: ParsedStandardizationResponse;
+  }>;
+};
+
+export function createOpenAiModelCall(repository: ModelInputs, environment: NodeJS.ProcessEnv = process.env, fetchImpl?: typeof fetch, logger?: WorkerLogger): StandardizationModelCall {
   const baseUrl = environment.AI_BASE_URL?.trim();
   const apiKey = environment.AI_API_KEY?.trim();
   const model = environment.AI_MODEL?.trim();
@@ -146,6 +152,7 @@ export function createOpenAiModelCall(repository: AiRepository, environment: Nod
     const batch = claimed.row ?? {};
     // Feature classification shares batched transport and checkpoints with tag extraction.
     if (isAttributeJobType(claimed.row?.job_type)) {
+      if (!('getTagExtractionBatchInputs' in repository)) throw new Error('Missing attribute inputs');
       const membershipFeatures = claimed.row.job_type === 'membership_features';
       const textReview = claimed.row.job_type === 'text_review';
       const { jobId, model, inputs, stage, proposals, previousDecisions, warrantyLabels } = await repository.getTagExtractionBatchInputs(BigInt(claimed.id));
@@ -261,6 +268,7 @@ export function createOpenAiModelCall(repository: AiRepository, environment: Nod
         }
       };
     }
+    if (!('getBatchRequest' in repository)) throw new Error('Missing identity inputs');
     const request = structuredClone(await repository.getBatchRequest(BigInt(claimed.id)));
     const stage = request.stage;
     if (stage === 'review' && !request.proposals) throw new Error('standardization review proposals are missing');
@@ -317,7 +325,7 @@ function protocolFailure(error: unknown, metadata: AiBatchResultMetadata, batch:
     'invalid_response', feedback !== undefined, 'confirmed');
 }
 
-function classifyProviderFailure(error: unknown): StructuredWorkerFailure {
+export function classifyProviderFailure(error: unknown): StructuredWorkerFailure {
   const classification = classifyProviderRequestFailure(error);
   if (classification.retryClass === 'provider_policy_rejection') return workerFailure(error, classification.retryClass, classification.retryable, classification.requestOutcome);
   const marked = structuredFailure(error);

@@ -31,7 +31,7 @@ export interface WorkerRuntimeOptions {
   readonly service: WorkerRuntimeService;
   readonly kind: QueueKind;
   readonly workerId: string;
-  readonly handler: (job: ClaimedJob, signal: AbortSignal, context?: { aiLease?: AiLease }) => Promise<void>;
+  readonly handler: (job: ClaimedJob, signal: AbortSignal, context?: { aiLease?: AiLease }) => Promise<void | 'checkpointed'>;
   readonly concurrency?: number;
   readonly aiConcurrency?: number;
   readonly aiCoordinator?: AiConcurrencyCoordinator;
@@ -159,7 +159,8 @@ export class WorkerRuntime {
 
   private async runOnceInternal(): Promise<number> {
     if (this.stopping) return 0;
-    const jobs = await this.claimBatch(this.options.concurrency - this.active.size);
+    const capacity = this.options.concurrency - this.active.size;
+    const jobs = await this.claimBatch(capacity);
     let claimed = 0;
     for (const job of jobs) {
       if (this.stopping) {
@@ -169,7 +170,7 @@ export class WorkerRuntime {
       claimed += 1;
       this.launch(job);
     }
-    await this.sampleQueueDepth();
+    await this.sampleQueueDepth(this.options.kind === 'ai_batch' && capacity > 0 && jobs.length === 0);
     return claimed;
   }
 
@@ -287,7 +288,11 @@ export class WorkerRuntime {
             aiHeartbeat = setInterval(() => { void lease!.heartbeat().catch((error) => controller.abort(error)); }, this.options.heartbeatMs);
           }
           phase = 'handle';
-          await this.options.handler(job, controller.signal, lease ? { aiLease: lease } : undefined);
+          const outcome = await this.options.handler(job, controller.signal, lease ? { aiLease: lease } : undefined);
+          if (outcome === 'checkpointed') {
+            this.recordWorker('succeeded', startedAt);
+            return;
+          }
           phase = 'complete';
           if (controller.signal.aborted) {
             await this.options.service.requeue(this.options.kind, job.id, this.options.workerId, 0, job.row.claim_token as string | undefined);
@@ -371,7 +376,7 @@ export class WorkerRuntime {
     this.options.logger?.[level]?.(message, details);
   }
 
-  private async sampleQueueDepth(): Promise<void> {
+  private async sampleQueueDepth(emptyClaim: boolean): Promise<void> {
     const queueDepth = this.options.service.queueDepth;
     if (!this.options.metrics || !queueDepth) return;
     const now = Date.now();
@@ -380,7 +385,7 @@ export class WorkerRuntime {
     try {
       this.options.metrics.setQueueDepth(
         this.options.kind,
-        await queueDepth.call(this.options.service, this.options.kind),
+        emptyClaim ? 0 : await queueDepth.call(this.options.service, this.options.kind),
       );
     } catch (error) {
       const startedAt = performance.now();

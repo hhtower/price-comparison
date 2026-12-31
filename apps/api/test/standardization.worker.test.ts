@@ -44,14 +44,15 @@ test('aborted workers do not claim or create incremental jobs', async () => {
   await worker.start(controller.signal);
 });
 
-test('idle workers never publish consensus outside standardization tasks', async () => {
+test('idle workers avoid repeated recovery scans and never publish consensus outside standardization tasks', async () => {
   const controller = new AbortController();
-  let claims = 0, repairs = 0;
+  let claims = 0, repairs = 0, recoveries = 0;
   const worker = new StandardizationWorker({
-    recoverFinalization: async () => undefined,
+    recoverFinalization: async () => { recoveries++; return 0; },
     claimOutbox: async () => { if (++claims === 3) controller.abort(); return []; },
     reconcileNameConsensus: async () => { repairs++; return 0; },
   } as never);
   await worker.start(controller.signal);
   assert.equal(repairs, 0);
+  assert.equal(recoveries, 1);
 });

@@ -10,11 +10,15 @@ export class StandardizationWorker {
 
   async start(signal: AbortSignal): Promise<void> {
     if (signal.aborted) return;
-    await this.service.recoverFinalization();
+    let nextRecovery = 0;
     while (!signal.aborted) {
+      if (performance.now() >= nextRecovery) {
+        const recovered = await this.service.recoverFinalization();
+        nextRecovery = performance.now() + (recovered > 0 ? 1_000 : 30_000);
+        if (signal.aborted) return;
+      }
       const rows = await this.service.claimOutbox(this.workerId);
       if (!rows.length) {
-        await this.service.recoverFinalization();
         await setTimeout(1000, undefined, { signal }).catch(() => undefined);
         continue;
       }

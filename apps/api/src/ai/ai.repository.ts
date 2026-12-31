@@ -1,4 +1,5 @@
 import { isAttributeJobType } from '../database/types.js';
+import type { IdentityResult, IdentityVersion } from './redis-identity-worker.js';
 import { displayRevision } from '../products/display-revision.js';
 import { normalizePageRequest, buildCursorPage } from '../common/pagination.js';
 import { previewTagJob, createManualTagJob, prepareAllPendingTagJob, previewMembershipFeatureJob,
@@ -206,12 +207,8 @@ export class AiRepository {
 
   constructor(@Inject(DATABASE) private readonly database: Kysely<DatabaseSchema>, @Optional() @Inject(PG_POOL) private readonly pool?: Pool) {}
 
-  /** Preview by default; applying uses the same transactional task creation as manual runs. */
-  async backfillMissingResults(input: { model: string; apply?: boolean }) {
-    return this.database.transaction().execute(async tx => {
-      if (input.apply) await sql`select pg_advisory_xact_lock(hashtextextended('ai-missing-results', 0))`.execute(tx);
-      const rows = await tx.selectFrom('products as p').innerJoin('shops as s', 's.id', 'p.shop_id')
-        .select(['p.id', 'p.name', 'p.spec', 'p.source_category', 'p.source_data'])
+  private missingProducts(db: Kysely<DatabaseSchema>) {
+    return db.selectFrom('products as p').innerJoin('shops as s', 's.id', 'p.shop_id')
         .where('p.deleted_at', 'is', null).where('s.deleted_at', 'is', null).where('s.enabled', '=', true)
         .where('p.standardization_locked', '=', false)
         .where(sql<boolean>`not ${currentManualDecision}`)
@@ -222,10 +219,83 @@ export class AiRepository {
           join product_change_events e on e.id = o.event_id where o.product_id = p.id
             and e.content_version = p.content_version and e.fingerprint = p.content_fingerprint
             and o.fingerprint = p.content_fingerprint and o.status in ('queued', 'running'))`)
-        .orderBy('p.id').forShare('p').execute();
-      const productIds = rows.map(row => row.id);
-      const job = input.apply && productIds.length ? await this.createJob({ model: input.model, productIds }, tx) : null;
-      return { productIds: productIds.map(String), jobId: job?.id.toString() ?? null };
+        .orderBy('p.id');
+  }
+
+  async missingIdentityIds() {
+    const rows = await this.missingProducts(this.database).select('p.id').execute();
+    return rows.map(row => String(row.id));
+  }
+
+  async *planMissingIdentities(model: string) {
+    if (!model.trim()) throw new Error('model is required');
+    const limits = readAiBatchLimits();
+    let cursor = 0n;
+    for (;;) {
+      const products = await this.missingProducts(this.database).where('p.id', '>', cursor).limit(128)
+        .select(['p.id', 'p.name', 'p.source_name', 'p.source_description', 'p.spec', 'p.source_category', 'p.source_data',
+          'p.content_version', 'p.content_fingerprint', 'p.standardization_revision', displayRevision('p').as('display_revision')]).execute();
+      if (!products.length) return;
+      cursor = products.at(-1)!.id;
+      const versions = new Map<bigint, IdentityVersion>();
+      const inputs = products.flatMap(product => {
+        const payload = buildExtractionPayload({ id: String(product.id), name: product.name, sourceName: product.source_name,
+          description: product.source_description || undefined, spec: product.spec, category: product.source_category, sourceData: product.source_data });
+        if (isExcludedApiRelay(identityEvidenceByPriority(payload, 'text'), 'text')) return [];
+        versions.set(product.id, { id: String(product.id), contentVersion: String(product.content_version),
+          fingerprint: product.content_fingerprint, revision: String(product.standardization_revision), displayRevision: String(product.display_revision) });
+        return [{ productId: product.id, payload, ...estimateInputSize(projectSemanticEvidence(payload)) }];
+      });
+      if (products.length > inputs.length) yield { excluded: products.length - inputs.length };
+      if (!inputs.length) continue;
+      const { index } = await this.loadCandidateCatalog();
+      if (!index.documentCount) throw new DomainConflictError('STANDARD_CATALOG_EMPTY', '已准入标准目录为空，请先完成目录维护');
+      const byId = new Map(inputs.map(input => [input.productId, input]));
+      const batches = planIndependentStandardizationBatches(inputs, limits);
+      const omitted = inputs.length - batches.reduce((count, batch) => count + batch.productIds.length, 0);
+      if (omitted) yield { oversized: omitted };
+      for (const batch of batches) {
+        const selected = batch.productIds.map(productId => {
+          const { payload } = byId.get(productId)!;
+          const found = index.search(buildCandidateSearchQuery(payload));
+          return { productId, payload, candidateStandardProductIds: found.candidates.map(candidate => candidate.id) };
+        });
+        const ids = new Set(selected.flatMap(input => input.candidateStandardProductIds));
+        const candidates = [...ids].sort().map(id => index.getDocument(id)!);
+        for (const { request, oversized } of planStandardizationRequests({ model, candidates, inputs: selected }, readStandardizationRequestLimits())) {
+          if (oversized) yield { oversized: request.inputs.length };
+          else yield { request, versions: request.inputs.map(input => versions.get(input.productId)!) };
+        }
+      }
+    }
+  }
+
+  async publishMissingIdentities(versions: IdentityVersion[], results: IdentityResult[], signal: AbortSignal) {
+    const snapshot = new Map(versions.map(version => [version.id, version]));
+    await this.database.transaction().execute(async tx => {
+      signal.throwIfAborted();
+      const { id } = (await sql<{ id: bigint }>`select nextval(pg_get_serial_sequence('ai_jobs','id')) as id`.execute(tx)).rows[0]!;
+      for (const { request, decision } of results) {
+        const inputs = request.inputs.map(input => ({ id: String(input.productId), payload: input.payload,
+          candidateStandardProductIds: input.candidateStandardProductIds }));
+        validateStandardizationEvidence(decision, inputs, request.candidates);
+        if (decision.missingIds.length || decision.items.some(item => isReviewableStandardizationDecision(item) && !item.review)) {
+          throw new Error('Missing review');
+        }
+        const members = request.inputs.map(input => {
+          const version = snapshot.get(String(input.productId));
+          if (!version) throw new Error('Missing or duplicate input');
+          snapshot.delete(version.id);
+          return { product_id: input.productId, input_id: input.productId, payload: input.payload, status: 'queued',
+            fingerprint: version.fingerprint, content_version: BigInt(version.contentVersion),
+            standardization_revision: BigInt(version.revision), display_revision: BigInt(version.displayRevision) };
+        });
+        await this.publishIdentities(tx, id, members.map(member => member.product_id), {
+          reference: { inputs, candidates: request.candidates }, document: decision, batchId: null,
+        }, { members, model: request.model });
+      }
+      if (snapshot.size) throw new Error('Incomplete identity batch');
+      signal.throwIfAborted();
     });
   }
 
@@ -859,7 +929,7 @@ export class AiRepository {
     });
   }
 
-  private async loadCandidateCatalog(): Promise<{ readonly version: bigint; readonly aliasPolicyVersion: string; readonly index: VersionedCandidateIndex }> {
+  async loadCandidateCatalog(): Promise<{ readonly version: bigint; readonly aliasPolicyVersion: string; readonly index: VersionedCandidateIndex }> {
     const target = await this.database.selectFrom('standardization_catalog_versions')
       .select(['version', 'alias_policy_version'])
       .where('id', '=', 1)
@@ -1463,13 +1533,16 @@ export class AiRepository {
   }
 
   private async publishIdentities(tx: Transaction<DatabaseSchema>, jobId: bigint, productIds: bigint[],
-    review?: { batchId: bigint; reference: FrozenBatchReference; document: ParsedStandardizationResponse }) {
+    review?: { batchId: bigint | null; reference: { inputs: ReadonlyArray<{ id: string; candidateStandardProductIds: readonly string[] }>;
+      candidates: readonly CandidateDocument[] }; document: ParsedStandardizationResponse },
+    backfill?: { model: string; members: Array<{ product_id: bigint; input_id: bigint; payload: JsonValue; status: string;
+      content_version: bigint; fingerprint: string; standardization_revision: bigint; display_revision: bigint }> }) {
     const result = { inputs: new Set<bigint>(), processed: 0, classified: 0 };
     if (!productIds.length) return result;
     const batchId = review?.batchId ?? null;
     const candidatesByInput = new Map(review?.reference.inputs.map(input => [input.id, new Set(input.candidateStandardProductIds)]));
     const decisions = new Map(review?.document.items.map(item => [item.id, item]));
-    const members = await tx.selectFrom('ai_job_input_members').selectAll().where('job_id', '=', jobId).where('product_id', 'in', productIds).orderBy('product_id').forUpdate().execute();
+    const members = backfill?.members ?? await tx.selectFrom('ai_job_input_members').selectAll().where('job_id', '=', jobId).where('product_id', 'in', productIds).orderBy('product_id').forUpdate().execute();
     const productQuery = tx.selectFrom('products as p')
       .innerJoin('shops as s', 's.id', 'p.shop_id')
       .select(['p.id', 'p.content_version', 'p.content_fingerprint', 'p.standardization_revision', 'p.standardization_locked',
@@ -1481,6 +1554,7 @@ export class AiRepository {
     if (names.length) await sql`select pg_advisory_xact_lock(hashtextextended(name, 0))
       from (select unnest(${names}::text[]) as name order by name) names`.execute(tx);
     const currentProducts = await productQuery.forNoKeyUpdate('p').execute();
+    const eligible = backfill ? new Set((await this.missingProducts(tx).select('p.id').where('p.id', 'in', productIds).execute()).map(row => row.id)) : null;
     const nameTargets = await publishedNameTargets(tx, jobId, names);
     const current = new Map(currentProducts.map(product => [product.id, product]));
     const previousMemberships = await tx.selectFrom('standard_product_members as m')
@@ -1494,6 +1568,7 @@ export class AiRepository {
     await suppressManualDecisionTrigger(tx, productIds);
     for (const member of members) {
       // A locally reopened publication unit may also contain successful members.
+      if (eligible && !eligible.has(member.product_id)) continue;
       if (['classified', 'unclassified', 'cancelled'].includes(member.status)) continue;
       const product = current.get(member.product_id);
       const peer = product && nameTargets.get(product.name_key);
@@ -1519,6 +1594,7 @@ export class AiRepository {
       const proposedIdentity = reuse ? peer.candidate : choice && candidatesByInput.get(decision.id)?.has(choice.standardProductId)
         ? review?.reference.candidates.find(candidate => candidate.id === choice.standardProductId) : undefined;
       if (sourceChanged) {
+        if (backfill) continue;
         status = 'unclassified'; reasonCode = 'source_changed'; reason = '商品资料、人工归类或商铺状态已变化';
       } else if (product.standardization_locked
         || isManualDecisionForCurrentEvidence(manualDecisions.get(member.product_id), { content_version: product.content_version, content_fingerprint: productFingerprint(product) })) {
@@ -1568,6 +1644,25 @@ export class AiRepository {
       result.inputs.add(member.input_id);
       result.processed++;
       const displayEvidence = decision.review?.approved === false ? decision.review.evidence : decision.evidence;
+      if (backfill) {
+        const code = status === 'classified' ? null : reasonCode ?? 'invalid_response';
+        const profile = sql`jsonb_build_array('incremental','succeeded',${STANDARDIZATION_PROMPT_VERSION}::text,
+          ${STANDARDIZATION_POLICY_VERSION}::text,${jsonb(pipelineVersionSnapshot(backfill.model))}::jsonb)`;
+        await sql`with profile as (select ${profile} as data),
+          origin as (select sha256(convert_to(data::text,'UTF8')) as hash,data from profile),
+          register as (insert into ai_job_report_profiles(identity_hash,job_type,status,prompt_version,rule_version,pipeline_versions)
+            select hash,data->>0,data->>1,data->>2,data->>3,data->4 from origin on conflict do nothing)
+          insert into product_ai_evidence(product_id,job_id,input_id,identity_hash,content_version,fingerprint,
+            standardization_revision,status,reason_code,uncertain,execution_status)
+          select ${member.product_id},${jobId},${member.input_id},hash,${member.content_version},${member.fingerprint},
+            ${member.standardization_revision},${status},${code},false,'completed' from origin`.execute(tx);
+        await sql`insert into product_identity_decisions(job_id,product_id,input_id,content_version,fingerprint,status,
+          standard_product_id,tags,evidence,reason_code,reason,decision,current_assignment_preserved,published_at,created_at)
+          values(${jobId},${member.product_id},${member.input_id},${member.content_version},${member.fingerprint},${status},
+            ${standardProductId},'[]',${jsonb(displayEvidence as unknown as JsonValue)},${code},${reason},
+            ${jsonb(publishedDecision as unknown as JsonValue)},${status === 'unclassified' && !unmatched},now(),now())`.execute(tx);
+        continue;
+      }
       await tx.insertInto('ai_standardization_results').values({
         job_id: jobId, product_id: member.product_id, batch_id: batchId, input_id: member.input_id,
         content_version: member.content_version, fingerprint: member.fingerprint, status,

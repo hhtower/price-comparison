@@ -80,7 +80,7 @@ test('order warnings exclude existing products from requests, new jobs and backf
   await db.updateTable('products').set({ source_description: '不要下单' }).where('id', '=', product.id).execute();
   assert.equal(await repository.reserveBatchRequest(request.id, request.claim), 'skipped');
   assert.equal(Number((await repository.createJob({ model: 'mock', productIds: [product.id] })).total), 0);
-  assert.equal((await repository.backfillMissingResults({ model: 'mock' })).productIds.includes(String(product.id)), false);
+  assert.equal((await repository.missingIdentityIds()).includes(String(product.id)), false);
 });
 
 test('identity creation includes missing, sold-out and stale latest quotes', async () => {
@@ -106,7 +106,7 @@ test('conflicting quote snapshots do not change identity eligibility', async () 
 
 test('missing quotes do not hide backfill candidates or queued task counts', async () => {
   const product = await seed();
-  assert.ok((await repository.backfillMissingResults({ model: 'mock' })).productIds.includes(String(product.id)));
+  assert.ok((await repository.missingIdentityIds()).includes(String(product.id)));
   const job = await repository.createJob({ model: 'mock', productIds: [product.id] });
   const queue = await readAiTaskQueue(db, { jobType: 'identity', scopeShopId: product.shop_id, limit: 20 });
   assert.equal(queue.summary.pendingProducts, 1);
@@ -131,7 +131,7 @@ test('historical quote skips can be processed with unchanged evidence and no quo
   const readSummary = async () => (await adminRepository.listProducts({ pending: true, shopId: product.shop_id, page: 1, limit: 20 }))
     .items.find(item => item.id === product.id)?.processing_summary;
   assert.equal((await readSummary())?.reasonCode, 'not_processed');
-  assert.ok((await repository.backfillMissingResults({ model: 'mock' })).productIds.includes(String(product.id)));
+  assert.ok((await repository.missingIdentityIds()).includes(String(product.id)));
   const next = await repository.createJob({ model: 'mock', productIds: [product.id], jobType: 'incremental' });
   assert.equal(Number(next.total), 1);
   assert.equal((await readSummary())?.reasonCode, 'in_progress');
@@ -180,7 +180,7 @@ test('a newer historical quote skip does not hide an older uncertain request', a
     processingReason: 'request_outcome_unknown' });
   assert.equal(pending.items.length, 1);
   assert.equal(pending.items[0]?.processing_summary?.reasonCode, 'request_outcome_unknown');
-  assert.ok(!(await repository.backfillMissingResults({ model: 'mock' })).productIds.includes(String(product.id)));
+  assert.ok(!(await repository.missingIdentityIds()).includes(String(product.id)));
   assert.equal((await readRetryPool(db, { limit: 100 })).items.find(item => item.productId === String(product.id))?.sourceJobId,
     String(jobs[0]!.id));
   const global = (await repository.listGlobalResults({ limit: 100 })).items.find(item => item.productId === String(product.id));
@@ -210,7 +210,7 @@ test('deleted products and disabled shops are excluded and locks still prevent a
   await db.updateTable('shops').set({ enabled: false }).where('id', '=', disabled.shop_id).execute();
   const job = await repository.createJob({ model: 'mock', productIds: [deleted.id, disabled.id] });
   assert.equal(Number(job.total), 0);
-  assert.ok(!(await repository.backfillMissingResults({ model: 'mock' })).productIds.includes(String(locked.id)));
+  assert.ok(!(await repository.missingIdentityIds()).includes(String(locked.id)));
 });
 
 for (const state of ['completed', 'active', 'unknown'] as const) {
@@ -250,7 +250,7 @@ for (const unknown of [false, true]) test(`unmaterialized ${unknown ? 'unknown' 
     if (cancel) await repository.cancelJob(old.id);
     const next = await repository.createJob({ model: 'mock', productIds: [product.id], jobType: 'incremental' });
     assert.equal(Number(next.total), 0, 'an unmaterialized charge cannot authorize a new automatic request');
-    assert.equal((await repository.backfillMissingResults({ model: 'mock' })).productIds.includes(String(product.id)), false);
+    assert.equal((await repository.missingIdentityIds()).includes(String(product.id)), false);
     const visible = (await repository.listGlobalResults({ limit: 100 })).items.find(item => item.productId === String(product.id));
     assert.equal(visible?.reasonCode, 'request_outcome_unknown');
     assert.equal(visible?.sourceJobId, String(old.id));

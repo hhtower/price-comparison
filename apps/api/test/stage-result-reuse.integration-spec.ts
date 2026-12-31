@@ -383,8 +383,8 @@ for (const mode of ['unknown', 'unresolved'] as const) {
     await unmaterializedRequest(f, mode);
     assert.equal(await currentResult(f), true);
     const repo = new AiRepository(db);
-    const pending = await repo.backfillMissingResults({ model: 'mock' });
-    assert.equal(pending.productIds.includes(String(f.product.id)), false);
+    const pending = await repo.missingIdentityIds();
+    assert.equal(pending.includes(String(f.product.id)), false);
     await repo.cancelJob(f.job.id);
     assert.equal(await currentResult(f), true);
     await db.updateTable('products').set({ standardization_revision: 99n }).where('id', '=', f.product.id).execute();

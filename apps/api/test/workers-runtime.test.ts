@@ -236,6 +236,18 @@ test('worker lifecycle logs and metrics carry job correlation fields', async () 
   assert.equal(metrics.snapshot().workers.ai_batch.succeeded, 1);
 });
 
+test('an idle AI worker does not recount work after an empty claim', async () => {
+  const state = service([]);
+  let counts = 0;
+  state.queueDepth = async () => ++counts;
+  const metrics = new MetricsRegistry();
+  const runtime = new WorkerRuntime({ service: state, kind: 'ai_batch', workerId: 'idle', metrics, handler: async () => undefined });
+  assert.equal(await runtime.runOnce(), 0);
+  assert.equal(counts, 0);
+  assert.equal(metrics.snapshot().queues.ai_batch, 0);
+  await runtime.stop();
+});
+
 test('worker samples queue depth into the shared metrics registry', async () => {
   const state = service([job(10n)]);
   state.queueDepth = async function () { assert.equal(this, state); return 7; };

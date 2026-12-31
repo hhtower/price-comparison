@@ -75,8 +75,8 @@ describe('global standard product review', () => {
     assert.equal((await state()).active, true);
     await db.updateTable('products').set({ content_fingerprint: 'new-source-fingerprint' }).where('id', '=', p.id).execute();
     assert.deepEqual(await state(), { handled: false, active: false, outcome: null });
-    const pending = await repository.backfillMissingResults({ model: 'mock' });
-    assert.ok(pending.productIds.includes(String(p.id)));
+    const pending = await repository.missingIdentityIds();
+    assert.ok(pending.includes(String(p.id)));
     await db.updateTable('ai_job_input_members').set({ fingerprint: 'new-source-fingerprint' }).where('job_id', '=', jobId).execute();
     assert.equal((await state()).handled, false, 'a stale result remains invalid even if its member matches');
     await db.updateTable('ai_jobs').set({ status: 'succeeded' }).where('id', '=', jobId).execute();
@@ -87,7 +87,7 @@ describe('global standard product review', () => {
     await db.insertInto('standardization_outbox').values({
       product_id: p.id, event_id: event.id, fingerprint: 'old-fingerprint',
     }).execute();
-    assert.ok((await repository.backfillMissingResults({ model: 'mock' })).productIds.includes(String(p.id)),
+    assert.ok((await repository.missingIdentityIds()).includes(String(p.id)),
       'an old-fingerprint event at the same version cannot block backfill');
     assert.equal((await repository.listGlobalResults({ limit: 100 })).items.find(item => item.productId === String(p.id))?.reasonCode,
       'source_changed');
