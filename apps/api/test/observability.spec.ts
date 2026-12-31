@@ -113,6 +113,8 @@ test('worker context logs include correlation fields and redact secrets and SQL 
     { workerId: 'ai-1', jobId: 42n, queryName: 'worker.ai.claim' },
     () => logger.warn('worker.failed', {
       password: 'do-not-log',
+      otp: 'do-not-log',
+      recoveryCode: 'do-not-log',
       token: 'do-not-log',
       sql: 'select * from products where id = $1',
       parameters: ['do-not-log'],

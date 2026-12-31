@@ -491,6 +491,9 @@ export interface CatalogIndexChangeTable {
 export interface AdminTable {
   id: Generated<number>;
   password_hash: string;
+  session_generation: Generated<number>;
+  last_otp_step: Generated<bigint>;
+  used_recovery: Generated<string[]>;
 }
 
 export type ShopSubmissionStatus = 'pending' | 'approved' | 'rejected';

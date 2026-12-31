@@ -1316,6 +1316,31 @@ describe('AdminPage', () => {
     expect(saved).toEqual({ items: [{ name: 'duration', value: 0.5 }] });
   });
 
+  test('account security requires matching passwords and a fresh factor, and confirms revocation', async () => {
+    const { default: AdminSecurity } = await import('./AdminSecurity.jsx');
+    const user = userEvent.setup();
+    const signedOut = vi.fn();
+    const send = vi.fn(async () => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', send);
+    render(<AdminSecurity onSignedOut={signedOut} />);
+    await user.type(screen.getByLabelText('管理员密码'), 'old');
+    await user.type(screen.getByLabelText('动态验证码或恢复码'), '123456');
+    await user.type(screen.getByLabelText('新密码'), 'new-password-123');
+    await user.type(screen.getByLabelText('确认新密码'), 'new-password-12');
+    await user.click(screen.getByText('修改密码并退出'));
+    expect(send).not.toHaveBeenCalled();
+    await user.type(screen.getByLabelText('确认新密码'), '3');
+    await user.click(screen.getByText('修改密码并退出'));
+    expect(send).toHaveBeenCalledWith('/api/auth/password', expect.objectContaining({ method: 'POST',
+      body: JSON.stringify({ password: 'old', otp: '123456', newPassword: 'new-password-123' }) }));
+    vi.stubGlobal('confirm', vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true));
+    await user.click(screen.getByText('退出所有设备'));
+    expect(send).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByText('退出所有设备'));
+    expect(send).toHaveBeenLastCalledWith('/api/auth/logout-all', expect.objectContaining({ method: 'POST' }));
+    expect(signedOut).toHaveBeenCalledTimes(2);
+  });
+
   test('logs in, reviews submitted shops, and assigns products to standard products', async () => {
     const user = userEvent.setup();
     let authenticated = false;
@@ -1325,7 +1350,8 @@ describe('AdminPage', () => {
       calls.push({ method: init?.method || 'GET', path: url.pathname + url.search, body: init?.body ? JSON.parse(init.body) : null });
       if (url.pathname === '/api/auth/me') return authenticated ? jsonResponse({ ok: true }) : jsonResponse({ error: 'Unauthorized' }, 401);
       if (url.pathname === '/api/auth/login' && (init?.method || 'GET') === 'POST') {
-        authenticated = JSON.parse(init.body).password === 'secret';
+        const credentials = JSON.parse(init.body);
+        authenticated = credentials.password === 'secret' && credentials.otp === '012345';
         return authenticated ? jsonResponse({ ok: true }) : jsonResponse({ error: 'Invalid credentials' }, 401);
       }
       if (url.pathname === '/api/admin/shop-submissions') {
@@ -1352,6 +1378,7 @@ describe('AdminPage', () => {
 
     expect(await screen.findByText('管理端登录')).toBeInTheDocument();
     await user.type(screen.getByLabelText('管理员密码'), 'secret');
+    await user.type(screen.getByLabelText('动态验证码或恢复码'), '012345');
     await user.click(screen.getByRole('button', { name: '登录管理端' }));
     expect(await screen.findByText('新店')).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole('button', { name: '通过并抓取' })).toBeEnabled());

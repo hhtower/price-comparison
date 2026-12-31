@@ -9,6 +9,7 @@ import Brand from './Brand.jsx';
 import ShopProtocolReview from './ShopProtocolReview.jsx';
 import VisitorAnalytics from './VisitorAnalytics.jsx';
 import McpAdmin from './McpAdmin.jsx';
+import AdminSecurity, { AdminCredentials, authError } from './AdminSecurity.jsx';
 import ModalDialog from './components/ModalDialog.jsx';
 import MembershipFeatureEditor from './components/MembershipFeatureEditor.jsx';
 import StandardProductPicker, { StandardProductFilter } from './components/StandardProductPicker.jsx';
@@ -1479,6 +1480,7 @@ export default function AdminPage({ initialAuthenticated = false }) {
   const [activeSection, setActiveSection] = useState('pending-shops');
   const [message, setMessage] = useState('');
   const [loginError, setLoginError] = useState('');
+  const [loggingIn, setLoggingIn] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -1493,21 +1495,22 @@ export default function AdminPage({ initialAuthenticated = false }) {
   if (authenticated !== 'authenticated') {
     const login = async (event) => {
       event.preventDefault();
-      const password = new FormData(event.currentTarget).get('password');
+      const { password, otp } = Object.fromEntries(new FormData(event.currentTarget));
+      setLoggingIn(true);
+      setLoginError('');
       try {
-        await requestJson('/api/auth/login', { method: 'POST', body: JSON.stringify({ password }) });
+        await requestJson('/api/auth/login', { method: 'POST', body: JSON.stringify({ password, otp }) });
         setAuthenticated('authenticated');
         setActiveSection('pending-shops');
-      } catch {
-        setLoginError('密码不正确，请重试');
-      }
+      } catch (error) { setLoginError(authError(error)); }
+      finally { setLoggingIn(false); }
     };
     return (
       <section className="login-view">
         <div className="login-card">
           <Brand admin className="login-brand" />
           <p className="eyebrow">PRICE RADAR / ADMIN</p><h1>管理端登录</h1><p>管理商铺、商品标准名称与分类。</p>
-          <form onSubmit={login}><label>管理员密码<input name="password" type="password" required /></label><button>登录管理端</button></form>
+          <form onSubmit={login}><AdminCredentials disabled={loggingIn} /><button disabled={loggingIn}>登录管理端</button></form>
           {loginError ? <p role="alert">{loginError}</p> : null}
           <a href="/">返回公开比价页</a>
         </div>
@@ -1516,6 +1519,7 @@ export default function AdminPage({ initialAuthenticated = false }) {
   }
 
   const sections = {
+    security: <AdminSecurity onSignedOut={() => window.location.reload()} />,
     'visitor-analytics': <VisitorAnalytics />,
     'mcp-access': <McpAdmin />,
     'pending-shops': <PendingShops setMessage={setMessage} />,
@@ -1533,7 +1537,7 @@ export default function AdminPage({ initialAuthenticated = false }) {
       <aside className="admin-sidebar">
         <Brand admin />
         <nav>
-          {[['pending-shops', '商铺审核'], ['product-reports', '商品举报'], ['connected-shops', '商铺管理'], ['standard-products', '商品管理'], ['mcp-access', 'Skill / MCP 接入'], ['visitor-analytics', '访问统计']].map(([id, label]) => (
+          {[['pending-shops', '商铺审核'], ['product-reports', '商品举报'], ['connected-shops', '商铺管理'], ['standard-products', '商品管理'], ['mcp-access', 'Skill / MCP 接入'], ['visitor-analytics', '访问统计'], ['security', '账号安全']].map(([id, label]) => (
             <button key={id} type="button" className={`nav-item ${activeSection === id ? 'active' : ''}`} onClick={() => { setActiveSection(id); setMessage(''); }}>{label}</button>
           ))}
         </nav>

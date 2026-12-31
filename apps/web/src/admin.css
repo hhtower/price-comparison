@@ -238,6 +238,9 @@ body.admin-shell .nav-item:hover{background:#edf5f3;color:#176d66}
 body.admin-shell .nav-item.active{background:#e2f1ee;color:#146c65;font-weight:750}
 body.admin-shell .nav-item b{color:#188277}
 body.admin-shell .sidebar-bottom{padding:12px 10px}
+.login-card form label{display:grid;gap:6px;min-width:0;font-size:14px}
+.login-card form input{min-width:0;width:100%;box-sizing:border-box}
+.login-card,.login-card form{min-width:0}
 body.admin-shell .sidebar-bottom a,body.admin-shell .quiet-button{color:#718188}
 body.admin-shell .admin-main{max-width:none;padding:25px 32px 22px}
 body.admin-shell .admin-message{margin:0 0 10px;padding:9px 12px;border:1px solid #cfe2de;border-radius:8px;background:#f0f8f6}

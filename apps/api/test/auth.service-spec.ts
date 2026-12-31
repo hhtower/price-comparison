@@ -2,6 +2,25 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Redis } from 'ioredis';
 import { AuthService, createSessionStore, hashPassword } from '../src/auth/auth.service.js';
+import { factorsConfigured, totp, verifyFactor } from '../src/auth/second-factor.js';
+import { setupAdminFactors } from './admin-factors.js';
+
+test('enrollment creates eight distinct recovery codes, not plaintext configuration', () => {
+  const { codes, hashes } = setupAdminFactors();
+  assert.ok(factorsConfigured());
+  assert.ok(codes.every((code, index) => verifyFactor(code)?.recovery === hashes[index] && !hashes.includes(code)));
+  process.env.ADMIN_RECOVERY_HASHES = Array(8).fill(hashes[0]).join(',');
+  assert.equal(factorsConfigured(), false);
+});
+
+test('TOTP matches the six-digit RFC 6238 SHA1 suffix and rejects expired codes', () => {
+  const secret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+  process.env.ADMIN_TOTP_SECRET = secret;
+  assert.equal(totp(secret, 1), '287082');
+  assert.deepEqual(verifyFactor('287082', 60_000), { step: 1 });
+  assert.equal(verifyFactor('287082', 90_000), null);
+  assert.equal(verifyFactor('12345'), null);
+});
 
 test('invalid session configuration fails before opening a Redis connection', (context) => {
   const connect = context.mock.method(Redis.prototype, 'connect', async () => {});
@@ -19,16 +38,17 @@ test('login issues redis-backed session and rejects wrong password', async () =>
   const db = { selectFrom: () => ({ select: () => ({ where: () => ({ executeTakeFirst: async () => ({ password_hash: 'scrypt$16384$8$1$00$00' }) }) }) }) } as never;
   const redis = { set: async () => 'OK', get: async () => null, del: async () => 1 } as never;
   const auth = new AuthService(db, redis);
-  await assert.rejects(auth.login('wrong'));
+  await assert.rejects(auth.login('wrong', '123456'));
 });
 
-test('hashPassword supports a successful login with adaptive scrypt parameters', async () => {
+test('a correct password alone cannot grant access when the second factor is unconfigured', async () => {
+  delete process.env.ADMIN_TOTP_SECRET;
   const hash = await hashPassword('correct');
   const db = { selectFrom: () => ({ select: () => ({ where: () => ({ executeTakeFirst: async () => ({ id: 1, password_hash: hash }) }) }) }) } as never;
   const stored: string[] = [];
   const redis = { set: async (_k: string, v: string) => { stored.push(v); return 'OK'; }, get: async () => stored[0] ?? null, del: async () => 1 } as never;
-  const session = await new AuthService(db, redis).login('correct');
-  assert.match(session.token, /^[A-Za-z0-9_-]+$/);
+  await assert.rejects(new AuthService(db, redis).login('correct', '123456'));
+  assert.equal(stored.length, 0);
 });
 
 test('auth service disconnects a Redis client while it is still connecting', async () => {

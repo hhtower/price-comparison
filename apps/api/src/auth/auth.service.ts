@@ -8,12 +8,13 @@ import {
   type OnApplicationShutdown,
   type OnModuleInit,
 } from '@nestjs/common';
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
+import { digest, verifyFactor } from './second-factor.js';
 import { DATABASE } from '../database/database.providers.js';
 import type { DatabaseSchema } from '../database/types.js';
 
 export const REDIS = Symbol('REDIS');
-export const SESSION_TTL_SECONDS = 24 * 60 * 60;
+export const SESSION_TTL_SECONDS = 8 * 60 * 60;
 const DEFAULT_SESSION_KEY_PREFIX = 'admin:';
 const KEY_PREFIX_PATTERN = /^[A-Za-z0-9_.:-]+$/;
 
@@ -64,6 +65,8 @@ export function adminSessionKey(token: string, prefix = process.env.AUTH_SESSION
 
 @Injectable()
 export class AuthService implements OnModuleInit, OnApplicationShutdown {
+  onSecurityEvent?: (event: { action: string; ip: string; recovery: boolean }) => Promise<void>;
+
   constructor(
     @Inject(DATABASE) private readonly database: Kysely<DatabaseSchema>,
     @Inject(REDIS) private readonly redis: SessionStore,
@@ -81,20 +84,46 @@ export class AuthService implements OnModuleInit, OnApplicationShutdown {
       .execute();
   }
 
-  async login(password: string): Promise<Session> {
+  private async authorize(password: string, otp: string, newPassword?: string) {
     const row = await this.database
       .selectFrom('admin')
-      .select(['id', 'password_hash'])
+      .select(['id', 'password_hash', 'session_generation'])
       .where('id', '=', 1)
       .executeTakeFirst();
-    if (!row || !(await verifyPassword(password, row.password_hash))) {
-      throw new UnauthorizedException('登录凭据无效');
+    const factor = row && await verifyPassword(password, row.password_hash) && verifyFactor(otp);
+    if (!row || !factor) throw new UnauthorizedException('登录凭据无效');
+    let update = this.database.updateTable('admin').where('id', '=', 1)
+      .where('session_generation', '=', row.session_generation).where('password_hash', '=', row.password_hash);
+    if (factor.step !== undefined) {
+      const step = BigInt(factor.step);
+      update = update.where('last_otp_step', '<', step).set({ last_otp_step: step });
+    } else {
+      update = update.where(sql<boolean>`not (${factor.recovery} = any(used_recovery))`)
+        .set({ used_recovery: sql`array_append(used_recovery, ${factor.recovery})` });
     }
+    if (newPassword !== undefined) {
+      update = update.set({ password_hash: await hashPassword(newPassword), session_generation: row.session_generation + 1 });
+    }
+    if ((await update.executeTakeFirst()).numUpdatedRows !== 1n) throw new UnauthorizedException('登录凭据无效');
+    return row;
+  }
+
+  async changePassword(password: string, otp: string, newPassword: string): Promise<void> {
+    await this.authorize(password, otp, newPassword);
+  }
+
+  async logoutAll(): Promise<void> {
+    await this.database.updateTable('admin').set({ session_generation: sql`session_generation + 1` })
+      .where('id', '=', 1).executeTakeFirstOrThrow();
+  }
+
+  async login(password: string, otp: string): Promise<Session> {
+    const row = await this.authorize(password, otp);
     const token = randomBytes(32).toString('base64url');
     const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1_000);
     await this.redis.set(
       adminSessionKey(token),
-      JSON.stringify({ version: 1, userId: row.id.toString() }),
+      JSON.stringify({ version: 2, generation: row.session_generation, factor: digest(process.env.ADMIN_TOTP_SECRET!) }),
       'EX',
       SESSION_TTL_SECONDS,
     );
@@ -106,14 +135,14 @@ export class AuthService implements OnModuleInit, OnApplicationShutdown {
   }
 
   async validate(token: string | undefined): Promise<{ userId: string } | null> {
-    if (!token) return null;
+    if (!token || !process.env.ADMIN_TOTP_SECRET) return null;
     try {
       const value = await this.redis.get(adminSessionKey(token));
       if (!value) return null;
-      const parsed = JSON.parse(value) as { version?: number; userId?: string };
-      return parsed.version === 1 && typeof parsed.userId === 'string' && parsed.userId
-        ? { userId: parsed.userId }
-        : null;
+      const parsed = JSON.parse(value);
+      if (parsed.version !== 2 || parsed.factor !== digest(process.env.ADMIN_TOTP_SECRET)) return null;
+      const row = await this.database.selectFrom('admin').select('session_generation').where('id', '=', 1).executeTakeFirst();
+      return row && row.session_generation === parsed.generation ? { userId: '1' } : null;
     } catch {
       return null;
     }

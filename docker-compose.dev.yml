@@ -53,6 +53,10 @@ services:
 
   api:
     <<: *app
+    env_file:
+      - .env
+      - path: .env.admin
+        required: false
     ports:
       - "3000:3000"
     command: ["node", "dist/server/main.js"]

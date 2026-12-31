@@ -23,6 +23,8 @@ import { ProductsService } from '../src/products/products.service.js';
 import { productContentFingerprint } from '../src/standardization/fingerprint.js';
 import { StandardizationRepository } from '../src/standardization/standardization.repository.js';
 
+import { setupAdminFactors } from './admin-factors.js';
+
 const ADMIN_PASSWORD = `task3-admin-${Date.now()}`;
 
 describe('shop, product, and offer repositories', () => {
@@ -583,7 +585,7 @@ describe('shop, product, and offer repositories', () => {
       const login = await app.getHttpAdapter().getInstance().inject({
         method: 'POST',
         url: '/v1/auth/login',
-        payload: { password: process.env.ADMIN_PASSWORD },
+        payload: { password: process.env.ADMIN_PASSWORD, otp: setupAdminFactors().current() },
       });
       assert.equal(login.statusCode, 200, login.payload);
       const response = await app.getHttpAdapter().getInstance().inject({

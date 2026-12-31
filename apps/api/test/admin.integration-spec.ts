@@ -20,6 +20,8 @@ import { ShopSubmissionsService } from '../src/shop-submissions/shop-submissions
 import { buildCanonicalStandardKey } from '../src/standardization/canonical-key.js';
 import { buildMembershipFeatures } from '../src/standardization/membership-classification.js';
 
+import { setupAdminFactors } from './admin-factors.js';
+
 const ADMIN_PASSWORD = `task7-admin-${Date.now()}`;
 
 describe('admin lists over real PostgreSQL', () => {
@@ -61,7 +63,7 @@ describe('admin lists over real PostgreSQL', () => {
     testingModule = await Test.createTestingModule({ imports: [DatabaseModule] }).compile();
     app = await createApp();
     await app.init();
-    const login = await app.getHttpAdapter().getInstance().inject({ method: 'POST', url: '/v1/auth/login', payload: { password: ADMIN_PASSWORD } });
+    const login = await app.getHttpAdapter().getInstance().inject({ method: 'POST', url: '/v1/auth/login', payload: { password: ADMIN_PASSWORD, otp: setupAdminFactors().current() } });
     assert.equal(login.statusCode, 200);
     cookie = login.headers['set-cookie']?.[0] ?? '';
     assert.ok(cookie);

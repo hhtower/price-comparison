@@ -39,7 +39,7 @@ const MAX_REQUEST_ID_LENGTH = 128;
 const REDACTED = '[REDACTED]';
 const OMITTED_LOG_KEYS = /^(?:sql|params?|parameters?|bindings?|values?)$/iu;
 const SENSITIVE_LOG_KEYS =
-  /(?:password|passwd|secret|token|authorization|cookie|api[-_]?key|credential|passphrase)/iu;
+  /(?:password|passwd|secret|token|authorization|cookie|api[-_]?key|credential|passphrase|otp|recovery[_-]?code)/iu;
 const URI_WITH_CREDENTIALS = /\b(?:postgres(?:ql)?|redis(?:s)?):\/\/[^\s]+/giu;
 const BEARER_TOKEN = /\bBearer\s+[A-Za-z0-9._~+/-]+=*/giu;
 const USAGE_COUNT_KEYS = new Set(['promptTokens', 'completionTokens', 'totalTokens', 'reasoningTokens']);

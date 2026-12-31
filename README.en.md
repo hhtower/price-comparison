@@ -56,6 +56,7 @@ cd price-comparison
 npm ci
 cp .env.example .env
 # Set DATABASE_URL, REDIS_URL, ADMIN_PASSWORD, and PUBLIC_SITE_URL in .env
+npm run admin:setup  # New installs or upgrades from password-only login: pair an authenticator and save the recovery codes
 # Initialize the complete database schema
 npm run db:migrate
 npm run build
@@ -68,13 +69,14 @@ For development, run `npm run dev` and open the frontend address printed in the 
 
 ### Install with Docker
 
-Requires Docker Engine / Desktop and Compose v2. Build the image locally and start PostgreSQL, Redis, the API, and basic workers:
+Requires Docker Engine / Desktop and Compose v2.24 or later. Build the image locally and start PostgreSQL, Redis, the API, and basic workers:
 
 ```bash
 git clone https://github.com/hhtower/price-comparison.git
 cd price-comparison
 cp .env.example .env
 # Set at least ADMIN_PASSWORD and PUBLIC_SITE_URL
+# Run npm ci and npm run admin:setup on a trusted computer, then place .env.admin next to .env
 # Local Compose overrides DATABASE_URL and REDIS_URL to use its bundled services
 
 docker compose -f docker-compose.dev.yml up -d postgres redis

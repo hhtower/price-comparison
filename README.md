@@ -56,6 +56,7 @@ cd price-comparison
 npm ci
 cp .env.example .env
 # 编辑 .env：设置 DATABASE_URL、REDIS_URL、ADMIN_PASSWORD、PUBLIC_SITE_URL
+npm run admin:setup  # 首次安装或从单密码版本升级时，按提示绑定验证器并保存恢复码
 # 初始化完整数据库结构
 npm run db:migrate
 npm run build
@@ -68,13 +69,14 @@ PowerShell 使用 `Copy-Item .env.example .env` 复制配置。替换示例管�
 
 ### Docker 安装
 
-需要 Docker Engine / Desktop 和 Compose v2。以下命令构建本地镜像，并启动 PostgreSQL、Redis、API 和基础 worker：
+需要 Docker Engine / Desktop 和 Compose v2.24 以上。以下命令构建本地镜像，并启动 PostgreSQL、Redis、API 和基础 worker：
 
 ```bash
 git clone https://github.com/hhtower/price-comparison.git
 cd price-comparison
 cp .env.example .env
 # 编辑 .env，至少替换 ADMIN_PASSWORD 并设置 PUBLIC_SITE_URL
+# 在可信电脑上运行 npm ci 和 npm run admin:setup，将生成的 .env.admin 放在 .env 同一目录
 # 本地 Compose 会覆盖 DATABASE_URL、REDIS_URL，连接内置数据库与 Redis
 
 docker compose -f docker-compose.dev.yml up -d postgres redis

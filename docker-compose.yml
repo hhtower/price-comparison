@@ -27,6 +27,10 @@ services:
 
   api:
     <<: *app
+    env_file:
+      - .env
+      - path: .env.admin
+        required: false
     ports:
       - "127.0.0.1:3100:3000"
     command: ["node", "dist/server/main.js"]

@@ -19,7 +19,10 @@ import {
   SESSION_TTL_SECONDS,
 } from '../src/auth/auth.service.js';
 
+import { setupAdminFactors } from './admin-factors.js';
+
 const ADMIN_PASSWORD = `task7-auth-${Date.now()}`;
+const factors = setupAdminFactors();
 
 describe('authentication over real PostgreSQL and Redis', () => {
   let postgresContainer: StartedPostgreSqlContainer | undefined;
@@ -124,18 +127,23 @@ describe('authentication over real PostgreSQL and Redis', () => {
     assert.equal(missing.statusCode, 400);
     assert.equal(missing.headers['set-cookie'], undefined);
 
-    const wrong = await app.getHttpAdapter().getInstance().inject({ method: 'POST', url: '/v1/auth/login', payload: { password: 'wrong' } });
+    const passwordOnly = await app.getHttpAdapter().getInstance().inject({ method: 'POST', url: '/v1/auth/login', payload: { password: ADMIN_PASSWORD } });
+    assert.equal(passwordOnly.statusCode, 400);
+    const wrong = await app.getHttpAdapter().getInstance().inject({ method: 'POST', url: '/v1/auth/login', payload: { password: 'wrong', otp: factors.current() } });
     assert.equal(wrong.statusCode, 401);
     assert.equal(wrong.headers['set-cookie'], undefined);
 
     const unauthorized = await app.getHttpAdapter().getInstance().inject({ method: 'GET', url: '/v1/auth/me' });
     assert.equal(unauthorized.statusCode, 401);
 
-    const response = await app.getHttpAdapter().getInstance().inject({ method: 'POST', url: '/v1/auth/login', payload: { password: ADMIN_PASSWORD } });
+    const payload = { password: ADMIN_PASSWORD, otp: factors.current() };
+    const response = await app.getHttpAdapter().getInstance().inject({ method: 'POST', url: '/v1/auth/login', payload });
     assert.equal(response.statusCode, 200);
+    assert.equal(response.headers['cache-control'], 'no-store');
+    assert.equal((await app.getHttpAdapter().getInstance().inject({ method: 'POST', url: '/v1/auth/login', payload })).statusCode, 401);
     assert.deepEqual(JSON.parse(response.payload), { ok: true });
     const cookie = response.headers['set-cookie']?.[0];
-    assert.match(cookie ?? '', /^admin_session=[A-Za-z0-9_-]+; HttpOnly; Secure; SameSite=Strict; Path=\/; Max-Age=86400$/);
+    assert.match(cookie ?? '', /^admin_session=[A-Za-z0-9_-]+; HttpOnly; Secure; SameSite=Strict; Path=\/; Max-Age=28800$/);
     sessionToken = cookie?.match(/admin_session=([^;]+)/)?.[1] ?? '';
     assert.ok(sessionToken);
     assert.equal(await controlRedis.exists(adminSessionKey(sessionToken)), 1);
@@ -179,7 +187,7 @@ describe('authentication over real PostgreSQL and Redis', () => {
   });
 
   test('logout deletes the server session and expires the cookie consistently', async () => {
-    const login = await app.getHttpAdapter().getInstance().inject({ method: 'POST', url: '/v1/auth/login', payload: { password: ADMIN_PASSWORD } });
+    const login = await app.getHttpAdapter().getInstance().inject({ method: 'POST', url: '/v1/auth/login', payload: { password: ADMIN_PASSWORD, otp: factors.codes[0] } });
     const cookie = login.headers['set-cookie']?.[0] ?? '';
     const token = cookie.match(/admin_session=([^;]+)/)?.[1] ?? '';
     assert.ok(token);
@@ -197,7 +205,48 @@ describe('authentication over real PostgreSQL and Redis', () => {
   });
 
   test('the cookie TTL is derived from the same source as the Redis session TTL', () => {
-    assert.equal(SESSION_TTL_SECONDS, 24 * 60 * 60);
+    assert.equal(SESSION_TTL_SECONDS, 8 * 60 * 60);
+  });
+
+  test('recovery is single use, credential changes and revocation invalidate every device', async () => {
+    const auth = app.get(AuthService);
+    const server = app.getHttpAdapter().getInstance();
+    const attempts = await Promise.allSettled([1, 2].map(() => auth.login(ADMIN_PASSWORD, factors.codes[1])));
+    assert.equal(attempts.filter(result => result.status === 'fulfilled').length, 1);
+    const first = await auth.login(ADMIN_PASSWORD, factors.codes[2]);
+    const second = await auth.login(ADMIN_PASSWORD, factors.codes[3]);
+    const revoke = (token: string) => server.inject({ method: 'POST', url: '/v1/auth/logout-all', headers: { cookie: `admin_session=${token}` } });
+    assert.equal((await revoke(first.token)).statusCode, 200);
+    assert.equal((await revoke(second.token)).statusCode, 401);
+    assert.equal(await auth.validate(first.token), null);
+    const current = await auth.login(ADMIN_PASSWORD, factors.codes[4]);
+    const headers = { cookie: `admin_session=${current.token}` };
+    const payload = { password: ADMIN_PASSWORD, newPassword: ADMIN_PASSWORD + '-updated', otp: factors.codes[5] };
+    const rejected = await server.inject({ method: 'POST', url: '/v1/auth/password', headers, payload: { ...payload, otp: factors.codes[1] } });
+    assert.equal(rejected.statusCode, 401);
+    const crossSite = await server.inject({ method: 'POST', url: '/v1/auth/logout-all', headers: { ...headers, 'sec-fetch-site': 'cross-site' } });
+    assert.equal(crossSite.statusCode, 400);
+    const change = await server.inject({ method: 'POST', url: '/v1/auth/password', headers, payload });
+    assert.equal(change.statusCode, 200, change.payload);
+    assert.equal(await auth.validate(current.token), null);
+    await assert.rejects(auth.login(ADMIN_PASSWORD, factors.codes[6]));
+    const fresh = await auth.login(payload.newPassword, factors.codes[6]);
+    assert.deepEqual(await auth.validate(fresh.token), { userId: '1' });
+    await assert.rejects(auth.login(payload.newPassword, factors.codes[1]));
+    const restore = process.env.ADMIN_TOTP_SECRET;
+    process.env.ADMIN_TOTP_SECRET = 'A'.repeat(32);
+    assert.equal(await auth.validate(fresh.token), null);
+    process.env.ADMIN_TOTP_SECRET = restore;
+  });
+
+  test('repeated attempts are throttled without granting a session', async () => {
+    const server = app.getHttpAdapter().getInstance();
+    for (let attempt = 1; attempt <= 7; attempt++) {
+      const response = await server.inject({ method: 'POST', url: '/v1/auth/login', remoteAddress: '192.0.2.8',
+        payload: { password: 'invalid', otp: '123456' } });
+      assert.equal(response.statusCode, attempt === 7 ? 429 : 401);
+      assert.equal(response.headers['set-cookie'], undefined);
+    }
   });
 });
 

@@ -26,6 +26,7 @@ const DEFAULT_BODY_LIMIT = 1_048_576;
 
 export async function createApp({ rewriteUrl, ...pages }:
   Pick<PublicPagesOptions, 'renderHome' | 'catalogPage' | 'guidePages' | 'getSitemapFeatures' | 'getReportPaths' | 'toolsMode'> & Pick<FastifyServerOptions, 'rewriteUrl'> = {}): Promise<NestFastifyApplication> {
+  if (process.env.NODE_ENV !== 'test' && existsSync('.env.admin')) process.loadEnvFile('.env.admin');
   const adapter = new FastifyAdapter({ logger: true, bodyLimit: DEFAULT_BODY_LIMIT, rewriteUrl });
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
@@ -41,7 +42,7 @@ export async function createApp({ rewriteUrl, ...pages }:
       request.headers['x-request-id'] ?? request.id,
     );
     reply.header('x-request-id', requestId);
-    if (/^\/v1\/(?:(?:admin\/)?mcp|account)(?:\/|$)/u.test(request.url.split('?', 1)[0]!)) {
+    if (/^\/v1\/(?:admin|auth|mcp|account)(?:\/|$)/u.test(request.url.split('?', 1)[0]!)) {
       reply.header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer').header('X-Robots-Tag', 'noindex, nofollow');
     }
     done();
