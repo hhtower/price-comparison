@@ -9,6 +9,10 @@ const configured = {
   AI_MODEL: 'mock-model',
 };
 
+test('Windows 联启直接继承终端，避免 tsx watch 在管道内卡住', () => {
+  assert.equal(createDevPlan({}).raw, process.platform === 'win32');
+});
+
 test('官网正价参考独立于付费模型，配置现有代理即加入开发启动', () => {
   const plan = createDevPlan({ AI_PROXY_URL: 'http://127.0.0.1:7890' });
   assert.deepEqual(plan.commands.map(command => command.name), ['api', 'web', 'catalog', 'official-reference']);

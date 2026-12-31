@@ -30,7 +30,7 @@ export function createDevPlan(environment: NodeJS.ProcessEnv = process.env) {
     : 'AI 标准化未启用，仅启动网页和 API；启用请设置 AI_STANDARDIZATION_ENABLED=true 并配置模型。';
   const notice = aiNotice + (reference.enabled && reference.proxyUrl ? ' 官网正价参考采集已加入启动，复用现有代理。' : ' 官网正价参考采集未启动，请配置 AI_PROXY_URL（或检查专用开关）。')
     + (assistant.enabled ? ' AI 导购 worker 已加入启动，将按当前服务商配置调用模型并可能产生费用。' : ' AI 导购助手未启用。');
-  return { commands, notice };
+  return { commands, notice, raw: process.platform === 'win32' };
 }
 
 async function main() {
@@ -38,6 +38,7 @@ async function main() {
   console.log(`[dev] ${plan.notice}`);
   console.log('[dev] 修改源码后自动重启对应进程；修改 .env 后请重启 npm run dev。Ctrl+C 统一停止。');
   const { result } = concurrently(plan.commands, {
+    raw: plan.raw,
     prefix: 'name',
     killOthersOn: ['failure', 'success'],
   });
