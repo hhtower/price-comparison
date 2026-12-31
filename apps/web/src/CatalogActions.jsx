@@ -38,6 +38,14 @@ async function readApiError(response) {
 }
 
 export function ShopSubmissionDialog({ onClose, onSuccess }) {
+  return <ModalDialog className="shop-dialog" open onClose={onClose} aria-labelledby="shop-submit-title">
+    <ShopSubmissionForm onSuccess={onSuccess}>
+      <div className="dialog-header"><h2 id="shop-submit-title">提交商铺</h2><button type="button" aria-label="关闭" onClick={onClose}>×</button></div>
+    </ShopSubmissionForm>
+  </ModalDialog>;
+}
+
+export function ShopSubmissionForm({ children, url, onSuccess, onSubmittingChange }) {
   const [standardShop, setStandardShop] = useState(false);
   const [submittingShop, setSubmittingShop] = useState(false);
   const [error, setError] = useState('');
@@ -49,6 +57,7 @@ export function ShopSubmissionDialog({ onClose, onSuccess }) {
     if (!standardShop || !formData.crawlKey) delete formData.crawlKey;
     setError('');
     setSubmittingShop(true);
+    onSubmittingChange?.(true);
     try {
       const response = await fetch('/api/shop-submissions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(formData) });
       if (!response.ok) {
@@ -59,12 +68,18 @@ export function ShopSubmissionDialog({ onClose, onSuccess }) {
       }
       form.reset(); onSuccess();
       trackUsage('shop_submit', undefined, { control:'shop' });
-    } catch (cause) { recordBehavior('failure', { control:'shop' }); setError(cause instanceof Error ? cause.message : '提交失败，请稍后重试'); } finally { setSubmittingShop(false); }
+    } catch (cause) {
+      recordBehavior('failure', { control:'shop' });
+      setError(cause instanceof Error ? cause.message : '提交失败，请稍后重试');
+    } finally {
+      setSubmittingShop(false);
+      onSubmittingChange?.(false);
+    }
   };
 
-  return <ModalDialog className="shop-dialog" open onClose={onClose} aria-labelledby="shop-submit-title">
+  return (
     <form onSubmit={submitShop}>
-      <div className="dialog-header"><h2 id="shop-submit-title">提交商铺</h2><button type="button" aria-label="关闭" onClick={onClose}>×</button></div>
+      {children}
       <div className="shop-connection">
         <fieldset className="shop-connection-mode" aria-label="接入方式" disabled={submittingShop}>
           <label><input type="radio" name="shopConnection" value="ordinary" checked={!standardShop} onChange={() => setStandardShop(false)} /><span>普通商铺</span></label>
@@ -73,10 +88,10 @@ export function ShopSubmissionDialog({ onClose, onSuccess }) {
         {standardShop && <a className="shop-protocol-link" href="/assets/access/catalog-feed.html" target="_blank" rel="noopener noreferrer">查看接入协议 <span aria-hidden="true">↗</span></a>}
       </div>
       <label>商铺名称<input name="name" required /></label>
-      <label>商铺地址<input name="url" type="url" placeholder="https://" required /></label>
+      {url ? <input name="url" type="hidden" value={url} /> : <label>商铺地址<input name="url" type="url" placeholder="https://" required /></label>}
       {standardShop && <label>采集密钥（选填）<input name="crawlKey" type="password" autoComplete="off" maxLength={514} placeholder="填写商家提供的密钥" /></label>}
       {error && <p role="alert">{error}</p>}
       <button className="dialog-submit" disabled={submittingShop}>{submittingShop ? '提交中…' : '提交审核'}</button>
     </form>
-  </ModalDialog>;
+  );
 }

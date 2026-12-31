@@ -2,6 +2,7 @@ import { describe, expect, test, vi, beforeEach } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import PublicPage from './PublicPage.jsx';
+import { ShopSubmissionForm } from './CatalogActions.jsx';
 import { VirtuosoMockContext } from 'react-virtuoso';
 import React from 'react';
 
@@ -795,6 +796,22 @@ describe('PublicPage', () => {
     expect(await screen.findByText('已提交审核')).toBeInTheDocument();
   const submitted = calls.find((call) => call.path === '/api/shop-submissions');
   expect(submitted.body).toEqual({ name: '新商铺', url: 'https://shop.example/shop/new' });
+});
+
+test('submits a supplied shop address without a second URL field', async () => {
+  const user = userEvent.setup();
+  const url = 'https://example.com/shop';
+  const onSuccess = vi.fn(), onSubmittingChange = vi.fn();
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ status: 'pending' })));
+  render(<ShopSubmissionForm url={url} onSuccess={onSuccess} onSubmittingChange={onSubmittingChange} />);
+  expect(screen.queryByLabelText('商铺地址')).toBeNull();
+  await user.type(screen.getByLabelText('商铺名称'), '示例商铺');
+  await user.click(screen.getByRole('button', { name: '提交审核' }));
+  expect(onSubmittingChange.mock.calls).toEqual([[true], [false]]);
+  expect(onSuccess).toHaveBeenCalledOnce();
+  expect(fetch).toHaveBeenCalledWith('/api/shop-submissions', expect.objectContaining({
+    body: JSON.stringify({ name: '示例商铺', url }),
+  }));
 });
 
 test('explains when a shop submission is a duplicate', async () => {
