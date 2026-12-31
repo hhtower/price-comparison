@@ -273,7 +273,7 @@ describe('AiWorkbench', () => {
     expect(within(queue).getByRole('heading', { name: '标准化监控' })).toBeInTheDocument();
     expect(within(queue).getByRole('button', { name: '新建任务' })).toBeInTheDocument();
     expect(within(queue).getByRole('button', { name: '刷新状态' })).toBeInTheDocument();
-    for (const metric of ['排队中5', '进行中2', '已暂停 / 待继续1', '异常任务3', '未处理商品120', '待建任务商品4']) {
+    for (const metric of ['排队中5', '进行中2', '已暂停 / 待继续1', '异常任务3', '未处理商品120']) {
       expect(queue).toHaveTextContent(metric);
     }
     expect(screen.queryByRole('region', { name: '未完成标准化任务' })).not.toBeInTheDocument();
@@ -339,7 +339,7 @@ describe('AiWorkbench', () => {
     const overview = await screen.findByRole('region', { name: '标准化队列' });
     await within(overview).findByText('3,070');
     expect(overview).toHaveTextContent('未处理商品3,070');
-    expect(overview).toHaveTextContent('待建任务商品65');
+    expect(overview).not.toHaveTextContent('待建任务商品');
     expect(within(overview).queryByText('当前待处理原因')).not.toBeInTheDocument();
     expect(overview).not.toHaveTextContent('商品证据引用无效 · 7 件');
     expect(overview).not.toHaveTextContent('商品属性与证据冲突 · 9 件');

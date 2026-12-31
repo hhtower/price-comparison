@@ -4,15 +4,9 @@ import { Pool } from 'pg';
 import { DATABASE } from '../database/database.providers.js';
 import { PG_POOL } from '../database/database.providers.js';
 import type { DatabaseSchema } from '../database/types.js';
-import { extractionProgressDelta, incrementJobProgress } from '../ai/ai-progress.repository.js';
-import { finalizeAiJob } from '../ai/standardization-finalizer.js';
 import { PgNotifications } from '../database/pg-notifications.js';
-import { readAiConcurrency } from '../ai/ai-concurrency.js';
-import { currentExecutionPipeline } from '../ai/pipeline-versions.js';
 import { readCrawlerConfig } from '../config/env.js';
-import { readAiStandardizationFeatures } from '../ai/ai-standardization-features.js';
 import { claimAssistantTurns, completeAssistantTurn, failAssistantTurn, heartbeatAssistantTurn } from './assistant-queue.js';
-import { protocolRepairFeedback } from '../ai/protocol-repair.js';
 import { canonicalPlatformHost } from '#source-hosts';
 import type { PlatformAdapter } from '../platforms/index.js';
 import { cancelledFetch } from '../crawler/crawl-report.js';
@@ -32,10 +26,9 @@ export interface FetchPolicy {
 
 export const QUEUE_TABLES = {
   fetch_run: 'fetch_runs',
-  ai_batch: 'ai_job_batches',
   assistant_turn: 'assistant_turns',
 } as const;
-export type QueueKind = keyof typeof QUEUE_TABLES;
+export type QueueKind = keyof typeof QUEUE_TABLES | 'ai_batch';
 
 /** Stable queue names used by the worker resource budget. */
 export type QueueName = 'fetch' | 'ai_standardization' | 'assistant';
@@ -126,24 +119,6 @@ function fetchHost(url: string): string {
   catch { return ''; }
 }
 
-function activeStandardizationBatch(windowSize: number) { return sql`exists (
-  select 1 from ai_jobs j
-  where j.id = q.job_id
-    and (${readAiStandardizationFeatures().tagExtractionEnabled} or j.job_type <> 'tag_extraction')
-    and ${currentExecutionPipeline()}
-    and j.status not in ('paused','cancelled','failed','succeeded')
-    and not j.pause_requested and not j.cancel_requested
-    and q.batch_index < coalesce((
-      select min(w.batch_index) from ai_job_batches w
-      where w.job_id = q.job_id and w.round = q.round
-        and w.step <> 'done' and w.status not in ('failed','cancelled')
-    ), q.batch_index) + ${windowSize}
-    and (
-      q.step = 'prepare' or q.step = 'publish'
-      or (q.step = 'request' and q.request_budget_used < q.request_budget_limit and q.unknown_requests = 0)
-    )
-)`; }
-
 export function classifyRetryClass(error: string): string {
   const value = error.toLowerCase();
   const transientProviderFailure =
@@ -185,53 +160,21 @@ export class JobsRepository {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('limit must be positive');
     if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0) throw new Error('leaseMs must be positive');
     if (queue === 'assistant') return claimAssistantTurns(this.database, workerId, limit, leaseMs);
-    const table = queue === 'fetch' ? 'fetch_runs' : 'ai_job_batches';
-    const windowSize = queue === 'ai_standardization' ? readAiConcurrency() : 0;
-    const parentFilter = queue === 'ai_standardization'
-      ? sql`and ${activeStandardizationBatch(windowSize)}`
-      : sql``;
-    const batchPriority = sql`case when q.step = 'publish' or q.reference_snapshot->>'reviewStage' = 'review' then 0 else 1 end`;
-    const priority = queue === 'ai_standardization'
-      ? sql`coalesce((select j.priority from ai_jobs j where j.id = q.job_id), 50) desc, ${batchPriority}, `
-      : sql``;
-    const eligibleBatch = sql`q.job_id = j.id
-      and q.available_at <= now()
-      and (q.status = 'queued' or (q.status = 'running' and (q.lease_until is null or q.lease_until <= now())))
-      and ${activeStandardizationBatch(windowSize)}`;
-    if (queue === 'fetch') await this.fetchPolicy?.prepare?.(this.database);
-    const pausedHosts = queue === 'fetch' && this.fetchPolicy?.readPausedHosts
-      ? await this.fetchPolicy.readPausedHosts() : new Map<string, number>();
-    const claimTransaction = this.database.transaction();
-    return (queue === 'fetch' ? claimTransaction.setIsolationLevel('read committed') : claimTransaction).execute(async (transaction) => {
-      const fetchIds = queue === 'fetch' ? await fetchClaimIds(transaction, limit, pausedHosts, this.fetchAdmission, this.fetchPolicy) : [];
-      if (queue === 'fetch' && fetchIds.length === 0) return [];
-      const claimableJobIds = queue === 'ai_standardization'
-        ? (await sql<{ id: bigint }>`
-            select j.id from ai_jobs j
-            where exists (
-              select 1 from ai_job_batches q
-               where ${eligibleBatch}
-            )
-             order by j.priority desc,
-               (select min(${batchPriority}) from ai_job_batches q where ${eligibleBatch}),
-               j.id asc
-            for update skip locked
-            limit ${limit}
-          `.execute(transaction)).rows.map(row => row.id)
-        : [];
-      if (queue === 'ai_standardization' && claimableJobIds.length === 0) return [];
-      const parentConstraint = queue === 'ai_standardization'
-        ? sql`and q.job_id in (${sql.join(claimableJobIds)})`
-        : sql`and q.id in (${sql.join(fetchIds)})`;
+    if (queue !== 'fetch') throw new Error('AI requires Redis');
+    const table = 'fetch_runs';
+    await this.fetchPolicy?.prepare?.(this.database);
+    const pausedHosts = await this.fetchPolicy?.readPausedHosts?.() ?? new Map<string, number>();
+    return this.database.transaction().setIsolationLevel('read committed').execute(async transaction => {
+      const fetchIds = await fetchClaimIds(transaction, limit, pausedHosts, this.fetchAdmission, this.fetchPolicy);
+      if (!fetchIds.length) return [];
       const result = await sql<Record<string, unknown>>`
       with due as (
         select q.id
         from ${sql.raw(table)} q
         where q.available_at <= now()
           and (q.status = 'queued' or (q.status = 'running' and (q.lease_until is null or q.lease_until <= now())))
-          ${parentFilter}
-          ${parentConstraint}
-        order by ${priority} q.available_at asc, q.id asc
+          and q.id in (${sql.join(fetchIds)})
+        order by q.available_at asc, q.id asc
         for update skip locked
         limit ${limit}
       )
@@ -241,29 +184,16 @@ export class JobsRepository {
           claim_token = md5(random()::text || clock_timestamp()::text),
           attempts = q.attempts + 1, available_at = now()
           , started_at = coalesce(q.started_at, now()), finished_at = null
-          ${queue === 'fetch' ? sql`, crawl_metrics = case when q.status = 'running' then
+          , crawl_metrics = case when q.status = 'running' then
             coalesce(q.crawl_metrics, '{"version":1}'::jsonb) || jsonb_build_object('leaseFailures',
               coalesce((q.crawl_metrics->>'leaseFailures')::integer, 0) + 1)
-            else q.crawl_metrics end` : sql``}
+            else q.crawl_metrics end
       from due
       where q.id = due.id
-      returning q.* ${queue === 'ai_standardization' ? sql`, (select j.job_type from ai_jobs j where j.id = q.job_id) as job_type` : sql``}
+      returning q.*
     `.execute(transaction);
-      if (queue === 'ai_standardization' && result.rows.length) {
-        const byJob = new Map<string, { id: bigint; count: number }>();
-        for (const row of result.rows) {
-          const id = row.job_id as bigint;
-          const current = byJob.get(id.toString()) ?? { id, count: 0 };
-          current.count += Number(row.product_count ?? 0);
-          byJob.set(id.toString(), current);
-        }
-        for (const parent of byJob.values()) {
-          await transaction.updateTable('ai_jobs').set({ status: 'running', finished_at: null, request_window_size: windowSize }).where('id', '=', parent.id).execute();
-          await incrementJobProgress(transaction, { jobId: parent.id, ...extractionProgressDelta('claimed', parent.count) });
-        }
-      }
       return result.rows.map((row) => ({
-        kind: queue === 'fetch' ? 'fetch_run' : 'ai_batch',
+        kind: 'fetch_run',
         id: row.id as bigint,
         attempts: row.attempts as bigint,
         claimed_by: row.claimed_by as string,
@@ -292,6 +222,7 @@ export class JobsRepository {
   }
 
   async queueDepth(kind: QueueKind): Promise<number> {
+    if (kind === 'ai_batch') throw new Error('AI requires Redis');
     const table = QUEUE_TABLES[kind];
     const result = await sql<{ count: bigint }>`
       select count(*)::bigint as count
@@ -301,9 +232,6 @@ export class JobsRepository {
           q.status = 'queued'
           or (q.status = 'running' and (q.lease_until is null or q.lease_until <= now()))
         )
-        ${
-          kind === 'ai_batch' ? sql`and ${activeStandardizationBatch(readAiConcurrency())}` : sql``
-        }
     `.execute(this.database);
     return Number(result.rows[0]?.count ?? 0n);
   }
@@ -331,6 +259,7 @@ export class JobsRepository {
   }
 
   async heartbeat(kind: QueueKind, id: bigint, workerId: string, leaseMs = 30_000, claimToken?: string): Promise<void> {
+    if (kind === 'ai_batch') throw new Error('AI requires Redis');
     if (!Number.isFinite(leaseMs) || leaseMs <= 0) throw new Error('leaseMs must be positive');
     if (kind === 'assistant_turn') return heartbeatAssistantTurn(this.database, id, workerId, leaseMs, claimToken);
     const result = await sql`
@@ -344,7 +273,7 @@ export class JobsRepository {
 
   async complete(kind: QueueKind, id: bigint, workerId: string, claimToken?: string): Promise<void> {
     if (kind === 'assistant_turn') return completeAssistantTurn(this.database, id, workerId);
-    if (kind === 'ai_batch') return this.completeStandardizationBatch(id, workerId, claimToken);
+    if (kind === 'ai_batch') throw new Error('AI requires Redis');
     await this.database.transaction().execute(async (transaction) => {
       const result = await transaction.updateTable('fetch_runs')
         .set({ status: 'succeeded', claimed_by: null, lease_until: null, finished_at: sql`now()`, error: null })
@@ -357,40 +286,11 @@ export class JobsRepository {
     });
   }
 
-  private async completeStandardizationBatch(id: bigint, workerId: string, claimToken?: string): Promise<void> {
-    await this.database.transaction().execute(async tx => {
-      const located = await tx.selectFrom('ai_job_batches').select('job_id').where('id', '=', id).executeTakeFirstOrThrow();
-      await tx.selectFrom('ai_jobs').select('id')
-        .where('id', '=', located.job_id).forUpdate().executeTakeFirstOrThrow();
-      const batch = await tx.selectFrom('ai_job_batches').select(['status', 'step', 'claimed_by', 'claim_token', 'lease_until'])
-        .where('id', '=', id).forUpdate().executeTakeFirstOrThrow();
-      if (batch.status === 'succeeded' && batch.step === 'done') {
-        await finalizeAiJob(tx, located.job_id);
-        return;
-      }
-      // Preparation commits its own fenced completion; an older claim may finish after resume.
-      if (batch.step === 'prepare') return;
-      if (batch.status === 'queued' && (batch.step === 'publish' || batch.step === 'done')) return;
-      if (batch.status !== 'running' || batch.claimed_by !== workerId || !claimToken || batch.claim_token !== claimToken
-        || batch.lease_until === null || batch.lease_until <= new Date()) {
-        if (['failed', 'cancelled'].includes(batch.status)) return;
-        throw new Error('lease owner or lease expired');
-      }
-      if (batch.step === 'request') throw new Error('batch request must save a complete decision before completion');
-      if (batch.step === 'publish') {
-        await tx.updateTable('ai_job_batches').set({ status: 'queued', claimed_by: null, claim_token: null, lease_until: null, available_at: sql`now()` }).where('id', '=', id).execute();
-        return;
-      }
-      await tx.updateTable('ai_job_batches').set({ status: 'succeeded', claimed_by: null, claim_token: null, lease_until: null, finished_at: sql`now()`, error: null }).where('id', '=', id).execute();
-      await finalizeAiJob(tx, located.job_id);
-    });
-  }
-
   async fail(kind: QueueKind, id: bigint, workerId: string, error: string, options: FailOptions = {}): Promise<void> {
     if (kind === 'assistant_turn') return failAssistantTurn(this.database, id, workerId, error, options);
     const retry = options.retry ?? false;
     const backoffMs = Math.max(0, options.backoffMs ?? 0);
-    if (kind === 'ai_batch') return this.failStandardizationBatch(id, workerId, error, options, backoffMs);
+    if (kind === 'ai_batch') throw new Error('AI requires Redis');
     await this.database.transaction().execute(async (transaction) => {
       const result = await transaction.updateTable('fetch_runs')
         .set({
@@ -403,67 +303,6 @@ export class JobsRepository {
       if (result.numUpdatedRows === 1n) return;
       const row = await transaction.selectFrom('fetch_runs').select('status').where('id', '=', id).executeTakeFirst();
       if (!row || !['queued', 'succeeded', 'failed', 'cancelled'].includes(row.status)) throw new Error('lease owner or lease expired');
-    });
-  }
-
-  private async failStandardizationBatch(
-    id: bigint,
-    workerId: string,
-    error: string,
-    options: FailOptions,
-    backoffMs: number,
-  ): Promise<void> {
-    await this.database.transaction().execute(async tx => {
-      const located = await tx.selectFrom('ai_job_batches').select('job_id').where('id', '=', id).executeTakeFirstOrThrow();
-      await tx.selectFrom('ai_jobs').select('id').where('id', '=', located.job_id).forUpdate().executeTakeFirstOrThrow();
-      const batch = await tx.selectFrom('ai_job_batches').select([
-        'status', 'step', 'claimed_by', 'claim_token', 'lease_until', 'request_budget_used', 'request_budget_limit',
-        'confirmed_requests', 'unknown_requests', 'response_diagnostic',
-      ]).where('id', '=', id).forUpdate().executeTakeFirstOrThrow();
-      if (['succeeded', 'failed', 'cancelled'].includes(batch.status)) {
-        await finalizeAiJob(tx, located.job_id);
-        return;
-      }
-      if (batch.status === 'queued') return;
-      if (batch.status !== 'running' || batch.claimed_by !== workerId || !options.claimToken || batch.claim_token !== options.claimToken
-        || batch.lease_until === null || batch.lease_until <= new Date()) {
-        throw new Error('lease owner or lease expired');
-      }
-
-      const interrupted = options.retryClass === 'interrupted';
-      const completed = interrupted && batch.step === 'done';
-      // A worker shutdown is a local interruption, not a provider error.
-      // Only unpublished local work or a request not yet reserved can be
-      // requeued. Never turn an uncertain/confirmed send into another call.
-      const retryClass = interrupted
-        ? completed ? null
-          : batch.step === 'publish' || batch.request_budget_used === 0 ? 'local'
-          : batch.unknown_requests > 0 || batch.confirmed_requests < batch.request_budget_used ? 'request_outcome_unknown'
-          : 'result_not_saved'
-        : options.retryClass ?? 'provider_terminal';
-      const canRetryLocally = retryClass === 'local';
-      const canRetryProvider = retryClass === 'provider_transient'
-        && batch.step === 'request'
-        && batch.unknown_requests === 0
-        && batch.confirmed_requests === batch.request_budget_used
-        && batch.request_budget_used < batch.request_budget_limit;
-      const canRepairProtocol = retryClass === 'invalid_response' && protocolRepairFeedback(batch) !== undefined;
-      const retry = options.retry === true && (canRetryLocally || canRetryProvider || canRepairProtocol);
-      await tx.updateTable('ai_job_batches').set({
-        status: completed ? 'succeeded' : retry ? 'queued' : 'failed',
-        error: completed ? null : error,
-        error_source: retryClass,
-        retry_class: retryClass,
-        claimed_by: null,
-        claim_token: null,
-        lease_until: null,
-        available_at: sql`now() + (${retry ? backoffMs : 0} * interval '1 millisecond')`,
-        finished_at: retry ? null : sql`now()`,
-      }).where('id', '=', id).execute();
-      if (!retry && batch.step==='prepare') {
-        await tx.updateTable('ai_jobs').set({status:'failed',phase:'completed',error,finished_at:sql`now()`}).where('id','=',located.job_id).execute();
-        await incrementJobProgress(tx,{jobId:located.job_id});
-      } else if (!retry) await finalizeAiJob(tx, located.job_id);
     });
   }
 

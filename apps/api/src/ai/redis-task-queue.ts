@@ -1,12 +1,13 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Redis } from 'ioredis';
+import type { AiJobType } from '../database/types.js';
 import type { ClaimedJob, FailOptions, QueueKind, QueueName } from '../jobs/jobs.repository.js';
 import type { WorkerRuntimeService } from '../workers/worker-runtime.js';
 
 export async function connectTaskRedis(environment: NodeJS.ProcessEnv = process.env) {
   const url = environment.AI_TASK_REDIS_URL?.trim();
   if (!url || !/^rediss?:\/\//iu.test(url) || url === environment.REDIS_URL?.trim()) throw new Error('Dedicated AI_TASK_REDIS_URL required');
-  const client = new Redis(url, { lazyConnect: true, enableOfflineQueue: false, maxRetriesPerRequest: 1 });
+  const client = new Redis(url, { lazyConnect: true, enableOfflineQueue: false, maxRetriesPerRequest: 1, retryStrategy: () => null });
   try {
     await client.connect();
     for (const [name, expected] of [['appendonly', 'no'], ['save', ''], ['maxmemory-policy', 'noeviction']] as const) {
@@ -28,6 +29,7 @@ local now = clock[1]*1000 + math.floor(clock[2]/1000)
 local function task(id) return base..'task:'..id end
 local function schedule(id, delay)
   local key = task(id)
+  redis.call('HINCRBY', key, 'version', 1)
   redis.call('ZREM', timed, id)
   redis.call('HDEL', key, 'worker', 'token')
   if delay > 0 then
@@ -40,22 +42,38 @@ local function schedule(id, delay)
 end
 local function finish(id, status, reason)
   local key = task(id)
+  redis.call('HINCRBY', key, 'version', 1)
   redis.call('ZREM', ready, id)
   redis.call('ZREM', timed, id)
   redis.call('DEL', base..'active:'..redis.call('HGET', key, 'digest'))
-  redis.call('HDEL', key, 'worker', 'token', 'reserved', 'confirmed', 'payload', 'diagnostic')
+  for _, member in ipairs(cjson.decode(redis.call('HGET', key, 'members'))) do
+    redis.call('EXPIRE', base..'owner:'..member, 7*86400)
+  end
+  redis.call('ZREM', base..'live', id)
+  redis.call('ZADD', base..'history', now, id)
+  if status == 'failed' then redis.call('ZADD', base..'failed', now, id) end
+  redis.call('ZREMRANGEBYSCORE', base..'failed', '-inf', now-604800000)
+  redis.call('ZREMRANGEBYSCORE', base..'history', '-inf', now-604800000)
+  redis.call('HDEL', key, 'worker', 'token', 'reserved', 'confirmed', 'payload', 'diagnostic', 'members', 'digest')
   redis.call('HSET', key, 'status', status, 'finished', now, 'reason', reason)
   redis.call('EXPIRE', key, 7*86400)
 end`;
 
 const enqueue = common + `
-local id, digest, priority, delay, payload, budget = unpack(ARGV)
+local digest, priority, delay, payload, budget, metadata, members = unpack(ARGV)
 local active = base..'active:'..digest
 local existing = redis.call('GET', active)
 if existing then return existing end
+local id = string.format('%.0f%06d',now,redis.call('INCR',base..'counter')%500000)
 local key = task(id)
 if redis.call('EXISTS', key) == 1 then return redis.error_reply('Task ID collision') end
+for _, member in ipairs(cjson.decode(members)) do
+  if redis.call('EXISTS', base..'owner:'..member) == 1 then return false end
+end
+for _, member in ipairs(cjson.decode(members)) do redis.call('SET', base..'owner:'..member, id) end
+redis.call('ZADD', base..'live', now, id)
 redis.call('HSET', key, 'digest', digest, 'priority', priority, 'payload', payload, 'created', now,
+  'metadata', metadata, 'members', members,
   'step', 'request', 'attempts', 0, 'used', 0, 'budget', budget, 'requests', 0)
 redis.call('SET', active, id)
 schedule(id, tonumber(delay))
@@ -76,6 +94,7 @@ local result = {}
 for _, id in ipairs(redis.call('ZRANGE', ready, 0, tonumber(limit)-1)) do
   local key = task(id)
   local expiry = now + tonumber(lease)
+  redis.call('HINCRBY', key, 'version', 1)
   redis.call('ZREM', ready, id)
   redis.call('ZADD', timed, expiry, id)
   redis.call('HSET', key, 'status', 'running', 'worker', worker, 'token', token..id)
@@ -91,10 +110,12 @@ local key = task(id)
 local status = redis.call('HGET', key, 'status')
 if not status or redis.call('HEXISTS', key, 'finished') == 1 then return 0 end
 if action == 'cancel' then
+  if status == 'running' and redis.call('HGET', key, 'step') == 'publish' then return 0 end
   finish(id, 'cancelled', '')
   return 1
 elseif action == 'pause' then
   if status ~= 'queued' and status ~= 'delayed' then return 0 end
+  redis.call('HINCRBY', key, 'version', 1)
   redis.call('HSET', key, 'status', 'paused', 'due', redis.call('ZSCORE', timed, id) or now)
   redis.call('ZREM', ready, id)
   redis.call('ZREM', timed, id)
@@ -144,14 +165,54 @@ function integer(value: number, minimum = 0) {
   return String(value);
 }
 
+export interface TaskMetadata {
+  jobType: AiJobType;
+  productIds: string[];
+  model: string;
+  scopeShopId?: string;
+}
+
 export class RedisTaskQueue implements WorkerRuntimeService {
   constructor(private readonly redis: Redis, private readonly prefix = 'ai:tasks:') {}
 
-  async enqueue(payload: string, options: { priority?: number; delayMs?: number; budget?: number } = {}) {
-    const id = (randomBytes(8).readBigUInt64BE() & 0x7fffffffffffffffn) || 1n;
+  async enqueue(payload: string, options: { priority?: number; delayMs?: number; budget?: number; metadata?: TaskMetadata; members?: string[] } = {}) {
     const digest = createHash('sha256').update(payload).digest('hex');
-    return BigInt(await this.redis.eval(enqueue, 1, this.prefix, String(id), digest, integer(options.priority ?? 0),
-      integer(options.delayMs ?? 0), payload, integer(options.budget ?? 2, 1)) as string);
+    const result = await this.redis.eval(enqueue, 1, this.prefix, digest, integer(options.priority ?? 0),
+      integer(options.delayMs ?? 0), payload, integer(options.budget ?? 2, 1), JSON.stringify(options.metadata ?? null),
+      JSON.stringify(options.members ?? [])) as string | null;
+    if (!result) throw new Error('Task membership changed during planning');
+    return BigInt(result);
+  }
+
+  async available(members: string[]) {
+    const owners = members.length ? await this.redis.mget(...members.map(member => this.prefix + 'owner:' + member)) : [];
+    return new Set(members.filter((_member, index) => !owners[index]));
+  }
+
+  liveCount() { return this.redis.zcard(this.prefix + 'live'); }
+
+  async outstanding() {
+    const [ready, timed] = await Promise.all([this.queueDepth(), this.redis.zcard(this.prefix + 'timed')]);
+    return ready + timed;
+  }
+
+  async describe(id: bigint) {
+    const [metadata, status, reason, created, finished, requests, step, version] = await this.redis.hmget(`${this.prefix}task:${id}`,
+      'metadata', 'status', 'reason', 'created', 'finished', 'requests', 'step', 'version');
+    if (!metadata || metadata === 'null' || !status) return null;
+    return { ...JSON.parse(metadata) as TaskMetadata, id: String(id), status: status === 'delayed' ? 'queued' : status,
+      reason, createdAt: new Date(Number(created)), finishedAt: finished ? new Date(Number(finished)) : null,
+      requests: Number(requests), step, version: version! };
+  }
+
+  async *tasks(includeHistory = true) {
+    for (const index of ['live', includeHistory ? 'history' : 'failed']) {
+      for (let offset = 0; ; offset += 128) {
+        const ids = await this.redis.zrevrange(this.prefix + index, offset, offset + 127);
+        for (const task of await Promise.all(ids.map(id => this.describe(BigInt(id))))) if (task) yield task;
+        if (ids.length < 128) break;
+      }
+    }
   }
 
   async claimAvailable(queue: QueueName, worker: string, limit: number, lease = 30_000): Promise<ClaimedJob[]> {

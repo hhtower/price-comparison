@@ -1,9 +1,9 @@
 import { sql, type RawBuilder } from 'kysely';
-import { hasUncertainMemberRequest, unknownRequestReason } from './request-outcome.js';
-import { PIPELINE_VERSIONS, STANDARDIZATION_POLICY_VERSION, taskResultVersions, currentExecutionPipeline } from './pipeline-versions.js';
+import { unknownRequestReason } from './request-outcome.js';
+import { PIPELINE_VERSIONS, STANDARDIZATION_POLICY_VERSION, taskResultVersions } from './pipeline-versions.js';
 import type { EvidenceCitation } from './ai.schemas.js';
 import { API_RELAY_EXCLUSION_CODE } from '../standardization/catalog-exclusion.js';
-import { lostStandardizationResults, resultRequestError, standardizationResultSource } from './standardization-result-source.js';
+import { resultRequestError, standardizationResultSource } from './standardization-result-source.js';
 
 export const RETRYABLE_RESULT_REASONS = ['unmatched', 'request_outcome_unknown', 'invalid_response', 'provider_error', 'evidence_invalid', 'attribute_conflict', 'missing_id', 'result_not_saved'] as const;
 export const PROCESSING_REASON_CODES = [
@@ -23,7 +23,6 @@ export function productProcessingDisposition(reasonCode: unknown): 'review_requi
   if (RETRYABLE_RESULT_REASONS.some(reason => reason === reasonCode)) return 'retry_available';
   return 'pending';
 }
-
 export interface ProductProcessingState {
   reasonCode: string;
   reason?: string | null;
@@ -31,7 +30,6 @@ export interface ProductProcessingState {
   manualReason?: string | null;
   evidence?: EvidenceCitation[] | null;
 }
-
 export interface ProductProcessingSummary {
   reasonCode: string;
   processingDisposition: ReturnType<typeof productProcessingDisposition>;
@@ -86,7 +84,7 @@ function processingResults(product: string, details: boolean, scope?: RawBuilder
     : sql`left join product_ai_context input on input.job_id=result.job_id and input.product_id=result.product_id`;
   return sql`${scope ? sql`with scoped_results as materialized (
       select result.product_id,result.job_id,result.batch_id,result.content_version,result.fingerprint,result.status,result.reason_code
-      from ${standardizationResultSource(undefined, lostStandardizationResults(undefined, scope))} result
+      from product_identity_results result
       join ${scope} ${sql.id(product)} on ${field('id')}=result.product_id
     )` : sql``}
     select ${scope ? sql`distinct on (result.product_id)` : sql``}
@@ -119,7 +117,7 @@ function processingStateQuery<T>(product: string, details: boolean, joinedResult
           and r.content_version=${field('content_version')} and r.input_version=${field('content_version')}
           and r.fingerprint=${field('content_fingerprint')} and r.input_fingerprint=${field('content_fingerprint')}
           and r.input_revision=${field('standardization_revision')} then 'api_relay_excluded'
-        when r.job_id is null then case when ${activeStandardizationWork(product)} then 'in_progress' else 'not_processed' end
+        when r.job_id is null then 'not_processed'
         when r.content_version is distinct from ${field('content_version')} or r.input_version is distinct from ${field('content_version')}
           or r.fingerprint is distinct from ${field('content_fingerprint')} or r.input_fingerprint is distinct from ${field('content_fingerprint')}
           or r.input_revision is distinct from ${field('standardization_revision')} then 'source_changed'
@@ -135,7 +133,6 @@ function processingStateQuery<T>(product: string, details: boolean, joinedResult
     left join lateral(select action,evidence_known,content_version,content_fingerprint,reason
       from product_standardization_decisions where product_id=${field('id')} order by id desc limit 1) d on true
     ${joinedResult ? sql`` : sql`left join lateral(${processingResults(product, details)}) r on true`}
-    ${details ? sql`left join ai_job_batches b on b.id=r.batch_id` : sql``}
   )`;
 }
 
@@ -152,16 +149,7 @@ export function hasCurrentStandardizationResult(product = 'p') {
       and m.content_version = ${sql.ref(product + '.content_version')}
       and r.fingerprint = ${sql.ref(product + '.content_fingerprint')}
       and m.fingerprint = ${sql.ref(product + '.content_fingerprint')}
-      and m.standardization_revision = ${sql.ref(product + '.standardization_revision')})
-    or exists (select 1 from ai_job_input_members m join ai_jobs j on j.id=m.job_id
-      where m.product_id=${sql.ref(product + '.id')}
-        and j.job_type not in ('tag_extraction','membership_features','text_review')
-        and m.content_version=${sql.ref(product + '.content_version')}
-        and m.fingerprint=${sql.ref(product + '.content_fingerprint')}
-        and m.standardization_revision=${sql.ref(product + '.standardization_revision')}
-        and ${hasUncertainMemberRequest()}
-        and not exists(select 1 from ai_standardization_results saved
-          where saved.job_id=m.job_id and saved.product_id=m.product_id)))`;
+      and m.standardization_revision = ${sql.ref(product + '.standardization_revision')}))`;
 }
 
 export function hasPublishedAssignment(product = 'p') {
@@ -199,20 +187,3 @@ export function hasCurrentRelayExclusion(product = 'p') {
       and m.standardization_revision = ${sql.ref(product + '.standardization_revision')}
     order by r.job_id desc limit 1), false)`;
 }
-
-function activeStandardizationWork(product: string) {
-  const field = (name: string) => sql.ref(`${product}.${name}`);
-  return sql<boolean>`exists (select 1 from ai_job_input_members active
-  join ai_jobs j on j.id = active.job_id
-  where active.product_id = ${field('id')} and active.content_version = ${field('content_version')}
-    and active.fingerprint = ${field('content_fingerprint')}
-    and active.standardization_revision = ${field('standardization_revision')}
-    and ${currentExecutionPipeline()}
-    and j.status in ('queued', 'running', 'paused', 'ready') and not j.cancel_requested
-    and (active.status in ('queued', 'processing') or exists (
-      select 1 from ai_job_batches pending where pending.job_id = active.job_id
-        and pending.status in ('queued', 'running') and pending.step <> 'done'
-        and pending.product_ids @> jsonb_build_array(active.input_id::text))))`;
-}
-
-export const hasActiveStandardizationWork = activeStandardizationWork('p');

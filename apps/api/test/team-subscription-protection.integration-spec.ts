@@ -94,7 +94,7 @@ test('077 upgrades an installed 076, withdrawing only stale owner/seat snapshots
     const current = await db.selectFrom('products').selectAll().where('id', '=', row.product.id).executeTakeFirstOrThrow();
     assert.deepEqual(current.membership_features, withdrawn ? null : row.feature, `${row.tier}/${row.kind}/${row.version}`);
     assert.deepEqual({ ...current, membership_features: null, updated_at: null },
-      { ...products.find(product => product.id === current.id), membership_features: null, updated_at: null });
+      { ...products.find(product => product.id === current.id), excluded_content_version: null, membership_features: null, updated_at: null });
     assert.equal((await db.selectFrom('catalog_membership_kinds').select('kind')
       .where('product_id', '=', row.product.id).executeTakeFirst())?.kind ?? null, stale ? null : row.kind);
     if (withdrawn) assert.ok((await sql`select standard_product_id from catalog_projection_changes
@@ -145,6 +145,8 @@ test('Team unknown display groups agree across live reads, cached totals, filter
         publication_state: 'published', assignment_source: 'ai' }).execute();
       const price = (index + 1) * 10;
       await db.insertInto('offers').values({ product_id: product.id, idempotency_key: randomUUID(), price: String(price),
+        settlement_price: String(price), settlement_total_amount: String(price), settlement_quantity: 1,
+        settlement_verified_at: new Date(), settlement_payment_method: 'test',
         stock_available: true, is_stale: false }).execute();
       await db.insertInto('product_tags').values({ product_id: product.id, name: 'duration', value: jsonb(index + 1) }).execute();
       await sql`insert into offer_price_history (product_id, standard_product_id, content_version, name, spec,

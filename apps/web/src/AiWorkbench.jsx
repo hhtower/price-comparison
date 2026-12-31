@@ -526,7 +526,6 @@ export default function AiWorkbench({ shops, onProductsChanged }) {
                 <Metric label="已暂停 / 待继续" value={queue.summary.paused} />
                 <Metric label="异常任务" value={queue.summary.attention} />
                 <Metric label="未处理商品" value={queue.summary.pendingProducts} />
-                <Metric label="待建任务商品" value={queue.summary.pendingEvents} />
               </dl> : <p>{queueError ? '队列数据暂不可用，请刷新重试。' : '正在读取全局队列…'}</p>}
             </section>
             {!historyOpen ? taskOverview : null}

@@ -1,3 +1,4 @@
+import { seedEvidence } from './standardization-review-fixture.js';
 import { withMembershipSource } from './membership-fixture.js';
 import { MEMBERSHIP_GROUPS } from '@price-comparison/catalog/membership-policy';
 import assert from 'node:assert/strict';
@@ -44,7 +45,7 @@ before(async () => {
   db = new Kysely<DatabaseSchema>({ dialect: new PostgresDialect({ pool: createPostgresPool({
     ...process.env, DATABASE_URL: connectionString, PG_SCHEMA: schema,
   }) }), log: event => { if (event.level === 'query' && event.query.sql.includes('with eligible_products')) lastQuery = event.query; } });
-  const { error } = await new Migrator({ db, provider: migrationProvider, migrationTableSchema: schema }).migrateToLatest();
+  const { error } = await new Migrator({ db, provider: migrationProvider, migrationTableSchema: schema }).migrateTo('114_admin_security_20261231');
   if (error) throw error;
   history = new PriceHistoryRepository(db, { now: () => now, ttlMs: 8100000 });
 });
@@ -219,6 +220,15 @@ test('order warnings migrate existing offers and roll back without deleting sour
   await migration.up(database);
   await db.updateTable('products').set({ source_description: '', content_version: 2n, deleted_at: null, deletion_source: null }).where('id', '=', product).execute();
   assert.deepEqual(await points(String(product)), []);
+});
+
+test('the task cutover preserves existing history and order warning enforcement', async () => {
+  await quote();
+  const before = await points();
+  assert.ifError((await new Migrator({ db, provider: migrationProvider, migrationTableSchema: schema }).migrateToLatest()).error);
+  assert.deepEqual(await points(), before);
+  await db.updateTable('products').set({ source_description: '请勿下单' }).where('id', '=', product).execute();
+  assert.deepEqual(await points(), []);
 });
 
 test('one statement publishes one batch of verified history, excluding cached and unavailable rows', async () => {
@@ -428,15 +438,7 @@ test('history scopes separate membership daily minima and include only failed AI
     policyVersion: 'stale' } as unknown as JsonValue) }).where('id', '=', staleId).execute();
   await quote(staleId, '3.00', '2026-10-14T10:00:00Z');
   assert.deepEqual((await history.get(String(standard), undefined, 'CNY', { membershipKinds: ['unclassified'] })).points, []);
-  const featureJob = await db.insertInto('ai_jobs').values({ status: 'failed', total: 2n, model: 'test', job_type: 'membership_features' })
-    .returning('id').executeTakeFirstOrThrow();
-  await sql`insert into ai_job_inputs (job_id, input_id, fingerprint, payload)
-    select ${featureJob.id}, id, content_fingerprint, '{}'::jsonb from products where id in (${product}, ${staleId})`.execute(db);
-  await sql`insert into ai_job_input_members (job_id, input_id, product_id, content_version, fingerprint,
-    standardization_revision, payload, status)
-    select ${featureJob.id}, p.id, p.id, p.content_version, p.content_fingerprint, p.standardization_revision,
-      jsonb_build_object('shopSource', jsonb_build_object('url', sh.url, 'protocol', sh.protocol, 'platform', sh.platform)), 'unclassified'
-    from products p join shops sh on sh.id = p.shop_id where p.id in (${product}, ${staleId})`.execute(db);
+  const featureJob = await seedEvidence(db, [product, staleId], 'unclassified', 'membership_features');
   const dollars = await addProduct('dollar-account');
   const dollarProduct = await db.selectFrom('products').selectAll().where('id', '=', dollars).executeTakeFirstOrThrow();
   await db.updateTable('products').set({ membership_features: jsonb(buildMembershipFeatures([], await withMembershipSource(db, dollarProduct), [], 'account') as unknown as JsonValue) })
@@ -461,11 +463,11 @@ test('history scopes separate membership daily minima and include only failed AI
   assert.deepEqual(await prices({ membershipKind: 'unclassified', newcomer: true }), [['2026-10-13', '2.00'], ['2026-10-14', '3.00']]);
   assert.deepEqual(await prices({ membershipKind: ['account', 'unclassified'] }), [['2026-10-13', '2.00'], ['2026-10-14', '3.00']]);
   for (const status of ['queued', 'processing', 'cancelled', 'classified'] as const) {
-    await db.updateTable('ai_job_input_members').set({ status }).where('job_id', '=', featureJob.id).execute();
+    await sql`update product_ai_evidence set status=${status} where job_id=${featureJob.id}`.execute(db);
     assert.deepEqual(await prices({ membershipKind: 'unclassified' }), [], status);
     assert.deepEqual(await prices({ membershipKind: ['account', 'unclassified'] }), [['2026-10-13', '40.00'], ['2026-10-14', '39']], status);
   }
-  await db.updateTable('ai_job_input_members').set({ status: 'failed' }).where('job_id', '=', featureJob.id).execute();
+  await sql`update product_ai_evidence set status='failed' where job_id=${featureJob.id}`.execute(db);
   assert.deepEqual(await prices({ membershipKind: 'unclassified' }), [['2026-10-13', '2.00'], ['2026-10-14', '3.00']]);
   assert.deepEqual(await prices({}), [['2026-10-13', '2.00'], ['2026-10-14', '3.00']]);
   assert.equal((await db.selectFrom('products').select('membership_features').where('id', '=', product).executeTakeFirstOrThrow()).membership_features, null);

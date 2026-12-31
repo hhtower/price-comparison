@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler,
-  type CompiledQuery, type DatabaseConnection, type QueryResult } from 'kysely';
-import { createAiWorker, createOpenAiModelCall } from '../src/ai/ai.worker.js';
+import { createOpenAiModelCall } from '../src/ai/ai.worker.js';
 import { parseStandardizationProtocolResponse } from '../src/ai/ai.schemas.js';
-import { JobsRepository, type ClaimedJob } from '../src/jobs/jobs.repository.js';
-import type { DatabaseSchema } from '../src/database/types.js';
+import { type ClaimedJob } from '../src/jobs/jobs.repository.js';
 
 const environment = { AI_BASE_URL: 'https://mock.invalid/v1', AI_API_KEY: 'mock', AI_MODEL: 'mock', AI_TIMEOUT_MS: '1000' };
 const proposal = { id: '11', standardProductId: '91', nullReason: null, evidence: [{ path: 'name', quote: 'Catalog Plus' }] };
@@ -170,67 +167,6 @@ test('diagnostic feedback participates in the exact request size check before a 
   assert.equal(calls, 0);
 });
 
-test('shared runtime repairs on the next claim and checkpoints only the complete valid response', async () => {
-  let row = batch();
-  let pending: ClaimedJob | null = claim(row);
-  const events: string[] = [];
-  const bodies: any[] = [];
-  let settle!: () => void;
-  let settled = new Promise<void>(resolve => { settle = resolve; });
-  const repository = {
-    prepareBatch: async () => {},
-    getBatchRequest: async () => request,
-    reserveBatchRequest: async () => {
-      assert.ok(row.request_budget_used < row.request_budget_limit);
-      assert.equal(row.unknown_requests, 0);
-      row.request_budget_used++;
-      events.push('reserve');
-      return 'reserved';
-    },
-    recordBatchRequestOutcome: async (_id: bigint, outcome: string, metadata: any) => {
-      assert.equal(outcome, 'confirmed');
-      row.confirmed_requests++;
-      row = { ...row, response_diagnostic: metadata.responseDiagnostic };
-      events.push('audit');
-    },
-    persistBatchDecision: async (_job: bigint, _id: bigint, result: any) => {
-      assert.equal(result.items[0].review.approved, true);
-      row.confirmed_requests++;
-      events.push('checkpoint');
-    },
-  };
-  const call = createOpenAiModelCall(repository as never, environment, async (_url, init) => {
-    bodies.push(JSON.parse(String(init?.body)));
-    events.push('send');
-    return streamed(bodies.length === 1 ? '{"items":true}' : JSON.stringify({ items: [vote] }));
-  });
-  const worker = createAiWorker({
-    claimNext: async () => { const result = pending; pending = null; return result; },
-    heartbeat: async () => {}, requeue: async () => assert.fail('unexpected interruption'),
-    complete: async () => { events.push('complete'); },
-    fail: async (_kind: string, _id: bigint, _owner: string, _message: string, options: any) => {
-      assert.equal(options.retry, true);
-      assert.equal(options.retryClass, 'invalid_response');
-      row = { ...row, error_source: options.retryClass };
-      pending = claim({ ...row, attempts: 2n });
-      events.push('queued');
-    },
-    onSettled: () => settle(),
-  } as never, { repository: repository as never, modelCall: call, maxRetries: 0 });
-  try {
-    await worker.runOnce();
-    await settled;
-    assert.deepEqual(events, ['reserve', 'send', 'audit', 'queued']);
-    settled = new Promise<void>(resolve => { settle = resolve; });
-    await worker.runOnce();
-    await settled;
-    assert.deepEqual(events, ['reserve', 'send', 'audit', 'queued', 'reserve', 'send', 'checkpoint', 'complete']);
-    assert.equal(row.request_budget_used, 2);
-    assert.equal(row.confirmed_requests, 2);
-    assert.match(bodies[1].messages[2].content, /items_type_invalid/);
-  } finally { await worker.stop(); }
-});
-
 test('stream truncation, unknown outcomes and cancellation never become protocol repair even with spare budget', async () => {
   const prior = await failedResponse('{"items":true}');
   for (const repair of [false, true]) {
@@ -263,94 +199,5 @@ test('stream truncation, unknown outcomes and cancellation never become protocol
         return true;
       });
     }
-  }
-});
-
-test('audit failure and result persistence failure never request another model call', async () => {
-  for (const scenario of ['audit', 'persistence'] as const) {
-    let pending: ClaimedJob | null = claim();
-    let sends = 0;
-    const failures: any[] = [];
-    let settle!: () => void;
-    const settled = new Promise<void>(resolve => { settle = resolve; });
-    const repository = {
-      prepareBatch: async () => {}, getBatchRequest: async () => request,
-      reserveBatchRequest: async () => 'reserved',
-      recordBatchRequestOutcome: async () => { throw new Error('response audit unavailable'); },
-      persistBatchDecision: async () => { throw new Error('checkpoint unavailable'); },
-    };
-    const call = createOpenAiModelCall(repository as never, environment, async () => {
-      sends++;
-      return streamed(scenario === 'audit' ? '{"items":true}' : JSON.stringify({ items: [vote] }));
-    });
-    const worker = createAiWorker({
-      claimNext: async () => { const result = pending; pending = null; return result; },
-      heartbeat: async () => {}, requeue: async () => assert.fail('unexpected requeue'),
-      complete: async () => assert.fail('unexpected success'),
-      fail: async (_kind: string, _id: bigint, _owner: string, _message: string, options: unknown) => { failures.push(options); },
-      onSettled: () => settle(),
-    } as never, { repository: repository as never, modelCall: call });
-    try {
-      await worker.runOnce(); await settled;
-      assert.equal(sends, 1);
-      assert.equal(failures.length, 1);
-      assert.equal(failures[0].retry, false);
-      assert.equal(failures[0].retryClass, scenario === 'audit' ? 'invalid_response' : 'result_not_saved');
-    } finally { await worker.stop(); }
-  }
-});
-
-function queueFixture(row: ReturnType<typeof batch>) {
-  const queries: CompiledQuery[] = [];
-  class Driver extends DummyDriver {
-    async acquireConnection(): Promise<DatabaseConnection> {
-      return {
-        async executeQuery<R>(query: CompiledQuery): Promise<QueryResult<R>> {
-          queries.push(query);
-          const rows = query.sql.startsWith('select')
-            ? [query.sql.includes('from "ai_jobs"') ? { id: 3n, status: 'paused', pause_requested: true } : row] : [];
-          return { rows: rows as R[], numAffectedRows: 1n };
-        },
-        async *streamQuery<R>(): AsyncIterableIterator<QueryResult<R>> { throw new Error('unexpected stream'); },
-      };
-    }
-  }
-  const db = new Kysely<DatabaseSchema>({ dialect: {
-    createAdapter: () => new PostgresAdapter(), createDriver: () => new Driver(),
-    createIntrospector: database => new PostgresIntrospector(database), createQueryCompiler: () => new PostgresQueryCompiler(),
-  } });
-  return { db, queries, repository: new JobsRepository(db) };
-}
-
-test('queue repair admission requires confirmed accounting, safe diagnostics, spare budget and current lease', async () => {
-  const failure = await failedResponse('{"items":true}');
-  const base = { request_budget_used: 1, confirmed_requests: 1, response_diagnostic: failure.responseMetadata.responseDiagnostic };
-  for (const scenario of [
-    { overrides: {}, retry: true },
-    { overrides: { request_budget_limit: 1 }, retry: false },
-    { overrides: { confirmed_requests: 0 }, retry: false },
-    { overrides: { unknown_requests: 1 }, retry: false },
-    { overrides: { response_diagnostic: null }, retry: false },
-    { overrides: { step: 'publish' }, retry: false },
-    { overrides: { response_diagnostic: { ...failure.responseMetadata.responseDiagnostic, finishReason: 'length' } }, retry: false },
-    { overrides: { claim_token: 'other' }, stale: true },
-    { overrides: { lease_until: new Date(0) }, stale: true },
-  ]) {
-    const { db, repository, queries } = queueFixture(batch({ ...base, ...scenario.overrides }));
-    try {
-      const transition = repository.fail('ai_batch', 7n, 'worker', 'invalid items', {
-        retry: true, retryClass: 'invalid_response', claimToken: 'claim', backoffMs: 5,
-      });
-      if (scenario.stale) {
-        await assert.rejects(transition, /lease/);
-        assert.equal(queries.some(query => query.sql.startsWith('update')), false);
-      } else {
-        await transition;
-        const update = queries.find(query => query.sql.startsWith('update "ai_job_batches"'))!;
-        const status = /"status" = \$(\d+)/.exec(update.sql)!;
-        assert.equal(update.parameters[Number(status[1]) - 1], scenario.retry ? 'queued' : 'failed');
-        assert.doesNotMatch(update.sql, /request_budget_|confirmed_requests|unknown_requests/);
-      }
-    } finally { await db.destroy(); }
   }
 });

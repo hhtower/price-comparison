@@ -12,10 +12,7 @@ export async function main(): Promise<void> {
   const context = await NestFactory.createApplicationContext(AppModule);
   const worker = context.get(StandardizationWorker);
   const controller = new AbortController();
-  const shutdown = async () => {
-    controller.abort();
-    await context.close();
-  };
+  const shutdown = () => controller.abort();
   process.once('SIGINT', () => void shutdown());
   process.once('SIGTERM', () => void shutdown());
   try {

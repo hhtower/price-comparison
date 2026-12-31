@@ -1,3 +1,4 @@
+import { seedEvidence } from './standardization-review-fixture.js';
 import { withMembershipSource } from './membership-fixture.js';
 import { tagRows } from './tag-fixtures.js';
 import assert from 'node:assert/strict';
@@ -10,7 +11,6 @@ import { migrationProvider } from '../scripts/migrate.js';
 import { rebaseProductFingerprints } from '../scripts/rebase-product-fingerprints.js';
 import { jsonb, type DatabaseSchema, type JsonValue } from '../src/database/types.js';
 import { productContentFingerprint } from '../src/standardization/fingerprint.js';
-import { buildExtractionPayload } from '../src/ai/adaptive-batching.js';
 import { buildMembershipFeatures, readCurrentMembershipFeatures } from '../src/standardization/membership-classification.js';
 import { DISCLOSURE_KEYS, CONSISTENCY_KEYS, TEXT_REVIEW_VERSION, projectShopText } from '../src/shops/shop-text-review.js';
 
@@ -35,7 +35,7 @@ async function withDatabase(run: (db: Kysely<DatabaseSchema>, schema: string) =>
   } finally { await db.destroy(); await admin.query(`drop schema "${schema}" cascade`); }
 }
 
-async function seed(db: Kysely<DatabaseSchema>, options: { stale?: boolean; pending?: boolean; sourceName?: string } = {}) {
+async function seed(db: Kysely<DatabaseSchema>, options: { stale?: boolean; sourceName?: string } = {}) {
   const name = 'ChatGPT Plus', description = '充值自己的账号,质保订阅30天';
   const sourceName = options.sourceName ?? name;
   const source = { url: 'https://fixture.invalid/shop', protocol: null, platform: 'fixture' };
@@ -61,53 +61,31 @@ async function seed(db: Kysely<DatabaseSchema>, options: { stale?: boolean; pend
     evidence_known: false, source: 'direct_sql', reason: 'preserve manual protection' }).returning('id').executeTakeFirstOrThrow();
   const standard = await db.insertInto('standard_products').values({ name, canonical_family: 'openai', canonical_product: 'chatgpt',
     canonical_tier: 'plus', verification_state: 'verified', standard_key: randomUUID() }).returning('id').executeTakeFirstOrThrow();
-  const jobs: bigint[] = [];
-  for (const jobType of ['manual_full', 'tag_extraction', 'membership_features'] as const) {
-    const job = await db.insertInto('ai_jobs').values({ model: 'fixture', job_type: jobType, total: 1n, processed: 1n,
-      status: options.pending ? 'paused' : 'succeeded', phase: options.pending ? 'standardizing' : 'completed' }).returning('id').executeTakeFirstOrThrow();
-    jobs.push(job.id);
-    const payload = { ...legacyPayload, id: String(p.id), shopSource: source,
-      ...(options.pending ? { sourceData: { evidence: description, merchant_attribute: 'excluded claim' } } : {}) };
-    await db.insertInto('ai_job_inputs').values({ job_id: job.id, input_id: p.id, fingerprint: old, content_version: p.content_version,
-      payload: jsonb(payload), status: options.pending ? 'queued' : 'succeeded', manual_decision_id: manual.id,
-      previous_decision: jsonb({ fingerprint: old, contentVersion: '5', scope: 'historical_evidence_only' }) }).execute();
-    await db.insertInto('ai_job_input_members').values({ job_id: job.id, input_id: p.id, product_id: p.id,
-      fingerprint: old, content_version: p.content_version, standardization_revision: p.standardization_revision, payload: jsonb(payload),
-      status: options.pending ? 'queued' : 'classified', output: options.pending ? null : jsonb({ outcome: 'updated', acceptedTags: [fact],
-        versions: { fingerprint: old, contentVersion: '5', revision: '9', pipeline: {} } }) }).execute();
-    if (jobType === 'manual_full') {
-      await db.insertInto('ai_standardization_results').values({ job_id: job.id, input_id: p.id, product_id: p.id,
-        content_version: p.content_version, fingerprint: old, status: 'classified', standard_product_id: standard.id,
-        reason: 'reviewed', decision: jsonb({ status: 'classified', review: { approved: true }, evidence: [{ path: 'name', quote: name }] }) }).execute();
-      await db.insertInto('ai_standardization_executions').values({ job_id: job.id, input_id: p.id, product_id: p.id,
-        content_version: p.content_version, fingerprint: old, snapshot: jsonb(payload), status: options.pending ? 'registered' : 'completed' }).execute();
-    }
-  }
+  const origin = await seedEvidence(db, [p.id], 'classified');
+  await db.insertInto('product_identity_results').values({ job_id: origin.id, product_id: p.id, input_id: p.id,
+    content_version: p.content_version, fingerprint: old, status: 'classified', standard_product_id: standard.id,
+    reason: 'reviewed', tags: jsonb([]), evidence: jsonb([]), decision: jsonb({}), current_assignment_preserved: false,
+    published_at: new Date(), created_at: new Date() }).execute();
   await db.insertInto('standard_product_members').values({ product_id: p.id, standard_product_id: standard.id,
-    assignment_source: 'ai', decision_version: jobs[0]! }).execute();
+    assignment_source: 'ai', decision_version: origin.id }).execute();
   await db.insertInto('product_tags').values(tagRows({ product_id: p.id, name: fact.name, value: fact.value })).execute();
-  const event = await db.insertInto('product_change_events').values({ product_id: p.id, shop_id: shop.id,
+  await db.insertInto('product_change_events').values({ product_id: p.id, shop_id: shop.id,
     content_version: p.content_version, fingerprint: old, event_type: 'created',
     payload: jsonb({ sourceName, description, ...legacyPayload }) }).returning('id').executeTakeFirstOrThrow();
-  await db.insertInto('standardization_outbox').values({ product_id: p.id, event_id: event.id, fingerprint: old, status: 'succeeded' }).execute();
   await db.insertInto('fetch_runs').values({ shop_id: shop.id, status: 'succeeded', started_at: new Date(), task_type: 'settlement',
     settlement_payload: jsonb({ source, products: [{ productId: String(p.id), contentVersion: '5', fingerprint: old, price: '10', capturedAt: 'fixture', verifiedAt: null },
       { productId: String(p.id), contentVersion: '4', fingerprint: old, price: '9', capturedAt: 'old', verifiedAt: null }] }) }).execute();
-  return { p, old, next, features, jobs, manual, textReview };
+  return { p, old, next, features, manual, textReview };
 }
 
 async function snapshot(db: Kysely<DatabaseSchema>) {
   return { products: await db.selectFrom('products').selectAll().orderBy('id').execute(),
-    inputs: await db.selectFrom('ai_job_inputs').selectAll().orderBy('job_id').execute(),
-    members: await db.selectFrom('ai_job_input_members').selectAll().orderBy('job_id').execute(),
-    jobs: await db.selectFrom('ai_jobs').selectAll().orderBy('id').execute(),
-    results: await db.selectFrom('ai_standardization_results').selectAll().execute(),
-    executions: await db.selectFrom('ai_standardization_executions').selectAll().execute(),
+    members: await db.selectFrom('product_ai_context').selectAll().execute(),
+    results: await db.selectFrom('product_identity_results').selectAll().execute(),
     manual: await db.selectFrom('product_standardization_decisions').selectAll().execute(),
     memberships: await db.selectFrom('standard_product_members').selectAll().execute(),
     tags: await db.selectFrom('product_tags').selectAll().execute(),
     events: await db.selectFrom('product_change_events').selectAll().execute(),
-    outbox: await db.selectFrom('standardization_outbox').selectAll().execute(),
     fetch: await db.selectFrom('fetch_runs').selectAll().execute(),
     cache: await db.selectFrom('catalog_cache_versions').selectAll().execute() };
 }
@@ -127,12 +105,12 @@ test('dry-run and apply preserve completed standard/tag/feature results, manual 
     const expected = { ...fixture.features, fingerprint: fixture.next } as unknown as Record<string, JsonValue>;
     delete expected.evidenceKey;
     assert.deepEqual(p.membership_features, expected); assert.ok(readCurrentMembershipFeatures(p.membership_features, await withMembershipSource(db, p)));
-    assert.deepEqual(after.jobs, before.jobs); assert.deepEqual(after.tags, before.tags); assert.deepEqual(after.memberships, before.memberships);
-    for (const row of [...after.inputs, ...after.members, ...after.results, ...after.executions, ...after.events, ...after.outbox]) assert.equal(row.fingerprint, fixture.next);
+    assert.deepEqual(after.tags, before.tags); assert.deepEqual(after.memberships, before.memberships);
+    assert.deepEqual(after.results, before.results);
+    assert.deepEqual(after.members, before.members);
+    assert.ok(report.stale.some(item => item.reason === 'original_task_evidence_not_retained'));
+    for (const row of after.events) assert.equal(row.fingerprint, fixture.next);
     assert.equal(after.manual[0]!.content_fingerprint, fixture.next);
-    for (const row of after.inputs) assert.equal((row.previous_decision as Record<string, JsonValue>).fingerprint, fixture.next);
-    for (const row of after.members) assert.equal(((row.output as Record<string, JsonValue>).versions as Record<string, JsonValue>).fingerprint, fixture.next);
-    assert.deepEqual(after.members.map(r => r.payload), before.members.map(r => r.payload));
     const items = (after.fetch[0]!.settlement_payload as { products: { fingerprint: string }[] }).products;
     assert.equal(items[0]!.fingerprint, fixture.next); assert.equal(items[1]!.fingerprint, fixture.old);
     assert.equal((await rebaseProductFingerprints(db, { apply: true })).products, 0);
@@ -152,16 +130,6 @@ test('old evidenceKey-only stale membership and stale text review stay invalid a
   });
 });
 
-test('incompatible current frozen active inputs block apply without changing data', async () => {
-  await withDatabase(async db => {
-    await seed(db, { pending: true }); const before = await snapshot(db);
-    const report = await rebaseProductFingerprints(db);
-    assert.ok(report.blocked.some(b => b.reason === 'active_task'));
-    await assert.rejects(rebaseProductFingerprints(db, { apply: true }), /active_task/);
-    assert.deepEqual(await snapshot(db), before);
-  });
-});
-
 test('failure after updates rolls back references, cache and disabled triggers', async () => {
   await withDatabase(async db => {
     await seed(db); const before = await snapshot(db);
@@ -175,86 +143,13 @@ test('failure after updates rolls back references, cache and disabled triggers',
   });
 });
 
-test('cancelled pending tasks stay frozen and unmapped while completed snapshots survive', async () => {
-  await withDatabase(async db => {
-    const f = await seed(db, { pending: true });
-    await db.updateTable('ai_jobs').set({ status: 'cancelled' }).execute();
-    await db.updateTable('ai_job_inputs').set({ status: 'cancelled' }).execute();
-    await db.updateTable('ai_job_input_members').set({ status: 'cancelled' }).execute();
-    await db.updateTable('ai_standardization_executions').set({ status: 'cancelled' }).execute();
-    const before = await snapshot(db);
-    await rebaseProductFingerprints(db, { apply: true });
-    const after = await snapshot(db);
-    assert.equal(after.products[0]!.content_fingerprint, f.next);
-    assert.deepEqual(after.inputs, before.inputs); assert.deepEqual(after.members, before.members);
-    assert.deepEqual(after.executions, before.executions); assert.deepEqual(after.results, before.results);
-    assert.deepEqual(after.jobs, before.jobs);
-  });
-});
-
-test('a live preparing job with no frozen member rows blocks apply', async () => {
-  await withDatabase(async db => {
-    await seed(db);
-    await db.insertInto('ai_jobs').values({ model: 'fixture', job_type: 'membership_features', total: 1n, status: 'queued', phase: 'preparing' }).execute();
-    const before = await snapshot(db);
-    await assert.rejects(rebaseProductFingerprints(db, { apply: true }), /active_task/);
-    assert.deepEqual(await snapshot(db), before);
-  });
-});
-
-test('same old hash may split by product; grouped input maps only its representative and older versions stay stale', async () => {
-  await withDatabase(async db => {
-    const f = await seed(db);
-    const { id: _id, text_review_key: _key, ...copy } = f.p;
-    const other = await db.insertInto('products').values({ ...copy, external_id: randomUUID(), source_data: jsonb({ evidence: f.p.source_description,
-      warranty_info: '额外质保条件' }), text_review: null, membership_features: null }).returningAll().executeTakeFirstOrThrow();
-    const next = productContentFingerprint({ name: other.source_name, description: other.source_description,
-      spec: other.spec, sourceCategory: other.source_category, sourceData: other.source_data });
-    assert.notEqual(next, f.next);
-    await db.insertInto('ai_job_input_members').values({ job_id: f.jobs[0]!, input_id: f.p.id, product_id: other.id,
-      fingerprint: f.old, content_version: 5n, standardization_revision: 9n,
-      payload: jsonb(buildExtractionPayload({ id: String(other.id), name: other.name, spec: other.spec, category: other.source_category,
-        sourceData: other.source_data })), status: 'unclassified' }).execute();
-    const staleJob = await db.insertInto('ai_jobs').values({ model: 'fixture', total: 1n, status: 'succeeded' }).returning('id').executeTakeFirstOrThrow();
-    await db.insertInto('ai_job_inputs').values({ job_id: staleJob.id, input_id: f.p.id, fingerprint: f.old, content_version: 4n,
-      payload: jsonb({ name: f.p.name }), status: 'succeeded' }).execute();
-    await db.insertInto('ai_job_input_members').values({ job_id: staleJob.id, input_id: f.p.id, product_id: f.p.id,
-      content_version: 4n, fingerprint: f.old, status: 'classified', standardization_revision: 8n }).execute();
-    await rebaseProductFingerprints(db, { apply: true });
-    const input = await db.selectFrom('ai_job_inputs').selectAll().where('job_id', '=', f.jobs[0]!).executeTakeFirstOrThrow();
-    const member = await db.selectFrom('ai_job_input_members').selectAll().where('job_id', '=', f.jobs[0]!).where('product_id', '=', other.id).executeTakeFirstOrThrow();
-    assert.equal(input.fingerprint, f.next); assert.equal(member.fingerprint, next);
-    const stale = await db.selectFrom('ai_job_input_members').selectAll().where('job_id', '=', staleJob.id).executeTakeFirstOrThrow();
-    assert.equal(stale.fingerprint, f.old); assert.equal(stale.content_version, 4n); assert.equal(stale.standardization_revision, 8n);
-  });
-});
-
-for (const kind of ['execution', 'outbox'] as const) test(`${kind} unique collision aborts without discarding history`, async () => {
-  await withDatabase(async db => {
-    const f = await seed(db);
-    if (kind === 'execution') {
-      await db.insertInto('ai_standardization_executions').values({ product_id: f.p.id, job_id: f.jobs[0]!, input_id: f.p.id,
-        content_version: 5n, fingerprint: f.next, snapshot: jsonb({ name: f.p.name }), status: 'completed' }).execute();
-    } else {
-      await db.updateTable('standardization_outbox').set({ status: 'queued' }).execute();
-      const old = await db.selectFrom('standardization_outbox').selectAll().executeTakeFirstOrThrow();
-      await db.insertInto('standardization_outbox').values({ product_id: old.product_id, event_id: old.event_id, fingerprint: f.next, status: 'queued' }).execute();
-    }
-    const before = await snapshot(db);
-    const preview = await rebaseProductFingerprints(db);
-    assert.ok(preview.blocked.some(b => b.reason === 'unique_fingerprint_conflict'));
-    await assert.rejects(rebaseProductFingerprints(db, { apply: true }), /unique_fingerprint_conflict/);
-    assert.deepEqual(await snapshot(db), before);
-  });
-});
-
 test('NOWAIT rejects concurrent writers and does not hold partial locks', async () => {
   await withDatabase(async (db, schema) => {
     await seed(db);
     const connection = await admin.connect();
     try {
       await connection.query('begin');
-      await connection.query(`lock table "${schema}".ai_jobs in row exclusive mode`);
+      await connection.query(`lock table "${schema}".product_ai_evidence in row exclusive mode`);
       await assert.rejects(rebaseProductFingerprints(db, { apply: true }), { code: '55P03' });
       await connection.query(`lock table "${schema}".products in access exclusive mode nowait`);
     } finally { await connection.query('rollback'); connection.release(); }
@@ -267,15 +162,13 @@ test('uncited warranty changes rebase current products while preserving old task
     const f = await seed(db);
     await sql`update products set source_data=source_data || '{"warranty_info":"no warranty"}'::jsonb where id=${f.p.id}`.execute(db);
     const preview = await rebaseProductFingerprints(db);
-    assert.ok(preview.stale.some(b => b.reason === 'completed_frozen_evidence_changed'));
+    assert.ok(preview.stale.some(b => b.reason === 'original_task_evidence_not_retained'));
     assert.deepEqual(preview.blocked, []);
     await rebaseProductFingerprints(db, { apply: true });
     const product = await db.selectFrom('products').selectAll().executeTakeFirstOrThrow();
-    const member = await db.selectFrom('ai_job_input_members').selectAll().where('status', '=', 'classified').executeTakeFirstOrThrow();
-    const execution = await db.selectFrom('ai_standardization_executions').selectAll().executeTakeFirstOrThrow();
+    const member = await db.selectFrom('product_ai_context').selectAll().executeTakeFirstOrThrow();
     assert.notEqual(product.content_fingerprint, f.old);
     assert.equal(member.fingerprint, f.old);
-    assert.equal(execution.fingerprint, f.old);
   });
 });
 
@@ -287,8 +180,8 @@ test('category, usage and merchant attributes outside the four-field hash do not
     const preview = await rebaseProductFingerprints(db);
     assert.deepEqual(preview.blocked, []);
     await rebaseProductFingerprints(db, { apply: true });
-    const rows = await db.selectFrom('ai_job_input_members').selectAll().execute();
-    assert.ok(rows.every(r => r.fingerprint === f.next && r.status === 'classified'));
+    const rows = await db.selectFrom('product_ai_context').selectAll().execute();
+    assert.equal(rows[0]!.fingerprint, f.old);
     const p = await db.selectFrom('products').selectAll().executeTakeFirstOrThrow();
     // It was already stale under the old evidenceKey check; removal must not resurrect it.
     assert.equal(readCurrentMembershipFeatures(p.membership_features, await withMembershipSource(db, p)), null);
@@ -310,7 +203,7 @@ for (const proof of [true, false]) test(`display title to original title require
       const report = await rebaseProductFingerprints(db, { apply: true });
       assert.equal(report.applied, true);
       const product = await db.selectFrom('products').selectAll().executeTakeFirstOrThrow();
-      const member = await db.selectFrom('ai_job_input_members').selectAll().where('status', '=', 'classified').executeTakeFirstOrThrow();
+      const member = await db.selectFrom('product_ai_context').selectAll().where('status', '=', 'classified').executeTakeFirstOrThrow();
       assert.equal(product.content_fingerprint, f.next);
       assert.equal(member.fingerprint, f.old);
     }

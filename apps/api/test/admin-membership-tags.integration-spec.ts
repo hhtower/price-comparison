@@ -99,7 +99,7 @@ for (const [operation, edit] of Object.entries(edits)) {
 test('display labels cannot supply missing feature evidence or enqueue classification work', async () => {
   const current = await fixture({ unclassified: true });
   const before = await state(current.id);
-  const jobs = await db.selectFrom('ai_jobs').selectAll().orderBy('id').execute();
+  const history = await sql`select * from product_ai_evidence order by product_id,job_id`.execute(db);
   const repo = new AdminRepository(db);
   await assert.rejects(repo.bindTags([current.id], '质保天数', '365'));
   await assert.rejects(repo.bindTags([current.id], 'membership_kind', 'account'));
@@ -107,7 +107,7 @@ test('display labels cannot supply missing feature evidence or enqueue classific
   const after = await state(current.id);
   assert.equal(after.product.membership_features, null);
   assert.deepEqual(after.member, before.member);
-  assert.deepEqual(await db.selectFrom('ai_jobs').selectAll().orderBy('id').execute(), jobs);
+  assert.deepEqual((await sql`select * from product_ai_evidence order by product_id,job_id`.execute(db)).rows, history.rows);
 });
 
 test('adding warranty labels does not change features or split the shared identity', async () => {

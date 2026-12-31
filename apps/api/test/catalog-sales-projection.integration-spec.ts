@@ -1,3 +1,4 @@
+import { seedEvidence } from './standardization-review-fixture.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, describe, test } from 'node:test';
@@ -264,17 +265,7 @@ describe('catalog sales projection', { skip: !process.env.TEST_DATABASE_URL, con
     const dollars = await product(id, 50, '3', { currency: 'USD' });
     const failed = await product(id, 30, '4', { kind: null });
     await publish();
-    const job = await db.insertInto('ai_jobs').values({
-      status: 'running', total: 1n, model: 'test', job_type: 'membership_features',
-    }).returning('id').executeTakeFirstOrThrow();
-    await sql`insert into ai_job_inputs (job_id, input_id, fingerprint, payload)
-      select ${job.id}, id, content_fingerprint, '{}'::jsonb from products where id = ${failed}`.execute(db);
-    await sql`insert into ai_job_input_members (job_id, input_id, product_id, content_version,
-      fingerprint, standardization_revision, payload, status)
-      select ${job.id}, p.id, p.id, p.content_version, p.content_fingerprint, p.standardization_revision,
-        jsonb_build_object('shopSource', jsonb_build_object('url', sh.url, 'protocol', sh.protocol,
-          'platform', sh.platform)), 'failed'
-      from products p join shops sh on sh.id = p.shop_id where p.id = ${failed}`.execute(db);
+    await seedEvidence(db, [failed], 'failed', 'membership_features');
     assert.deepEqual((await sql`select distinct standard_product_id, affected_shop_id from catalog_projection_changes
       where standard_product_id is not null`.execute(db)).rows, [{ standard_product_id: id, affected_shop_id: shop }]);
     await publish();

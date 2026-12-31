@@ -20,12 +20,11 @@ test('current queue queries ignore historical offer skips before choosing a resu
   assert.ok(!PROCESSING_REASON_CODES.some(code => String(code) === 'offer_unavailable'));
 });
 
-test('absence of a usable result selects current active work or not processed in both queue query paths', () => {
+test('missing results do not require persistent task lookups in either queue query path', () => {
   for (const query of [productProcessingState('item'), productProcessingReason('item', true)]) {
     const { sql: queryText } = query.compile(database);
-    assert.match(queryText, /when r\.job_id is null then case when exists/);
-    assert.match(queryText, /active\.product_id = "item"\."id"/);
-    assert.match(queryText, /then 'in_progress' else 'not_processed' end/);
+    assert.match(queryText, /when r\.job_id is null then 'not_processed'/);
+    assert.doesNotMatch(queryText, /ai_jobs|ai_job_input_members/);
     assert.doesNotMatch(queryText, /then 'offer_unavailable'/);
   }
 });
@@ -45,7 +44,7 @@ test('unknown requests retain their policy-independent current result protection
   const { sql: queryText } = hasCurrentStandardizationResult().compile(database);
   assert.match(queryText, /r\.reason_code = 'request_outcome_unknown' or/);
   assert.match(queryText, /r\.reason_code is distinct from 'offer_unavailable'/);
-  assert.match(queryText, /not exists\(select 1 from ai_standardization_results saved/);
+  assert.match(queryText, /from product_identity_results r\s+join product_ai_context m/);
   assert.equal(productProcessingSummary({
     reasonCode: 'request_outcome_unknown', requestError: 'timed out after 60000ms private upstream body',
   }).reason, '模型请求超时（60 秒），结果未知');

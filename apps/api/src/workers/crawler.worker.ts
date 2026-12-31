@@ -20,6 +20,7 @@ import { jsonb } from '../database/types.js';
 import { sql } from 'kysely';
 import { DATABASE, PG_POOL } from '../database/database.providers.js';
 import { normalizeProductEvidence } from '../standardization/fingerprint.js';
+import { notifyProductChanges } from '../standardization/product-changes.js';
 import { jitteredIntervalMs } from '../crawler/jitter.js';
 import { DEFAULT_CRAWLER_TARGET_INTERVAL_MS, readCrawlerConfig } from '../config/env.js';
 import { collectCatalog, type CrawlerHandlerDeps } from '../crawler/collect.js';
@@ -140,8 +141,8 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
             event_type: !changedIds.has(product.id) ? 'restored' : product.content_version === 1n ? 'created' : 'evidence_changed',
             payload: JSON.stringify({ sourceName: product.source_name, description: product.source_description,
               ...normalizeProductEvidence({ name: product.name, spec: product.spec, sourceCategory: product.source_category, sourceData: product.source_data }) }) as never,
-          }))).returning(['id', 'product_id', 'fingerprint']).execute();
-          await transaction.insertInto('standardization_outbox').values(events.map(event => ({ product_id: event.product_id, event_id: event.id, fingerprint: event.fingerprint, status: 'queued' }))).onConflict(c => c.doNothing()).execute();
+          }))).returning('product_id').execute();
+          await notifyProductChanges(transaction, events.map(event => event.product_id));
         }
         await refresh?.(transaction);
         if (partial && partialReason !== undefined) {

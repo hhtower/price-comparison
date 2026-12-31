@@ -1,14 +1,10 @@
-import { randomUUID } from 'node:crypto';
-import { WorkerRuntime, type WorkerRuntimeOptions, type WorkerRuntimeService, type WorkerLogger } from '../workers/worker-runtime.js';
-import type { AiRepository } from './ai.repository.js';
+import type { WorkerLogger } from '../workers/worker-runtime.js';
 import { parseStandardizationProtocolResponse, StandardizationValidationError, type ParsedStandardizationResponse } from './ai.schemas.js';
 import { createStreamingCall, type StreamingUsage } from './llm-runtime.js';
-import { classifyRetryClass } from '../jobs/jobs.repository.js';
-import { recordAiTimingSafely, type AiTimingRecorder } from '../observability/ai-metrics.js';
 import { validateStandardizationEvidence } from './standardization-evidence.js';
 import { classifyProviderRequestFailure } from './standardization-state.js';
 import { buildStandardizationRequest, assertStandardizationRequestFits, readStandardizationRequestLimits, type BudgetedRequest, type StandardizationRequest } from './standardization-request.js';
-import { buildTagExtractionRequest, parseTagExtractionResponse } from './tag-extraction-request.js';
+import { buildTagExtractionRequest, parseTagExtractionResponse, type TagExtractionResponse } from './tag-extraction-request.js';
 import { buildTagWarrantyRequest, parseWarrantyResponse, type WarrantyLabels } from './tag-warranty-request.js';
 import { buildMembershipFeatureRequest, buildMembershipFeatureReviewRequest,
   parseMembershipFeatureResponse, parseMembershipFeatureReviewResponse, type MembershipFeatureResponse,
@@ -39,100 +35,14 @@ type StructuredWorkerFailure = Error & {
   readonly requestOutcome?: ProviderRequestOutcome;
   readonly responseMetadata?: AiBatchResultMetadata;
 };
-type FactoryOptions = Omit<Partial<WorkerRuntimeOptions>, 'service' | 'kind' | 'handler' | 'beforeExecute' | 'usesAiLease'> & {
-  repository?: AiRepository;
-  modelCall?: StandardizationModelCall;
-  aiMetrics?: AiTimingRecorder;
-};
 
-export function createAiWorker(service: WorkerRuntimeService, options: FactoryOptions = {}): WorkerRuntime {
-  if (options.modelCall && !options.repository) throw new Error('AI repository is required with modelCall');
-  const workerId = options.workerId ?? `ai-${randomUUID()}`;
-  const handler = options.modelCall ? async (job: any, signal: AbortSignal, context?: { aiLease?: { queueWaitMs: number } }) => {
-    if (job.row.step === 'prepare') return;
-    if (job.row.step === 'publish') {
-      const claim = {
-        workerId: job.claimed_by,
-        attempt: job.attempts,
-        token: typeof job.row.claim_token === 'string' ? job.row.claim_token : undefined,
-      };
-      if (isAttributeJobType(job.row.job_type)) await options.repository!.publishTagExtractionBatch(BigInt(job.id), claim);
-      else await options.repository!.publishBatch(BigInt(job.id), claim);
-      return;
-    }
-    const startedAt = performance.now();
-    let metadata: AiBatchResultMetadata | undefined;
-    let modelReturned = false;
-    try {
-      let execute = options.modelCall!.prepare
-        ? await options.modelCall!.prepare(job, signal)
-        : () => options.modelCall!(job, signal);
-      signal.throwIfAborted();
-      while (true) {
-        const reservation = await options.repository!.reserveBatchRequest(BigInt(job.id), {
-          workerId: job.claimed_by,
-          attempt: job.attempts,
-          token: typeof job.row.claim_token === 'string' ? job.row.claim_token : undefined,
-        });
-        if (reservation === 'skipped') return;
-        if (reservation !== 'refresh') break;
-        if (!options.modelCall!.prepare) throw new Error('model call cannot refresh a changed batch');
-        await options.repository!.prepareBatch(BigInt(job.id), signal);
-        execute = await options.modelCall!.prepare(job, signal);
-        signal.throwIfAborted();
-      }
-      let result: StandardizationModelResult;
-      try {
-        result = await execute();
-      } catch (error) {
-        const failure = classifyProviderFailure(error);
-        metadata = failure.responseMetadata;
-        await options.repository!.recordBatchRequestOutcome(BigInt(job.id), failure.requestOutcome ?? 'unknown', metadata, {
-          workerId: job.claimed_by, attempt: job.attempts, token: typeof job.row.claim_token === 'string' ? job.row.claim_token : undefined,
-        }).catch(() => {
-          Object.assign(failure, { retryable: false });
-          try { options.logger?.warn?.('ai.response_audit_failed', { batchId: String(job.id) }); } catch { /* Keep the original request failure. */ }
-        });
-        throw failure;
-      }
-      modelReturned = true;
-      metadata = result.metadata;
-      const tagItems = result.tagExtractionItems;
-      if (tagItems) {
-        await options.repository!.checkpointTagExtractionBatchDecision(BigInt(job.row.job_id), BigInt(job.id), tagItems, metadata, {
-          workerId: job.claimed_by, attempt: job.attempts, token: typeof job.row.claim_token === 'string' ? job.row.claim_token : undefined,
-        }, result.reviewStage);
-      } else {
-        await options.repository!.persistBatchDecision(BigInt(job.row.job_id), BigInt(job.id), result, metadata, {
-          workerId: job.claimed_by, attempt: job.attempts, token: typeof job.row.claim_token === 'string' ? job.row.claim_token : undefined,
-        }, result.reviewStage);
-      }
-      await recordAiTimingSafely(options.aiMetrics, timing(null), options.logger);
-    } catch (error) {
-      const failure = modelReturned ? workerFailure(error, 'result_not_saved', false) : error;
-      const retryClass = structuredFailure(failure)?.retryClass ?? classifyRetryClass(failure instanceof Error ? failure.message : String(failure));
-      await recordAiTimingSafely(options.aiMetrics, timing(retryClass), options.logger);
-      throw failure;
-    }
-    function timing(retryClass: string | null) {
-      return { stage: 'standardization' as const, workerId, jobId: BigInt(job.row.job_id), taskId: BigInt(job.id), queueWaitMs: context?.aiLease?.queueWaitMs ?? 0, firstContentMs: metadata?.firstContentMs ?? null, responseMs: metadata?.responseMs ?? Math.round(performance.now() - startedAt), inputBytes: Number(job.row.input_bytes ?? 0), outputBytes: metadata?.outputBytes ?? 0, retryClass };
-    }
-  } : async (_job: any, signal: AbortSignal) => { if (signal.aborted) throw signal.reason ?? new Error('cancelled'); throw new Error('worker model handler is not configured'); };
-
-  return new WorkerRuntime({
-    ...options,
-    service,
-    kind: 'ai_batch',
-    workerId,
-    beforeExecute: options.repository ? (job, signal) => job.row.step === 'prepare'
-      ? options.repository!.prepareTagJob(job.id,{workerId:job.claimed_by,attempt:job.attempts,token:String(job.row.claim_token)},signal)
-      : options.repository!.prepareBatch(job.id, signal) : undefined,
-    usesAiLease: job => job.row.step === 'request',
-    handler,
-  });
+export interface AttributeInputs {
+  jobId: bigint; model: string; stage: ReviewStage; proposals?: TagExtractionResponse;
+  previousDecisions?: TagExtractionDecision[]; warrantyLabels?: WarrantyLabels;
+  inputs: Array<{ productId: bigint; name: string; spec: string; sourceData: unknown; payload: JsonValue }>;
 }
 
-type ModelInputs = Pick<AiRepository, 'getTagExtractionBatchInputs'> | {
+type ModelInputs = { getTagExtractionBatchInputs(id: bigint): Promise<AttributeInputs> } | {
   getBatchRequest(id: bigint): Promise<StandardizationRequest & {
     jobId: bigint; stage: Exclude<ReviewStage, 'warranty'>; proposals?: ParsedStandardizationResponse;
   }>;

@@ -121,7 +121,7 @@ for (const hasHistoryKind of [false, true]) test(`058 normalizes an already migr
   assert.deepEqual((await sql`select * from offer_price_history order by id`.execute(db)).rows, historyBeforeRollback);
   assert.ifError((await migrator.migrateTo('058_settlement_data_contract_20261124')).error);
   assert.deepEqual((await sql`select * from offer_price_history order by id`.execute(db)).rows, historyBeforeRollback);
-  assert.ifError((await migrator.migrateToLatest()).error);
+  assert.ifError((await migrator.migrateTo('114_admin_security_20261231')).error);
   for (const stock of [4, 2]) {
     await sql`update offers set stock_quantity = ${stock} where product_id = ${actual}::bigint`.execute(db);
     assert.equal((await sql<{ stock: number }>`select stock_quantity::int as stock from catalog_read_offer_prices

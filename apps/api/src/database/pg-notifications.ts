@@ -9,19 +9,21 @@ export class PgNotifications {
   private readonly onError = (error: Error) => { this.failure ??= error; this.wake?.(); };
   private readonly onNotification = (message: Notification) => {
     if (message.channel === this.channel && (this.payload === undefined || message.payload === this.payload)) {
+      this.receive?.(message.payload ?? '');
       this.pending = true;
       this.wake?.();
     }
   };
 
-  private constructor(private readonly client: PoolClient, private readonly channel: string, private readonly payload?: string) {
+  private constructor(private readonly client: PoolClient, private readonly channel: string, private readonly payload?: string,
+    private readonly receive?: (payload: string) => void) {
     client.on('error', this.onError);
     client.on('notification', this.onNotification);
   }
 
-  static async open(pool: Pool, channel: string, payload?: string): Promise<PgNotifications> {
+  static async open(pool: Pool, channel: string, payload?: string, receive?: (payload: string) => void): Promise<PgNotifications> {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(channel)) throw new Error('invalid notification channel');
-    const listener = new PgNotifications(await pool.connect(), channel, payload);
+    const listener = new PgNotifications(await pool.connect(), channel, payload, receive);
     try {
       await listener.client.query(`LISTEN "${channel}"`);
       listener.check();

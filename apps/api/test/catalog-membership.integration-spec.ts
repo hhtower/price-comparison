@@ -1,3 +1,4 @@
+import { seedEvidence } from './standardization-review-fixture.js';
 import { withMembershipSource } from './membership-fixture.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -59,17 +60,8 @@ describe('membership catalog features share standard identities', { skip: !proce
       .where('id', '=', BigInt(id)).execute();
   }
 
-  async function saveFeatureTask(id: string, status: string, jobType: import('../src/database/types.js').AiJobType = 'membership_features') {
-    const job = await db.insertInto('ai_jobs').values({ status: 'running', total: 1n, model: 'test', job_type: jobType })
-      .returning('id').executeTakeFirstOrThrow();
-    await sql`insert into ai_job_inputs (job_id, input_id, fingerprint, payload)
-      select ${job.id}, id, content_fingerprint, '{}'::jsonb from products where id = ${id}::bigint`.execute(db);
-    await sql`insert into ai_job_input_members (job_id, input_id, product_id, content_version, fingerprint,
-      standardization_revision, payload, status)
-      select ${job.id}, p.id, p.id, p.content_version, p.content_fingerprint, p.standardization_revision,
-        jsonb_build_object('shopSource', jsonb_build_object('url', sh.url, 'protocol', sh.protocol, 'platform', sh.platform)), ${status}
-      from products p join shops sh on sh.id = p.shop_id where p.id = ${id}::bigint`.execute(db);
-    return job.id;
+  async function saveFeatureEvidence(id: string, status: string, jobType: import('../src/database/types.js').AiJobType = 'membership_features') {
+    return (await seedEvidence(db, [BigInt(id)], status, jobType)).id;
   }
 
   before(async () => {
@@ -104,7 +96,7 @@ describe('membership catalog features share standard identities', { skip: !proce
         values (${shop}::bigint, ${key}, ${key === 'free' ? 'free 成品账号' : key === 'youtube' ? 'youtube 共享 合租' : key}, '', ${key}, ${`https://membership.invalid/${key}`}) returning id::text`.execute(db)).rows[0]!.id;
       products[key] = source;
       if (kind) await saveFeature(source, kind);
-      if (key === 'account' || key === 'pending') await saveFeatureTask(source, 'unclassified');
+      if (key === 'account' || key === 'pending') await saveFeatureEvidence(source, 'unclassified');
       await sql`insert into standard_product_members (standard_product_id, product_id, publication_state, assignment_source)
         values (${standard}::bigint, ${source}::bigint, 'published', 'ai')`.execute(db);
       await sql`insert into product_tags (product_id, name, value) values
@@ -398,7 +390,7 @@ describe('membership catalog features share standard identities', { skip: !proce
       const snapshot = buildMembershipFeatures([
         { name: 'duration', value: '30', evidence: [{ path: 'spec', quote: '30 days' }] },
       ], await withMembershipSource(tx, product), ['region'], 'account');
-      const beforeJobs = await tx.selectFrom('ai_jobs').select('id').execute();
+      const beforeJobs = await tx.selectFrom('product_ai_context').select('job_id').execute();
       const beforeAssignments = await tx.selectFrom('standard_product_members').selectAll()
         .where('product_id', '=', product.id).execute();
       await tx.updateTable('products').set({ membership_features: jsonb({
@@ -414,7 +406,7 @@ describe('membership catalog features share standard identities', { skip: !proce
         assert.equal((await tx.selectFrom('catalog_membership_kinds').select('kind')
           .where('product_id', '=', product.id).executeTakeFirstOrThrow()).kind, 'account');
       }
-      assert.deepEqual(await tx.selectFrom('ai_jobs').select('id').execute(), beforeJobs);
+      assert.deepEqual(await tx.selectFrom('product_ai_context').select('job_id').execute(), beforeJobs);
       assert.deepEqual(await tx.selectFrom('standard_product_members').selectAll()
         .where('product_id', '=', product.id).execute(), beforeAssignments);
       throw new Error('rollback decision metadata probe');
@@ -473,7 +465,7 @@ describe('membership catalog features share standard identities', { skip: !proce
       if (!value || typeof value !== 'object') return;
       const node = value as Record<string, unknown>;
       if (node['Relation Name'] === 'catalog_read_membership_totals') prepared = Number(node['Actual Loops']) > 0;
-      if (node['Relation Name'] === 'ai_job_input_members') assert.equal(node['Actual Loops'], 0);
+      if (node['Relation Name'] === 'product_ai_evidence') assert.equal(node['Actual Loops'], 0);
       for (const child of Object.values(node)) walk(child);
     };
     walk(plan);
@@ -496,7 +488,7 @@ describe('membership catalog features share standard identities', { skip: !proce
     }
   });
 
-  test('prepared unclassified groups follow task status, job type, source revisions and deletion', async () => {
+  test('prepared unclassified groups follow result status, type, source revisions and deletion', async () => {
     const shop = (await sql<{ id: string }>`insert into shops (name, platform, url)
       values ('Prepared failures', 'test', 'https://prepared-failures.invalid') returning id::text`.execute(db)).rows[0]!.id;
     const product = (await sql<{ id: string }>`insert into products (shop_id, external_id, name, normalized_key, url)
@@ -505,7 +497,7 @@ describe('membership catalog features share standard identities', { skip: !proce
       values (${ids.pending}::bigint, ${product}::bigint, 'published', 'ai')`.execute(db);
     await sql`insert into offers (product_id, idempotency_key, price, currency, captured_at, stock_available, is_stale)
       values (${product}::bigint, 'prepared-failed', 3, 'CNY', now(), true, false)`.execute(db);
-    const job = await saveFeatureTask(product, 'failed');
+    const job = await saveFeatureEvidence(product, 'failed');
     while (await publishNextCatalogChange(db)) {}
     const query = { standardProductId: ids.pending, shopId: shop, tags: [], limit: 20 };
     const check = async (visible: boolean) => {
@@ -519,13 +511,15 @@ describe('membership catalog features share standard identities', { skip: !proce
     };
     try {
       await check(true);
-      await sql`update ai_job_input_members set status = 'queued' where job_id = ${job}`.execute(db);
+      await sql`update product_ai_evidence set status = 'classified' where job_id = ${job}`.execute(db);
       await check(false);
-      await sql`update ai_job_input_members set status = 'failed' where job_id = ${job}`.execute(db);
+      await sql`update product_ai_evidence set status = 'failed' where job_id = ${job}`.execute(db);
       await check(true);
-      await sql`update ai_jobs set job_type = 'tag_extraction' where id = ${job}`.execute(db);
+      const profile = await sql<{ identity_hash: Buffer }>`select identity_hash from product_ai_evidence where job_id=${job}`.execute(db);
+      const tag = await seedEvidence(db, [BigInt(product)], 'failed', 'tag_extraction');
+      await sql`update product_ai_evidence set identity_hash=${tag.hash} where job_id=${job}`.execute(db);
       await check(false);
-      await sql`update ai_jobs set job_type = 'membership_features' where id = ${job}`.execute(db);
+      await sql`update product_ai_evidence set identity_hash=${profile.rows[0]!.identity_hash} where job_id=${job}`.execute(db);
       await check(true);
       await sql`update products set standardization_revision = standardization_revision + 1 where id = ${product}::bigint`.execute(db);
       await check(false);
@@ -535,10 +529,10 @@ describe('membership catalog features share standard identities', { skip: !proce
       await check(false);
       await sql`update shops set url = 'https://prepared-failures.invalid' where id = ${shop}::bigint`.execute(db);
       await check(true);
-      await db.deleteFrom('ai_jobs').where('id', '=', job).execute();
+      await sql`delete from product_ai_evidence where job_id=${job}`.execute(db);
       await check(false);
     } finally {
-      await db.deleteFrom('ai_jobs').where('id', '=', job).execute();
+      await sql`delete from product_ai_evidence where job_id=${job}`.execute(db);
       await db.deleteFrom('shops').where('id', '=', BigInt(shop)).execute();
       while (await publishNextCatalogChange(db)) {}
     }
@@ -762,7 +756,7 @@ describe('membership catalog features share standard identities', { skip: !proce
       assert.equal(unattempted.items[0]?.membershipGroups?.some(group => group.kind === 'unclassified') ?? false, false);
       for (const [status, visible] of [['queued', false], ['processing', false], ['unclassified', true],
         ['failed', true], ['queued', false], ['cancelled', false], ['classified', false]] as const) {
-        jobs.push(await saveFeatureTask(products.rental!, status));
+        jobs.push(await saveFeatureEvidence(products.rental!, status));
         const page = await repository.search(scope);
         assert.equal(page.offerTotal, visible ? 1 : 0, status);
         assert.equal(page.items[0]?.detail?.total ?? 0, visible ? 1 : 0, status);
@@ -773,23 +767,25 @@ describe('membership catalog features share standard identities', { skip: !proce
         const all = await repository.search({ standardProductId: ids.base, tags: [], limit: 10 });
         assert.equal(all.items[0]?.membershipGroups?.some(group => group.kind === 'unclassified') ?? false, visible, status);
       }
-      const failed = await saveFeatureTask(products.rental!, 'failed');
+      const failed = await saveFeatureEvidence(products.rental!, 'failed');
       jobs.push(failed);
-      const member = await db.selectFrom('ai_job_input_members')
+      const member = await db.selectFrom('product_ai_context')
         .select(['content_version', 'fingerprint', 'standardization_revision', 'payload']).where('job_id', '=', failed).executeTakeFirstOrThrow();
       for (const change of [{ content_version: -1n }, { fingerprint: 'outdated' }, { standardization_revision: -1n },
-        { payload: jsonb({ shopSource: { url: 'https://outdated.invalid', protocol: null, platform: 'test' } }) }]) {
-        await db.updateTable('ai_job_input_members').set({ ...member, payload: jsonb(member.payload), ...change }).where('job_id', '=', failed).execute();
+        { payload: { shopSource: { url: 'https://outdated.invalid', protocol: null, platform: 'test' } } }]) {
+        const row = { ...member, ...change };
+        await sql`update product_ai_evidence set content_version=${row.content_version},fingerprint=${row.fingerprint},
+          standardization_revision=${row.standardization_revision},source=${jsonb(row.payload)} where job_id=${failed}`.execute(db);
         assert.equal((await repository.search(scope)).offerTotal, 0, Object.keys(change)[0]);
       }
-      jobs.push(await saveFeatureTask(products.rental!, 'queued'));
-      jobs.push(await saveFeatureTask(products.rental!, 'failed', 'tag_extraction'));
+      jobs.push(await saveFeatureEvidence(products.rental!, 'queued'));
+      jobs.push(await saveFeatureEvidence(products.rental!, 'failed', 'tag_extraction'));
       assert.equal((await repository.search(scope)).offerTotal, 0, 'tag extraction failures cannot override membership work');
       await saveFeature(products.rental!, 'rental');
       assert.equal((await repository.search(scope)).offerTotal, 0, 'valid classifications never enter unclassified');
       assert.equal((await repository.search({ ...scope, membershipKinds: ['rental'] })).offerTotal, 1);
     } finally {
-      if (jobs.length) await db.deleteFrom('ai_jobs').where('id', 'in', jobs).execute();
+      if (jobs.length) await sql`delete from product_ai_evidence where job_id in (${sql.join(jobs)})`.execute(db);
       await db.updateTable('products').set({ membership_features: jsonb(original.membership_features) }).where('id', '=', id).execute();
     }
     assert.equal((await repository.search({ standardProductId: ids.free, membershipKinds: ['unclassified'], tags: [], limit: 10 })).offerTotal, 0);
@@ -927,7 +923,7 @@ describe('membership catalog features share standard identities', { skip: !proce
         await db.insertInto('standard_product_members').values({ standard_product_id: standard.id,
           product_id: source.id, publication_state: 'published' }).execute();
         if (kind) await saveFeature(String(source.id), kind);
-        else await saveFeatureTask(String(source.id), 'unclassified');
+        else await saveFeatureEvidence(String(source.id), 'unclassified');
         await db.insertInto('offers').values({ product_id: source.id, idempotency_key: `scoped/${merchant}/${key}`,
           price: String(price + merchant), currency: 'CNY', captured_at: new Date(), stock_available: true, is_stale: false,
           settlement_price: String(price + merchant), settlement_verified_at: new Date(), settlement_payment_method: 'card',

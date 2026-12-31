@@ -212,11 +212,19 @@ test('insufficient output, duration or visible token evidence leaves generation 
 });
 
 test('sufficient streamed output measures normal speed and rejects slow generation independently of latency', async t => {
-  let timestamps: number[] = [];
-  t.mock.method(performance, 'now', () => timestamps.shift() ?? 500);
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => elapsed);
   for (const [duration, expected] of [[400, 'pass'], [10000, 'risk']] as const) {
-    timestamps = [0, 100, 100 + duration];
-    const { run } = detector(() => sse('token '.repeat(64), { usage: { prompt_tokens: 20, completion_tokens: 32, total_tokens: 52 } }));
+    const response = sse('token '.repeat(64), { usage: { prompt_tokens: 20, completion_tokens: 32, total_tokens: 52 } });
+    const frames = (await response.text()).trim().split('\n\n');
+    const { run } = detector(() => new Response(new ReadableStream({
+      pull(controller) {
+        if (frames.length === 4) elapsed += 100;
+        if (frames.length === 3) elapsed += duration;
+        controller.enqueue(new TextEncoder().encode(frames.shift() + '\n\n'));
+        if (!frames.length) controller.close();
+      },
+    }, { highWaterMark: 0 }), { headers: response.headers }));
     const [item] = await run({ ...input, runs: 1 }, ['latency'], signal(), () => {});
     assert.equal(item.status, expected);
     assert.doesNotMatch(item.summary, /未评价/);

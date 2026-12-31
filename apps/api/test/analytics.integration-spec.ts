@@ -34,8 +34,8 @@ test('visitor analytics migration, atomic writes, deduplication and reports over
     if (error) throw error;
     assert.equal((await pool.query('select standard_product_id from analytics_actions where id=$1', [legacyAction])).rows[0].standard_product_id, null);
     assert.equal((await migrator.migrateTo('066_assistant_background_20261128')).error, undefined);
-    assert.equal((await migrator.migrateToLatest()).error, undefined);
-    assert.equal((await migrator.migrateToLatest()).results?.length, 0);
+    assert.ifError((await migrator.migrateTo('114_admin_security_20261231')).error);
+    assert.equal((await migrator.migrateTo('114_admin_security_20261231')).results?.length, 0);
     await pool.query('truncate analytics_visits cascade');
     const repository = new AnalyticsRepository(pool);
     assert.deepEqual((await repository.excludedIps()).sort(), ['127.0.0.1', '::1'].sort());

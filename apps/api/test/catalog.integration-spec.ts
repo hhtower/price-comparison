@@ -22,7 +22,6 @@ import { mergeShopObservation, summarizeProductSales } from '../src/shops/shop-r
 import { up as upgradeShopSalesRating, down as downgradeShopSalesRating } from '../src/database/migrations/073_shop_product_sales_rating_20261203.js';
 import { publishCatalogBatch, publishNextCatalogChange } from '../src/catalog/catalog-projection.js';
 import * as catalogScope from '../src/database/migrations/104_catalog_change_scope_20261227.js';
-import * as shopEvents from '../src/database/migrations/108_catalog_shop_events_20261228.js';
 import { up as addAntigravityAccount } from '../src/database/migrations/084_antigravity_account_20261216.js';
 import { up as addClaudeInvitation } from '../src/database/migrations/111_claude_pro_trial_invitation_20261229.js';
 import { up as projectClients, down as restoreClients } from '../src/database/migrations/087_client_evidence_20261217.js';
@@ -764,11 +763,9 @@ describe('catalog SQL read model', () => {
 
   test('old pending work survives the shop scope migration as full refreshes', async () => {
     await clocks.down(database);
-    await shopEvents.down(database);
     await catalogScope.down(database);
     await sql`update catalog_read_offer_prices set sold_count = 123 where product_id = ${productOne}`.execute(database);
     await catalogScope.up(database);
-    await shopEvents.up(database);
     await clocks.up(database);
     const result = await sql`select standard_product_id, affected_shop_id, queued_at is not null as dated
       from catalog_projection_changes`.execute(database);
@@ -1369,6 +1366,7 @@ describe('catalog SQL read model', () => {
     await sql`insert into standard_products(name, platform, verification_state) select 'bulk-' || n, 'Alpha', 'verified' from generate_series(1, 9999) n`.execute(database);
     await sql`insert into products(shop_id, external_id, name, normalized_key, url) select ${shopOne}, 'bulk-' || sp.id, sp.name, 'bulk-' || sp.id, 'https://catalog.invalid/' || sp.id from standard_products sp where sp.name like 'bulk-%'`.execute(database);
     await sql`insert into standard_product_members(standard_product_id, product_id) select sp.id, p.id from standard_products sp join products p on p.name = sp.name where sp.name like 'bulk-%'`.execute(database);
+    await sql`analyze standard_products, products, standard_product_members`.execute(database);
     await assert.rejects(() => repository.publicProducts(), /10000/);
   });
 

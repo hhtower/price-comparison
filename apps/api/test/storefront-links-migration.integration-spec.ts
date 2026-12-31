@@ -42,7 +42,7 @@ test('storefront link migration repairs existing projections without changing pr
     }
     const before = (await pool.query('select * from products order by id')).rows;
     const cacheVersion = (await pool.query('select version from catalog_cache_versions where id = 1')).rows[0].version;
-    const current = await migrator.migrateToLatest();
+    const current = await migrator.migrateTo('048_storefront_product_links_20261121');
     if (current.error) throw current.error;
     const after = (await pool.query('select * from products order by id')).rows;
     assert.deepEqual(after.map(row => row.url), cases.map(row => row[3]));

@@ -60,5 +60,4 @@ export class AiController {
     if (body?.acknowledgePossibleCharge !== true) throw new DomainValidationError('AI_RETRY_ACK_REQUIRED', '请确认重试可能再次计费');
     return jsonSafe(await this.service.retryPool({ requestId: body.requestId, productIds: body.productIds?.map(value => id(value, 'productIds')) }));
   }
-  @Post('jobs/:id/reapply') async reapply(@Param('id') value: string) { return jsonSafe(await this.repository.reapplySavedResults(id(value))); }
 }

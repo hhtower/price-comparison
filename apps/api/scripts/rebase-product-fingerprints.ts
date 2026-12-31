@@ -13,6 +13,7 @@ import { sanitizeEvidenceText } from '../src/standardization/service-evidence.js
 import { visibleEvidenceText } from '../src/standardization/evidence-text.js';
 import { readCurrentMembershipFeatures } from '../src/standardization/membership-classification.js';
 import { buildExtractionPayload } from '../src/ai/adaptive-batching.js';
+import { connectTaskRedis, RedisTaskQueue } from '../src/ai/redis-task-queue.js';
 import { validateTagCitations } from '../src/ai/standardization-evidence.js';
 import { prepareTextReview, projectShopText } from '../src/shops/shop-text-review.js';
 
@@ -92,9 +93,8 @@ export async function rebaseProductFingerprints(database: Kysely<DatabaseSchema>
   return database.transaction().execute(async tx => {
     await sql`set local lock_timeout = '2s'`.execute(tx);
     await sql`lock table shops, products, product_standardization_decisions, standard_product_members, product_tags,
-      ai_jobs, ai_job_batches, ai_publication_units, ai_job_inputs, ai_job_input_members,
-      ai_standardization_executions, ai_standardization_results, product_change_events,
-      standardization_outbox, fetch_runs, catalog_cache_versions in access exclusive mode nowait`.execute(tx);
+      product_identity_decisions, product_ai_evidence, product_change_events,
+      fetch_runs, catalog_cache_versions in access exclusive mode nowait`.execute(tx);
     const report: FingerprintRebaseReport = { applied: false, products: 0, alreadyCurrent: 0,
       preservedMembership: 0, staleMembership: 0, counts: {}, blocked: [], stale: [] };
     const block = (table: string, id: unknown, reason: string) => report.blocked.push({ table, id: String(id), reason });
@@ -174,21 +174,13 @@ export async function rebaseProductFingerprints(database: Kysely<DatabaseSchema>
       titleProofs.set(f.id, names);
     }
 
-    const active = await sql<Row>`select m.job_id, m.product_id, m.payload from ai_job_input_members m
-      join ai_jobs j on j.id=m.job_id join fingerprint_rebase_map f on f.id=m.product_id
-        and f.version=m.content_version and f.old_fp=m.fingerprint
-      where j.status in ('queued','running','paused')`.execute(tx);
-    for (const row of active.rows) {
-      block('ai_jobs', row.job_id, 'active_task');
+    if (mappings.size && process.env.AI_TASK_REDIS_URL) {
+      const redis = await connectTaskRedis();
+      try {
+        if (await new RedisTaskQueue(redis).liveCount()) block('redis', 'ai', 'active_task');
+      } finally { redis.disconnect(); }
     }
-    if (mappings.size) {
-      const unfinished = await tx.selectFrom('ai_jobs').select('id').where('status', 'in', ['queued', 'running', 'paused']).execute();
-      const reported = new Set(active.rows.map(row => String(row.job_id)));
-      for (const job of unfinished) if (!reported.has(String(job.id))) block('ai_jobs', job.id, 'active_task');
-    }
-    const leased = await sql<{ id: bigint; kind: string }>`select o.id, 'standardization_outbox' as kind from standardization_outbox o
-      join fingerprint_rebase_map f on f.id=o.product_id where o.status='running'
-      union all select r.id, 'fetch_runs' from fetch_runs r where r.status='running'
+    const leased = await sql<{ id: bigint; kind: string }>`select r.id, 'fetch_runs' as kind from fetch_runs r where r.status='running'
         and exists(select 1 from products p join fingerprint_rebase_map f on f.id=p.id where p.shop_id=r.shop_id)`.execute(tx);
     for (const row of leased.rows) block(row.kind, row.id, 'active_worker_lease');
 
@@ -219,93 +211,17 @@ export async function rebaseProductFingerprints(database: Kysely<DatabaseSchema>
         compatibleDecisions.add(String(decision.id));
       }
     }
-    const decisionMap = new Map(decisions.rows.filter(d => compatibleDecisions.has(String(d.id))).map(d => [String(d.id), d]));
     await plan('product_standardization_decisions', ['id'], ['content_fingerprint'], decisions.rows,
       r => compatibleDecisions.has(String(r.id)) ? ({ ...r, content_fingerprint: mappings.get(String(r.product_id))!.new_fp }) : r);
-    const inputs = await sql<Row>`select i.* from ai_job_inputs i join ai_jobs j on j.id=i.job_id
-      where i.status='succeeded' and j.status not in ('queued','running','paused') and (
-        exists(select 1 from fingerprint_rebase_map f where f.id=i.input_id and f.version=i.content_version and f.old_fp=i.fingerprint)
-        or exists(select 1 from product_standardization_decisions d join fingerprint_rebase_map f
-          on f.id=d.product_id and f.version=d.content_version and f.old_fp=d.content_fingerprint where d.id=i.manual_decision_id))`.execute(tx);
-    const compatibleInputs = new Set<string>();
-    await plan('ai_job_inputs', ['job_id', 'input_id'], ['fingerprint', 'previous_decision'], inputs.rows, r => {
-      const f = mappings.get(String(r.input_id)), d = decisionMap.get(String(r.manual_decision_id)), previous = object(r.previous_decision);
-      let compatible = true;
-      if (f && String(r.content_version) === f.version && r.fingerprint === f.old_fp) {
-        compatible = checkFrozen('ai_job_inputs', `${r.job_id}/${r.input_id}`, f.id, r.payload);
-      }
-      if (compatible) compatibleInputs.add(`${r.job_id}/${r.input_id}`);
-      return { ...r, ...(compatible && f && String(r.content_version) === f.version && r.fingerprint === f.old_fp ? { fingerprint: f.new_fp } : {}),
-        ...(compatible && d && previous.fingerprint === d.content_fingerprint && previous.contentVersion === String(d.content_version)
-          ? { previous_decision: { ...previous, fingerprint: mappings.get(String(d.product_id))!.new_fp } } : {}) };
-    });
-    inputs.rows.length = 0;
-    const members = await sql<Row>`select m.* from ai_job_input_members m join ai_jobs j on j.id=m.job_id
-      join fingerprint_rebase_map f on f.id=m.product_id and f.version=m.content_version and f.old_fp=m.fingerprint
-      where m.status in ('classified','unclassified') and j.status not in ('queued','running','paused')`.execute(tx);
-    const compatibleMembers = new Set<string>();
-    for (const r of members.rows) {
-      const f = mappings.get(String(r.product_id))!, output = object(r.output);
-      let compatible = compatibleInputs.has(`${r.job_id}/${r.input_id}`)
-        && checkFrozen('ai_job_input_members', `${r.job_id}/${r.product_id}`, f.id, r.payload);
-      if (String(r.standardization_revision) === f.revision && Array.isArray(output.acceptedTags)
-        && !output.acceptedTags.every(tag => validCitations(object(tag).evidence, f.payload))) {
-        stale('ai_job_input_members', `${r.job_id}/${r.product_id}`, 'completed_tag_citations_changed');
-        compatible = false;
-      }
-      if (compatible) compatibleMembers.add(`${r.job_id}/${r.product_id}`);
+    const results = await sql<Row>`select result.* from product_identity_decisions result
+      join fingerprint_rebase_map mapping on mapping.id=result.product_id and mapping.version=result.content_version
+        and mapping.old_fp=result.fingerprint`.execute(tx);
+    for (const result of results.rows) {
+      stale('product_identity_decisions', `${result.job_id}/${result.product_id}`, 'original_task_evidence_not_retained');
     }
-    await plan('ai_job_input_members', ['job_id', 'product_id'], ['fingerprint', 'output'], members.rows, r => {
-      const f = mappings.get(String(r.product_id))!, output = object(r.output), versions = object(output.versions);
-      if (!compatibleMembers.has(`${r.job_id}/${r.product_id}`)) return r;
-      return { ...r, fingerprint: f.new_fp, ...(versions.fingerprint === f.old_fp && versions.contentVersion === f.version
-        ? { output: { ...output, versions: { ...versions, fingerprint: f.new_fp } } } : {}) };
-    });
-    const results = await sql<Row>`select r.* from ai_standardization_results r
-      join ai_job_input_members m on m.job_id=r.job_id and m.product_id=r.product_id
-      join ai_jobs j on j.id=r.job_id join fingerprint_rebase_map f
-        on f.id=r.product_id and f.version=r.content_version and f.old_fp=r.fingerprint
-      where m.content_version=f.version and m.fingerprint=f.old_fp and m.status in ('classified','unclassified')
-        and j.status not in ('queued','running','paused')`.execute(tx);
-    const membersByKey = new Map(members.rows.map(row => [`${row.job_id}/${row.product_id}`, row]));
-    const compatibleResults = new Set<string>();
-    for (const r of results.rows) {
-      const f = mappings.get(String(r.product_id))!, evidence = object(r.decision).evidence;
-      const key = `${r.job_id}/${r.product_id}`, member = membersByKey.get(key);
-      if (r.status === 'classified' && String(member?.standardization_revision) === f.revision && !validCitations(evidence, f.payload)) {
-        stale('ai_standardization_results', `${r.job_id}/${r.product_id}`, 'completed_identity_citations_changed');
-      } else if (compatibleMembers.has(key) && compatibleInputs.has(`${r.job_id}/${member?.input_id}`)) {
-        compatibleResults.add(key);
-      }
-    }
-    await plan('ai_standardization_results', ['job_id', 'product_id'], ['fingerprint'], results.rows,
-      r => compatibleResults.has(`${r.job_id}/${r.product_id}`)
-        ? ({ ...r, fingerprint: mappings.get(String(r.product_id))!.new_fp }) : r);
-    const executions = await sql<Row>`select e.* from ai_standardization_executions e join ai_jobs j on j.id=e.job_id
-      join fingerprint_rebase_map f on f.id=e.product_id and f.version=e.content_version and f.old_fp=e.fingerprint
-      where e.status='completed' and j.status not in ('queued','running','paused')`.execute(tx);
-    const compatibleExecutions = new Set<string>();
-    const resultKeys = new Set(results.rows.map(r => `${r.job_id}/${r.product_id}`));
-    for (const r of executions.rows) {
-      const key = `${r.job_id}/${r.product_id}`;
-      const compatible = compatibleInputs.has(`${r.job_id}/${r.input_id}`) && compatibleMembers.has(key)
-        && (!resultKeys.has(key) || compatibleResults.has(key));
-      if (compatible && checkFrozen('ai_standardization_executions', String(r.id), String(r.product_id), r.snapshot)) {
-        compatibleExecutions.add(String(r.id));
-      } else if (resultKeys.has(key) && !compatibleResults.has(key)) {
-        stale('ai_standardization_executions', String(r.id), 'completed_result_stale');
-      }
-    }
-    await plan('ai_standardization_executions', ['id'], ['fingerprint'], executions.rows,
-      r => compatibleExecutions.has(String(r.id)) ? ({ ...r, fingerprint: mappings.get(String(r.product_id))!.new_fp }) : r);
     const events = await sql<Row>`select e.* from product_change_events e join fingerprint_rebase_map f
       on f.id=e.product_id and f.version=e.content_version and f.old_fp=e.fingerprint`.execute(tx);
     await plan('product_change_events', ['id'], ['fingerprint'], events.rows,
-      r => ({ ...r, fingerprint: mappings.get(String(r.product_id))!.new_fp }));
-    const outbox = await sql<Row>`select o.* from standardization_outbox o join product_change_events e
-      on e.id=o.event_id and e.product_id=o.product_id join fingerprint_rebase_map f
-      on f.id=e.product_id and f.version=e.content_version and f.old_fp=e.fingerprint where o.fingerprint=f.old_fp`.execute(tx);
-    await plan('standardization_outbox', ['id'], ['fingerprint'], outbox.rows,
       r => ({ ...r, fingerprint: mappings.get(String(r.product_id))!.new_fp }));
     const runs = await sql<Row>`select r.* from fetch_runs r where exists (
       select 1 from jsonb_array_elements(case when jsonb_typeof(r.settlement_payload->'products')='array'
@@ -343,15 +259,6 @@ export async function rebaseProductFingerprints(database: Kysely<DatabaseSchema>
       }
       assert.equal(new Set(patch.after.map(row => serialize(patch.keys.map(k => row[k])))).size, patch.after.length, `duplicate ${patch.table} update`);
       report.counts[patch.table] = patch.after.length;
-      if (patch.table === 'ai_standardization_executions' || patch.table === 'standardization_outbox') {
-        const execution = patch.table === 'ai_standardization_executions';
-        const duplicate = await sql<Row>`select t.product_id from ${sql.table(patch.table)} t
-          left join jsonb_populate_recordset(null::${sql.table(patch.table)}, ${serialize(patch.after)}::jsonb) n on n.id=t.id
-          ${execution ? sql`` : sql`where t.status in ('queued','running')`}
-          group by t.product_id, ${execution ? sql`t.content_version,` : sql``} coalesce(n.fingerprint,t.fingerprint)
-          having count(*)>1`.execute(tx);
-        for (const row of duplicate.rows) block(patch.table, row.product_id, 'unique_fingerprint_conflict');
-      }
     }
     if (!options.apply) return report;
     if (report.blocked.length) throw new Error(`Fingerprint rebase blocked: ${serialize(report.blocked)}`);

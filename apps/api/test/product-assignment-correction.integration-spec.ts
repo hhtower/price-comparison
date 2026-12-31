@@ -101,7 +101,7 @@ async function state(db: Kysely<DatabaseSchema>) {
     events: await db.selectFrom('product_change_events').selectAll().orderBy('id').execute(),
     cache: await db.selectFrom('catalog_cache_versions').selectAll().execute(),
     catalog: await db.selectFrom('standardization_catalog_versions').selectAll().execute(),
-    outbox: await db.selectFrom('standardization_outbox').selectAll().execute(),
+    evidence: await sql`select * from product_ai_evidence`.execute(db).then(result => result.rows),
   };
 }
 
@@ -293,7 +293,7 @@ test('preview is read-only; apply publishes human membership, retains evidence, 
     assert.equal(audit.fingerprint, preview.fingerprint);
     assert.equal(after.cache[0]!.version, before.cache[0]!.version + 1n);
     assert.equal(after.catalog[0]!.version, before.catalog[0]!.version + 1n);
-    assert.deepEqual(after.outbox, before.outbox);
+    assert.deepEqual(after.evidence, before.evidence);
     await assert.rejects(f.apply(preview.fingerprint), { code: 'ASSIGNMENT_CORRECTION_STALE' });
     assert.deepEqual(await state(db), after);
   });

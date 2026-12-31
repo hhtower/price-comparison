@@ -12,7 +12,7 @@
 
 AI 功能默认关闭，启用后会调用配置的模型服务并可能产生费用，也会处理已有的排队任务。
 
-- 商品标准化：配置模型服务并启用 `AI_STANDARDIZATION_ENABLED`。启用前准备已审核的标准商品目录；已有数据不会自动完成目录审核。维护方式见 [标准商品维护](docs/standard-catalog.md)。
+- 商品标准化：配置模型服务和独立的无持久化 Redis（`AI_TASK_REDIS_URL`），准备好[已审核的标准商品目录](docs/standard-catalog.md)后启用 `AI_STANDARDIZATION_ENABLED`。
 - AI 导购：配置模型服务、`ASSISTANT_MODEL`，并启用 `ASSISTANT_ENABLED`。单独调试可运行 `npm run worker:assistant`。
 - Skill / MCP：由 API 提供，无需额外 worker，接入与邮件配置见 [Skill](docs/skill.md)和 [MCP](docs/mcp.md)。
 
@@ -20,7 +20,7 @@ AI 功能默认关闭，启用后会调用配置的模型服务并可能产生�
 
 代码修改后运行受影响测试、`npm run typecheck` 和 `npm run build`；类型检查覆盖 API、共享包及后端测试和脚本。仅文档修改时核对内容与链接即可。`npm test` 包含后端和前端测试。
 
-数据库与 Redis 集成测试只使用专用的 `TEST_DATABASE_URL`、`TEST_REDIS_URL` 或测试创建的临时容器，不使用业务连接。缺少测试服务时，部分测试会跳过或报错；容器测试需要 Docker。
+数据库与 Redis 集成测试只使用专用的 `TEST_DATABASE_URL`、`TEST_REDIS_URL`、`TEST_AI_TASK_REDIS_URL`（独立、无持久化）或测试创建的临时容器，不使用业务连接。缺少测试服务时，部分测试会跳过或报错；容器测试需要 Docker。
 
 测试入口自动构建共享包；后端测试不加载 `.env`，并清除继承的业务连接。单独运行后端用例时使用 `node --import tsx --import ./apps/api/test/setup-env.js --test <测试文件>`，修改共享包后先运行 `npm run build:shared`。
 
@@ -34,7 +34,7 @@ LLM 测试使用 mock 或免费本地模型，不调用付费模型。开发约�
 
 部署前配置 `.env`，确认数据库和 Redis 可访问，替换示例管理密码，并设置站点 HTTPS 地址。仅在可信反向代理覆盖转发头且 API 无法被绕过时启用 `TRUST_PROXY`。
 
-升级前备份数据库并验证可恢复性，停止相关服务后执行迁移、构建并启动新版本。保留部署环境的 `.env`、数据库和持久化卷。迁移可能使旧标签、巡检结果或任务失效，升级前应核对影响，必要时在后台重新处理。
+升级前备份数据库并验证可恢复性，停止相关服务后执行迁移、构建并启动新版本。保留部署环境的 `.env`、数据库和持久化卷。迁移会删除旧的商品标准化任务，保留已发布的结果。旧标签或巡检结果可能失效，必要时在后台重新处理。
 
 npm 部署升级时先清理旧 `dist/`，从项目根目录执行 `npm ci`、`npm run db:migrate`、`npm run build`，再运行 `npm start`。目录和采集任务需分别运行 `node dist/server/workers/catalog.worker.js` 与 `node dist/server/workers/crawler.worker.js`；其他 worker 的启动入口见 [package.json](package.json)。
 

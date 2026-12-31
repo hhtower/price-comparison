@@ -5,6 +5,7 @@ x-app: &app
   environment:
     DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgresql://price:change-me@postgres:5432/price_comparison}
     REDIS_URL: ${COMPOSE_REDIS_URL:-redis://redis:6379}
+    AI_TASK_REDIS_URL: redis://ai-tasks:6379
     NODE_ENV: production
   init: true
   restart: unless-stopped
@@ -15,6 +16,13 @@ x-app: &app
       condition: service_healthy
 
 services:
+  ai-tasks:
+    profiles: ["ai-standardization"]
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "no", "--save", "", "--maxmemory-policy", "noeviction"]
+    tmpfs: [/data]
+    restart: unless-stopped
+
   migrate:
     <<: *app
     build:

@@ -113,7 +113,7 @@ for (const mode of ['clean', 'legacy', 'mixed'] as const) {
       if (mode !== 'clean') await installLegacy(pool, mode === 'mixed');
       if (mode === 'mixed') await pool.query(`alter trigger invalidate_membership_shop_source on shops rename to old_shop_source_alias`);
       const before = await snapshot(pool);
-      assert.ifError((await migrator.migrateToLatest()).error);
+      assert.ifError((await migrator.migrateTo(target)).error);
       assert.deepEqual(await snapshot(pool), before, 'migration must not republish or rewrite history');
 
       await pool.query(`update shops set url='https://changed.invalid' where id=$1`, [shop]);
@@ -232,7 +232,9 @@ test('CLI --to protects legacy 067 before 068 and leaves 071 unrecorded until it
     await run();
     assert.deepEqual(await snapshot(pool), after, 'repeating --to must not re-invalidate features');
     await migrateToLatest(database);
-    assert.deepEqual(await snapshot(pool), after);
+    assert.deepEqual(await snapshot(pool), {
+      ...after, products: after.products.map(product => ({ ...product, excluded_content_version: null })),
+    });
     assert.equal((await pool.query('select count(*)::int as n from kysely_migration where name=$1', [target])).rows[0].n, 1);
   }, '067_standard_product_analytics_20261129');
 });

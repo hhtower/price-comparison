@@ -196,6 +196,6 @@ for (const upgrade of [false, true]) test(`seven-dimension read model: ${upgrade
   assert.deepEqual((await service.getFacets({})).tagFacets, []);
   assert.ok((await service.getCatalog({})).items.every(item => item.offers.every(offer => offer.tags.length === 0)));
   const rollback = await migrator.migrateTo('039_tag_workflow_20261114');
-  assert.match(String(rollback.error), /cannot be downgraded/);
+  assert.match(String(rollback.error), /Restore the pre-cutover database backup/);
   assert.deepEqual(await facts(), [], 'a refused downgrade leaves the current read model intact');
 });

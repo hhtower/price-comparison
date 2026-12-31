@@ -2,7 +2,8 @@ import { strict as assert } from 'node:assert';
 import { after, before, describe, test } from 'node:test';
 import { Kysely, PostgresDialect, sql } from 'kysely';
 import { createPostgresPool } from '../src/database/database.providers.js';
-import { migrateToLatest } from '../scripts/migrate.js';
+import { Migrator } from 'kysely/migration';
+import { migrationProvider } from '../scripts/migrate.js';
 import type { DatabaseSchema } from '../src/database/types.js';
 import { Pool } from 'pg';
 import { up as upgradeSettlementQuantity, down as downgradeSettlementQuantity } from '../src/database/migrations/008_settlement_quantity_20261004.js';
@@ -34,7 +35,8 @@ describe('AI standardization regroup migration', () => {
     process.env.PG_SCHEMA = schema;
     const pool = createPostgresPool({ ...process.env, DATABASE_URL: process.env.TEST_DATABASE_URL, PG_SCHEMA: schema });
     database = new Kysely<DatabaseSchema>({ dialect: new PostgresDialect({ pool }) });
-    await migrateToLatest(database);
+    const migrator = new Migrator({ db: database, provider: migrationProvider, migrationTableSchema: schema });
+    assert.ifError((await migrator.migrateTo('114_admin_security_20261231')).error);
   });
   after(async () => { await database?.destroy(); await admin?.query(`drop schema if exists "${schema}" cascade`); await admin?.end(); delete process.env.PG_SCHEMA; });
 

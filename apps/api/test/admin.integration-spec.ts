@@ -1,7 +1,8 @@
+import { seedAdminTasks } from './task-fixture.js';
+import { seedEvidence } from './standardization-review-fixture.js';
 import { jsonObject } from './json-object.js';
 import { withMembershipSource } from './membership-fixture.js';
 import { tagRows } from './tag-fixtures.js';
-import { pipelineVersionSnapshot, PIPELINE_VERSIONS, STANDARDIZATION_POLICY_VERSION } from '../src/ai/pipeline-versions.js';
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
@@ -182,13 +183,14 @@ describe('admin lists over real PostgreSQL', () => {
     assert.equal(members.items[0].shopName, 'Alpha Shop');
   });
 
-  test('AI jobs filter by status and shop while serializing every bigint', async () => {
-    const query = new URLSearchParams({ status: 'succeeded', shopId: ids.shopAlpha!.toString(), limit: '10' });
+  test('AI jobs filter by status and shop while serializing every bigint', async context => {
+    const [queued] = await seedAdminTasks(context, ids.shopAlpha!, 1);
+    const query = new URLSearchParams({ status: 'queued', shopId: ids.shopAlpha!.toString(), limit: '10' });
     const jobs = await get(`ai/jobs?${query}`);
     assert.equal(jobs.items.length, 1);
-    assert.equal(jobs.items[0].id, ids.jobSucceeded!.toString());
+    assert.equal(jobs.items[0].id, queued);
     assert.equal(jobs.items[0].total, '1');
-    assert.equal(jobs.items[0].processed, '1');
+    assert.equal(jobs.items[0].processed, '0');
     assert.equal(jobs.items[0].scopeShopId, ids.shopAlpha!.toString());
     assert.doesNotThrow(() => JSON.stringify(jobs));
     const fields = Object.keys(jobs.items[0]);
@@ -301,13 +303,10 @@ describe('admin lists over real PostgreSQL', () => {
       reasonCode: 'assignment_unavailable', processingDisposition: 'review_required',
       reason: '原归属标准尚未验证、已隔离或已合并，需要选择有效标准重新核验。',
     });
-    const job = await database.insertInto('ai_jobs').values({ status: 'succeeded', total: 1n, processed: 1n, applied: 1n, model: 'test', scope_shop_id: ids.shopAlpha!,
-      prompt_version: PIPELINE_VERSIONS.prompt, rule_version: STANDARDIZATION_POLICY_VERSION, pipeline_versions: jsonb(pipelineVersionSnapshot('test')),
-    }).returning('id').executeTakeFirstOrThrow();
+    const job = await seedEvidence(database, [ids.productBeta!], 'classified');
     const product = await database.selectFrom('products').select(['content_version', 'content_fingerprint']).where('id', '=', ids.productBeta!).executeTakeFirstOrThrow();
-    await database.insertInto('ai_job_inputs').values({ job_id: job.id, input_id: ids.productBeta!, fingerprint: product.content_fingerprint, payload: jsonb({}), status: 'succeeded', content_version: product.content_version }).execute();
-    await database.insertInto('ai_job_input_members').values({ job_id: job.id, input_id: ids.productBeta!, product_id: ids.productBeta!, fingerprint: product.content_fingerprint, payload: jsonb({}), status: 'classified', content_version: product.content_version }).execute();
-    await database.insertInto('ai_standardization_results').values({
+    await database.insertInto('product_identity_results').values({
+      created_at: new Date(), current_assignment_preserved: false,
       job_id: job.id, product_id: ids.productBeta!, input_id: ids.productBeta!, content_version: product.content_version,
       fingerprint: product.content_fingerprint, status: 'classified', standard_product_id: ids.standardBackup!,
       reason: 'integration fixture', decision: jsonb({ preserved: true }), tags: jsonb([{ name: 'ai', value: 'unchanged' }]), evidence: jsonb([]),
@@ -317,10 +316,10 @@ describe('admin lists over real PostgreSQL', () => {
     assert.ok(pending.items.some(item => item.id === ids.productAlpha!.toString()));
     assert.ok(pending.items.some(item => item.id === ids.productBeta!.toString()), 'a classified result without a published assignment still requires processing');
     assert.ok(!pending.items.some(item => item.name === 'Deleted Product'));
-    await database.updateTable('ai_standardization_results').set({ status: 'unclassified', standard_product_id: null, reason_code: 'unmatched' }).where('product_id', '=', ids.productBeta!).where('content_version', '=', product.content_version).execute();
+    await database.updateTable('product_identity_results').set({ status: 'unclassified', standard_product_id: null, reason_code: 'unmatched' }).where('product_id', '=', ids.productBeta!).where('content_version', '=', product.content_version).execute();
     const pendingAfterUnclassified = await get('products?pending=true');
     assert.ok(pendingAfterUnclassified.items.some(item => item.id === ids.productBeta!.toString()));
-    await database.updateTable('ai_standardization_results').set({ status: 'classified', standard_product_id: ids.standardBackup, reason_code: null }).where('product_id', '=', ids.productBeta!).where('content_version', '=', product.content_version).execute();
+    await database.updateTable('product_identity_results').set({ status: 'classified', standard_product_id: ids.standardBackup, reason_code: null }).where('product_id', '=', ids.productBeta!).where('content_version', '=', product.content_version).execute();
     const recycled = await get('products?deleted=true');
     assert.deepEqual(recycled.items.map(item => item.name), ['Deleted Product']);
 
@@ -345,7 +344,7 @@ describe('admin lists over real PostgreSQL', () => {
     assert.ok((await get('products?pending=true')).items.some(item => item.id === ids.productBeta!.toString()), 'an unverified manual target still requires publication');
     await database.updateTable('standard_products').set({ verification_state: 'verified' }).where('id', '=', target.id).execute();
     assert.ok(!(await get('products?pending=true')).items.some(item => item.id === ids.productBeta!.toString()));
-    const resultAfterBinding = await database.selectFrom('ai_standardization_results').select(['standard_product_id', 'tags', 'decision']).where('product_id', '=', ids.productBeta!).executeTakeFirstOrThrow();
+    const resultAfterBinding = await database.selectFrom('product_identity_results').select(['standard_product_id', 'tags', 'decision']).where('product_id', '=', ids.productBeta!).executeTakeFirstOrThrow();
     assert.deepEqual(resultAfterBinding.tags, [{ name: 'ai', value: 'unchanged' }]);
     assert.deepEqual(resultAfterBinding.decision, { preserved: true });
     assert.equal(resultAfterBinding.standard_product_id, ids.standardBackup);
@@ -567,21 +566,15 @@ describe('admin lists over real PostgreSQL', () => {
           standard_product_id: previous.id, product_id: candidate.id, assignment_source: source,
         }).execute();
       }
-      await database.insertInto('ai_job_inputs').values({
-        job_id: ids.jobSucceeded!, input_id: candidate.id, fingerprint: candidate.content_fingerprint,
-        payload: jsonb({}), status: 'succeeded', content_version: candidate.content_version,
-      }).execute();
-      await database.insertInto('ai_job_input_members').values({
-        job_id: ids.jobSucceeded!, input_id: candidate.id, product_id: candidate.id, fingerprint: candidate.content_fingerprint,
-        payload: jsonb({}), status: 'classified', content_version: candidate.content_version,
-      }).execute();
-      await database.insertInto('ai_standardization_results').values({
-        job_id: ids.jobSucceeded!, input_id: candidate.id, product_id: candidate.id, content_version: candidate.content_version,
+      const origin = await seedEvidence(database, [candidate.id], 'classified');
+      await database.insertInto('product_identity_results').values({
+        created_at: new Date(), current_assignment_preserved: false,
+        job_id: origin.id, input_id: candidate.id, product_id: candidate.id, content_version: candidate.content_version,
         fingerprint: candidate.content_fingerprint, status: 'classified', standard_product_id: previous.id,
         reason: 'historical AI decision', decision: jsonb({ preserved: true }), tags: jsonb([{ name: 'plan', value: 'old' }]),
         evidence: jsonb([]), reason_code: null, published_at: new Date(), batch_id: null,
       }).execute();
-      const historyBefore = await database.selectFrom('ai_standardization_results').selectAll().where('product_id', '=', candidate.id).execute();
+      const historyBefore = await database.selectFrom('product_identity_results').selectAll().where('product_id', '=', candidate.id).execute();
       const revisionBeforeCreate = await database.selectFrom('products').select('standardization_revision').where('id', '=', candidate.id).executeTakeFirstOrThrow();
       const versionBefore = await database.selectFrom('catalog_cache_versions').select('version').where('id', '=', 1).executeTakeFirstOrThrow();
       const created = await mutate('POST', '/standard-products', {
@@ -591,7 +584,7 @@ describe('admin lists over real PostgreSQL', () => {
       assert.equal(created.payload.memberCount, '1');
       const memberships = await database.selectFrom('standard_product_members').select(['standard_product_id', 'assignment_source', 'publication_state']).where('product_id', '=', candidate.id).execute();
       assert.deepEqual(memberships, [{ standard_product_id: BigInt(created.payload.id), assignment_source: 'human', publication_state: 'published' }]);
-      assert.deepEqual(await database.selectFrom('ai_standardization_results').selectAll().where('product_id', '=', candidate.id).execute(), historyBefore);
+      assert.deepEqual(await database.selectFrom('product_identity_results').selectAll().where('product_id', '=', candidate.id).execute(), historyBefore);
       const updated = await database.selectFrom('products').select(['standardization_revision', 'content_version']).where('id', '=', candidate.id).executeTakeFirstOrThrow();
       assert.equal(updated.standardization_revision, revisionBeforeCreate.standardization_revision + 1n);
       assert.equal(updated.content_version, candidate.content_version);
@@ -991,13 +984,6 @@ describe('admin lists over real PostgreSQL', () => {
     ids.tagColor = tags[0]!.id;
     ids.tagBrand = tags[1]!.id;
 
-    const jobs = await database.insertInto('ai_jobs').values([
-      { status: 'succeeded', total: 1n, processed: 1n, applied: 1n, model: 'task7-model', scope_shop_id: ids.shopAlpha, finished_at: new Date() },
-      { status: 'queued', total: 2n, model: 'other-model', scope_shop_id: ids.shopDeleted },
-    ]).returning(['id', 'status']).execute();
-    ids.jobSucceeded = jobs[0]!.id;
-    ids.jobQueued = jobs[1]!.id;
-
     const runs = await database.insertInto('fetch_runs').values([
       { shop_id: ids.shopAlpha, started_at: new Date(), finished_at: new Date(), status: 'succeeded', item_count: 2n },
       { shop_id: ids.shopDeleted, started_at: new Date(Date.now() - 60_000), status: 'failed', item_count: 0n, error: 'ignored' },
@@ -1005,7 +991,3 @@ describe('admin lists over real PostgreSQL', () => {
     ids.runSucceeded = runs[0]!.id;
   }
 });
-
-
-
-

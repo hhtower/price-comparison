@@ -6,6 +6,9 @@ import type { AiConcurrencyCoordinator } from './ai-concurrency.js';
 import type { ParsedStandardizationResponse } from './ai.schemas.js';
 import { classifyProviderFailure, createOpenAiModelCall } from './ai.worker.js';
 import { RedisTaskQueue } from './redis-task-queue.js';
+import { advanceAttributes, attributeModel, restoreAttributes, type AttributeTask } from './redis-attributes.js';
+import type { ClaimedJob } from '../jobs/jobs.repository.js';
+import type { StandardizationModelCall } from './ai.worker.js';
 import { reviewRequestBudget } from './review-workflow.js';
 import { validateStandardizationEvidence } from './standardization-evidence.js';
 import { needsStandardizationRepair, planStandardizationRepairs } from './standardization-repair.js';
@@ -19,6 +22,7 @@ export interface IdentityVersion {
   fingerprint: string;
   revision: string;
   displayRevision: string;
+  retryOf?: string;
 }
 
 interface RequestStep {
@@ -40,12 +44,13 @@ interface IdentityTask {
   results: IdentityResult[];
 }
 
-function encode(task: IdentityTask) {
+export function encode(task: IdentityTask | AttributeTask) {
   return JSON.stringify(task, (_key, value) => typeof value === 'bigint' ? String(value) : value);
 }
 
 function decode(payload: unknown) {
-  const task: IdentityTask = JSON.parse(String(payload));
+  const task: IdentityTask | AttributeTask = JSON.parse(String(payload));
+  if ('attribute' in task) return restoreAttributes(task);
   if (!isCurrentPipeline(task.pipeline, 'incremental')) throw new Error('Obsolete identity task');
   for (const part of [...task.pending, ...task.results]) {
     part.request = { ...part.request, inputs: part.request.inputs.map(input => ({ ...input, productId: BigInt(input.productId) })) };
@@ -53,12 +58,17 @@ function decode(payload: unknown) {
   return task;
 }
 
-export function enqueueIdentity(queue: RedisTaskQueue, request: StandardizationRequest, versions: IdentityVersion[], priority = 50) {
+export function identityKey(version: IdentityVersion) {
+  return `identity:${version.id}:${version.contentVersion}:${version.revision}:${version.displayRevision}:${version.fingerprint}:${version.retryOf ?? ''}`;
+}
+
+export function enqueueIdentity(queue: RedisTaskQueue, request: StandardizationRequest, versions: IdentityVersion[], priority = 50, scopeShopId?: string) {
   const ids = new Set(versions.map(version => version.id));
   if (!ids.size || ids.size !== versions.length || request.inputs.length !== ids.size ||
     request.inputs.some(input => !ids.delete(String(input.productId)))) throw new Error('Invalid task version snapshot');
   return queue.enqueue(encode({ pipeline: taskExecutionVersions('incremental'), versions,
-    pending: [{ stage: 'generate', request }], results: [] }), { priority });
+    pending: [{ stage: 'generate', request }], results: [] }), { priority, members: versions.map(identityKey),
+    metadata: { jobType: 'incremental', model: request.model, productIds: versions.map(version => version.id), scopeShopId } });
 }
 
 function validateResult({ request, decision }: IdentityResult) {
@@ -73,7 +83,8 @@ interface Options {
   concurrency: number;
   aiCoordinator: AiConcurrencyCoordinator;
   catalog: () => Promise<Parameters<typeof planStandardizationRepairs>[2]>;
-  publish: (versions: IdentityVersion[], results: IdentityResult[], signal: AbortSignal) => Promise<void>;
+  publish: (versions: IdentityVersion[], results: IdentityResult[], signal: AbortSignal, id: bigint) => Promise<void>;
+  publishAttributes?: (task: AttributeTask, signal: AbortSignal, id: bigint) => Promise<void>;
   environment?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
   logger?: WorkerLogger;
@@ -82,12 +93,39 @@ interface Options {
 export function createRedisIdentityWorker(options: Options) {
   const { queue, concurrency, aiCoordinator, logger } = options;
   const limits = readStandardizationRequestLimits(options.environment);
+  async function requestModel(model: StandardizationModelCall, job: ClaimedJob, signal: AbortSignal) {
+    const execute = await model.prepare!(job, signal);
+    signal.throwIfAborted();
+    await queue.reserve(job);
+    try {
+      signal.throwIfAborted();
+      return await execute();
+    } catch (error) {
+      const failure = classifyProviderFailure(error);
+      if (failure.requestOutcome === 'confirmed') await queue.confirmedFailure(job, failure.responseMetadata?.responseDiagnostic);
+      throw failure;
+    }
+  }
   return new WorkerRuntime({
     service: queue, kind: 'ai_batch', workerId: `identity-${randomUUID()}`, concurrency, aiCoordinator,
     aiConcurrency: concurrency, aiStage: 'standardization', logger, refillOnCompletion: true,
     usesAiLease: job => job.row.step === 'request',
     handler: async (job, signal) => {
       const task = decode(job.row.payload);
+      if ('attribute' in task) {
+        if (!options.publishAttributes) throw new Error('Attribute publisher required');
+        if (job.row.step === 'publish') {
+          signal.throwIfAborted();
+          await options.publishAttributes(task, signal, job.id);
+          return;
+        }
+        const response = await requestModel(attributeModel(task, job, options), job, signal);
+        if (!response.tagExtractionItems?.length) throw new Error('Missing attribute response');
+        const next = advanceAttributes(task, response.tagExtractionItems);
+        signal.throwIfAborted();
+        await queue.advance(job, next, encode(task), task.previousDecisions ? 1 : 2);
+        return 'checkpointed' as const;
+      }
       if (job.row.step === 'publish') {
         const ids = new Set(task.versions.map(version => version.id));
         for (const result of task.results) {
@@ -97,7 +135,7 @@ export function createRedisIdentityWorker(options: Options) {
         }
         if (ids.size || task.pending.length) throw new Error('Incomplete publication');
         signal.throwIfAborted();
-        await options.publish(task.versions, task.results, signal);
+        await options.publish(task.versions, task.results, signal, job.id);
         return;
       }
       const current = task.pending.shift();
@@ -105,19 +143,8 @@ export function createRedisIdentityWorker(options: Options) {
       const { request, stage, proposals } = current;
       const model = createOpenAiModelCall({ getBatchRequest: async () => ({ ...request, stage, jobId: job.id, proposals }) },
         options.environment, options.fetchImpl, logger);
-      const execute = await model.prepare!(job, signal);
-      signal.throwIfAborted();
-      await queue.reserve(job);
-      let decision: ParsedStandardizationResponse;
-      try {
-        signal.throwIfAborted();
-        const { items, missingIds } = await execute();
-        decision = { items, missingIds };
-      } catch (error) {
-        const failure = classifyProviderFailure(error);
-        if (failure.requestOutcome === 'confirmed') await queue.confirmedFailure(job, failure.responseMetadata?.responseDiagnostic);
-        throw failure;
-      }
+      const response = await requestModel(model, job, signal);
+      const decision = { items: response.items, missingIds: response.missingIds };
       validateResult({ request, decision });
       if (stage !== 'review' && decision.items.some(isReviewableStandardizationDecision)) {
         const groups = planStandardizationReviewRequests(request, decision, limits);
@@ -146,7 +173,11 @@ export async function runIdentityBackfill(repository: AiRepository, options: Omi
   if (!model) throw new Error('AI_MODEL is required');
   const worker = createRedisIdentityWorker({ ...options,
     catalog: async () => (await repository.loadCandidateCatalog()).index,
-    publish: (versions, results, abort) => repository.publishMissingIdentities(versions, results, abort),
+    publish: async (versions, results, abort, id) => {
+      await repository.publishMissingIdentities(versions, results, abort, id);
+      await repository.planAttributes(options.queue, model, versions.map(version => BigInt(version.id)));
+    },
+    publishAttributes: (task, abort, id) => repository.publishAttributes(task, abort, id),
   });
   const pending = new Set<bigint>();
   const counts = { products: 0, excluded: 0, oversized: 0, succeeded: 0, failed: 0 };
@@ -165,7 +196,7 @@ export async function runIdentityBackfill(repository: AiRepository, options: Omi
   }
   try {
     signal.throwIfAborted();
-    for await (const batch of repository.planMissingIdentities(model)) {
+    for await (const batch of repository.planMissingIdentities(model, { queue: options.queue })) {
       signal.throwIfAborted();
       if (batch.excluded !== undefined) { counts.excluded += batch.excluded; continue; }
       if (batch.oversized !== undefined) { counts.oversized += batch.oversized; continue; }

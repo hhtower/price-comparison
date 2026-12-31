@@ -8,13 +8,11 @@ import { Kysely, PostgresDialect, sql } from 'kysely';
 import { Pool } from 'pg';
 import { migrateToLatest } from '../scripts/migrate.js';
 import { jsonb, type DatabaseSchema } from '../src/database/types.js';
-import { cancelDeletedProductOutbox, lockProductNameWrites, propagateDeletedProductNames, softDeleteProductNames } from '../src/products/product-name-deletion.js';
+import { lockProductNameWrites, propagateDeletedProductNames, softDeleteProductNames } from '../src/products/product-name-deletion.js';
 import { ProductsRepository } from '../src/products/products.repository.js';
 import { ProductsService } from '../src/products/products.service.js';
 import { reconcileDeletedProductNames } from '../src/products/product-name-deletion-repair.js';
-import { StandardizationRepository } from '../src/standardization/standardization.repository.js';
 import { AiRepository } from '../src/ai/ai.repository.js';
-import { createTagJob } from '../src/ai/tag-extraction-jobs.js';
 import { productContentFingerprint } from '../src/standardization/fingerprint.js';
 
 let db: Kysely<DatabaseSchema>, admin: Pool, schema: string, products: ProductsRepository;
@@ -109,7 +107,8 @@ test('a historical deleted name suppresses new imports, crawls and renamed listi
   const crawled = await db.transaction().execute(tx => products.upsertFetchedProducts(tx, [{ ...item, externalId: randomUUID() }]));
   const crawledId = [...crawled.productIds.values()][0]!;
   assert.equal(await products.findById(crawledId), undefined);
-  assert.deepEqual(await new StandardizationRepository(db, new AiRepository(db)).claimOutbox('deleted-name-test'), []);
+  const pending = await new AiRepository(db).missingIdentityIds();
+  assert.ok([importedId, crawledId].every(id => !pending.includes(String(id))));
   await products.update(shop.id, { name: deleted.name });
   assert.equal(await products.findById(shop.id), undefined);
 });
@@ -143,7 +142,7 @@ test('mixed imports lock only requested shop and external ID pairs', async () =>
         const crawled = await connection.transaction().execute(tx => repository.upsertFetchedProducts(tx, input));
         assert.deepEqual(crawled.productIds, imported);
         assert.equal(crawled.unchangedProducts.length, 3);
-        assert.equal((await connection.selectFrom('standardization_outbox').select('id')
+        assert.equal((await connection.selectFrom('product_change_events').select('id')
           .where('product_id', 'in', [...imported.values()]).execute()).length, 3);
       } finally {
         await sql`reset lock_timeout`.execute(connection);
@@ -177,42 +176,13 @@ test('historical deletion repair previews, requires backup, preserves versions a
   assert.deepEqual((await reconcileDeletedProductNames(db)).changes, []);
 });
 
-test('deletion cancels queued and running claims without requeueing unchanged restored products', async () => {
-  const first = await seed('待标准化后删除');
-  const peer = await seed(first.name);
-  for (const [product, status] of [[first, 'queued'], [peer, 'running']] as const) {
-    const event = await db.insertInto('product_change_events').values({ product_id: product.id, shop_id: product.shop_id,
-      content_version: product.content_version, fingerprint: product.content_fingerprint, event_type: 'created', payload: jsonb({}) }).returning('id').executeTakeFirstOrThrow();
-    await db.insertInto('standardization_outbox').values({ product_id: product.id, event_id: event.id,
-      fingerprint: product.content_fingerprint, status, claimed_by: 'old-worker', claim_token: 'old-claim', lease_until: new Date(Date.now() + 60000) }).execute();
-  }
-  await products.softDelete(first.id);
-  const cancelled = await db.selectFrom('standardization_outbox').select(['status', 'claimed_by', 'claim_token', 'lease_until'])
-    .where('product_id', 'in', [first.id, peer.id]).execute();
-  assert.deepEqual(cancelled, Array.from({ length: 2 }, () => ({ status: 'cancelled', claimed_by: null, claim_token: null, lease_until: null })));
-
+test('restoring a deleted product makes it eligible for regeneration without a new change event', async () => {
   const sole = await seed('恢复未处理商品');
   await products.softDelete(sole.id);
   await products.restore(sole.id);
-  assert.deepEqual(await db.selectFrom('standardization_outbox').select('id').where('product_id', '=', sole.id).execute(), []);
+  assert.ok((await new AiRepository(db).missingIdentityIds()).includes(String(sole.id)));
   assert.deepEqual(await db.selectFrom('product_change_events').select('id').where('product_id', '=', sole.id).execute(), []);
   assert.equal(await products.restore(sole.id), undefined);
-});
-
-test('crawler restoration does not restart an interrupted execution with unchanged evidence', async () => {
-  const item = await seed('爬虫恢复未处理商品');
-  await seedUsableOffers(db, [item.id]);
-  await db.updateTable('products').set({ content_fingerprint: productContentFingerprint(item) }).where('id', '=', item.id).execute();
-  const ai = new AiRepository(db);
-  const original = await ai.createJob({ model: 'mock', productIds: [item.id], jobType: 'incremental' });
-  await db.updateTable('ai_jobs').set({ status: 'cancelled', cancel_requested: true }).where('id', '=', original.id).execute();
-  await db.transaction().execute(tx => softDeleteProductNames(tx, [item.id], 'crawler_missing'));
-  await db.transaction().execute(tx => products.upsertFetchedProducts(tx, [{ shopId: item.shop_id, externalId: item.external_id,
-    name: item.name, spec: item.spec, normalizedKey: item.normalized_key, url: '' }]));
-  const queued = await db.selectFrom('standardization_outbox').selectAll().where('product_id', '=', item.id).where('status', '=', 'queued').execute();
-  assert.equal(queued.length, 0);
-  assert.equal((await products.findById(item.id))!.standardization_revision, item.standardization_revision);
-  assert.equal((await ai.createJob({ model: 'mock', productIds: [item.id], jobType: 'incremental' })).total, 0n);
 });
 
 for (const path of ['single', 'batch', 'crawler'] as const) {
@@ -222,20 +192,13 @@ for (const path of ['single', 'batch', 'crawler'] as const) {
     const fingerprint = productContentFingerprint(item);
     await db.updateTable('products').set({ content_fingerprint: fingerprint }).where('id', '=', item.id).execute();
     const ai = new AiRepository(db);
-    const identity = await ai.createJob({ model: 'mock', productIds: [item.id], jobType: 'incremental' });
-    await db.updateTable('ai_jobs').set({ status: 'succeeded', phase: 'completed' }).where('id', '=', identity.id).execute();
-    await db.updateTable('ai_job_input_members').set({ status: 'classified' }).where('job_id', '=', identity.id).execute();
     const standard = await db.insertInto('standard_products').values({ name: `Restored ${path}`, verification_state: 'verified' }).returning('id').executeTakeFirstOrThrow();
     await db.insertInto('standard_product_members').values({ product_id: item.id, standard_product_id: standard.id,
       assignment_source: 'ai', publication_state: 'published' }).execute();
-    const tag = await db.transaction().execute(tx => createTagJob(tx, { model: 'mock', productIds: [item.id], parentIdentityJobId: identity.id }));
-    await db.updateTable('ai_jobs').set({ status: 'succeeded', phase: 'completed' }).where('id', '=', tag.id).execute();
-    await db.updateTable('ai_job_input_members').set({ status: 'classified', output: jsonb({ outcome: 'updated' }) }).where('job_id', '=', tag.id).execute();
     await db.insertInto('product_tags').values(tagRows({ product_id: item.id, name: 'duration', value: 'monthly' })).execute();
     const before = (await products.findById(item.id))!;
     const membership = await db.selectFrom('standard_product_members').selectAll().where('product_id', '=', item.id).execute();
     const tags = await products.listTags(item.id);
-    assert.equal(Number((await ai.adminTaskQueue({ jobType: 'tag_extraction', status: 'all', scopeShopId: item.shop_id, limit: 1 })).summary.pendingProducts), 0);
 
     await db.transaction().execute(tx => softDeleteProductNames(tx, [item.id], path === 'crawler' ? 'crawler_missing' : 'manual'));
     assert.equal(await products.findById(item.id), undefined);
@@ -254,10 +217,8 @@ for (const path of ['single', 'batch', 'crawler'] as const) {
     assert.equal(restored.standardization_revision, before.standardization_revision);
     assert.deepEqual(await db.selectFrom('standard_product_members').selectAll().where('product_id', '=', item.id).execute(), membership);
     assert.deepEqual(await products.listTags(item.id), tags);
-    assert.equal(Number((await ai.adminTaskQueue({ jobType: 'tag_extraction', status: 'all', scopeShopId: item.shop_id, limit: 1 })).summary.pendingProducts), 0);
-    assert.deepEqual(await db.selectFrom('standardization_outbox').select('id').where('product_id', '=', item.id).execute(), []);
     assert.deepEqual(await db.selectFrom('product_change_events').select('id').where('product_id', '=', item.id).execute(), []);
-    assert.equal((await ai.createJob({ model: 'mock', productIds: [item.id], jobType: 'incremental' })).total, 0n);
+    assert.ok(!(await ai.missingIdentityIds()).includes(String(item.id)));
   });
 }
 
@@ -266,14 +227,12 @@ test('crawler retirement only deletes the missing listing and preserves same-nam
   const peer = await seed('gpt plus 爬虫下架', '年卡');
   const event = await db.insertInto('product_change_events').values({ product_id: peer.id, shop_id: peer.shop_id,
     content_version: peer.content_version, fingerprint: peer.content_fingerprint, event_type: 'created', payload: jsonb({}) }).returning('id').executeTakeFirstOrThrow();
-  const outbox = await db.insertInto('standardization_outbox').values({ product_id: peer.id, event_id: event.id,
-    fingerprint: peer.content_fingerprint, status: 'running' }).returning('id').executeTakeFirstOrThrow();
   const deleted = await db.transaction().execute(tx => softDeleteProductNames(tx, [missing.id], 'crawler_missing'));
   assert.deepEqual(deleted, [missing.id]);
   const saved = await db.selectFrom('products').selectAll().where('id', '=', peer.id).executeTakeFirstOrThrow();
   assert.equal(saved.deleted_at, null);
   assert.equal(saved.standardization_revision, peer.standardization_revision);
-  assert.equal((await db.selectFrom('standardization_outbox').select('status').where('id', '=', outbox.id).executeTakeFirstOrThrow()).status, 'running');
+  assert.ok(await db.selectFrom('product_change_events').select('id').where('id', '=', event.id).executeTakeFirst());
 });
 
 for (const source of ['crawler_missing', 'linked'] as const) {
@@ -310,29 +269,14 @@ test('crawler reappearance cannot restore a listing blocked by an intentional sa
   await db.transaction().execute(tx => products.upsertFetchedProducts(tx, [{ shopId: missing.shop_id, externalId: missing.external_id,
     name: missing.name, normalizedKey: missing.normalized_key, url: '' }]));
   assert.equal(await products.findById(missing.id), undefined);
-  assert.equal((await db.selectFrom('standardization_outbox').select('id').where('product_id', '=', missing.id).where('status', 'in', ['queued', 'running']).execute()).length, 0);
+  assert.ok(!(await new AiRepository(db).missingIdentityIds()).includes(String(missing.id)));
 });
 
-test('imports suppressed by a deleted name never leave a live outbox claim', async () => {
+test('imports suppressed by a deleted name are not eligible for generation', async () => {
   const deleted = await seed('禁止重新导入商品', '', true);
   const ids = await products.upsertBatch([{ shopId: deleted.shop_id, externalId: randomUUID(), name: deleted.name, normalizedKey: deleted.name, url: '' }]);
-  const live = await db.selectFrom('standardization_outbox').select('id').where('product_id', 'in', [...ids.values()]).where('status', 'in', ['queued', 'running']).execute();
-  assert.deepEqual(live, []);
-});
-
-test('historical outbox recovery skips a product currently being restored', async () => {
-  const product = await seed('并发恢复历史队列', '', true);
-  const event = await db.insertInto('product_change_events').values({ product_id: product.id, shop_id: product.shop_id,
-    content_version: product.content_version, fingerprint: product.content_fingerprint, event_type: 'created', payload: jsonb({}) }).returning('id').executeTakeFirstOrThrow();
-  const outbox = await db.insertInto('standardization_outbox').values({ product_id: product.id, event_id: event.id, fingerprint: product.content_fingerprint }).returning('id').executeTakeFirstOrThrow();
-  await db.transaction().execute(async tx => {
-    await tx.updateTable('products').set({ deleted_at: null }).where('id', '=', product.id).execute();
-    await cancelDeletedProductOutbox(db);
-    assert.equal((await tx.selectFrom('standardization_outbox').select('status').where('id', '=', outbox.id).executeTakeFirstOrThrow()).status, 'queued');
-  });
-  await db.updateTable('products').set({ deleted_at: new Date() }).where('id', '=', product.id).execute();
-  await cancelDeletedProductOutbox(db);
-  assert.equal((await db.selectFrom('standardization_outbox').select('status').where('id', '=', outbox.id).executeTakeFirstOrThrow()).status, 'cancelled');
+  const live = await new AiRepository(db).missingIdentityIds();
+  assert.ok([...ids.values()].every(id => !live.includes(String(id))));
 });
 
 test('batch restore restores only selected crawler and orphan linked tombstones, retaining intentional name blocks', async () => {
@@ -359,8 +303,8 @@ test('batch restore restores only selected crawler and orphan linked tombstones,
   for (const product of [unselected, intentional, blocked]) assert.equal(await products.findById(product.id), undefined);
   const after = await db.selectFrom('catalog_cache_versions').select('version').where('id', '=', 1).executeTakeFirstOrThrow();
   assert.equal(after.version, before.version + 1n);
-  const queued = await db.selectFrom('standardization_outbox').select('product_id').where('product_id', 'in', [crawler.id, linked.id]).where('status', '=', 'queued').orderBy('product_id').execute();
-  assert.deepEqual(queued, []);
+  const pending = await new AiRepository(db).missingIdentityIds();
+  assert.ok([crawler, linked].every(product => pending.includes(String(product.id))));
   assert.deepEqual((await service.restoreBatch([crawler.id, linked.id])).success, []);
   assert.equal((await db.selectFrom('catalog_cache_versions').select('version').where('id', '=', 1).executeTakeFirstOrThrow()).version, after.version);
 });
@@ -372,7 +316,7 @@ test('batch restore rolls back visibility when catalog invalidation fails', asyn
   try {
     await assert.rejects(new ProductsService(products).restoreBatch([product.id]), /catalog cache version row is missing/);
     assert.equal(await products.findById(product.id), undefined);
-    assert.deepEqual(await db.selectFrom('standardization_outbox').select('id').where('product_id', '=', product.id).execute(), []);
+    assert.ok(!(await new AiRepository(db).missingIdentityIds()).includes(String(product.id)));
   } finally {
     await db.insertInto('catalog_cache_versions').values({ id: 1, version: 1n }).execute();
   }

@@ -21,7 +21,6 @@ import { AdminRepository } from '../src/admin/admin.repository.js';
 import { ProductsRepository, productMapKey } from '../src/products/products.repository.js';
 import { ProductsService } from '../src/products/products.service.js';
 import { productContentFingerprint } from '../src/standardization/fingerprint.js';
-import { StandardizationRepository } from '../src/standardization/standardization.repository.js';
 
 import { setupAdminFactors } from './admin-factors.js';
 
@@ -227,7 +226,6 @@ describe('shop, product, and offer repositories', () => {
       { product_id: firstId, event_type: 'created', fingerprint: initialFingerprint, content_version: 1n },
       { product_id: firstId, event_type: 'evidence_changed', fingerprint: changedFingerprint, content_version: 2n },
     ]);
-    assert.deepEqual(await database.selectFrom('standardization_outbox').select(['event_id', 'product_id', 'fingerprint', 'status']).orderBy('id').execute(), events.map(event => ({ event_id: event.id, product_id: event.product_id, fingerprint: event.fingerprint, status: 'queued' })));
   });
 
   test('concurrent first imports create one content version and one standardization event', async () => {
@@ -239,7 +237,6 @@ describe('shop, product, and offer repositories', () => {
     assert.deepEqual(first, second);
     assert.deepEqual(await database.selectFrom('products').select('content_version').execute(), [{ content_version: 1n }]);
     assert.deepEqual(await database.selectFrom('product_change_events').select('event_type').execute(), [{ event_type: 'created' }]);
-    assert.equal((await database.selectFrom('standardization_outbox').select('id').execute()).length, 1);
   });
 
   test('source evidence changes invalidate standardization identically for human and AI assignments', async () => {
@@ -379,7 +376,7 @@ describe('shop, product, and offer repositories', () => {
     assert.equal((await database.selectFrom('product_change_events').select('id').where('product_id', '=', productId).execute()).length, 1);
   });
 
-  test('deleted product evidence stays queued for review after restoration without reviving the product', async () => {
+  test('updated evidence on a deleted product does not revive it or enqueue a change event', async () => {
     const shops = testingModule.get(ShopsRepository);
     const products = testingModule.get(ProductsRepository);
     const shop = await shops.upsert({ platform: 'market-a', url: 'https://deleted.invalid', name: 'Deleted', enabled: true });
@@ -387,14 +384,10 @@ describe('shop, product, and offer repositories', () => {
     const id = ids.get(productMapKey(shop.id, 'gone'))!;
     const original = (await products.findById(id))!;
     const database = testingModule.get<Kysely<DatabaseSchema>>(DATABASE);
-    await database.updateTable('standardization_outbox').set({ status: 'succeeded' }).where('product_id', '=', id).execute();
     await products.softDelete(id);
     await products.upsertBatch([{ shopId: shop.id, externalId: 'gone', name: 'Still gone', normalizedKey: 'still-gone', url: 'https://deleted.invalid/gone' }]);
     assert.equal(await products.findById(id), undefined);
-    assert.equal((await database.selectFrom('product_change_events').select('id').where('product_id', '=', id).execute()).length, 2);
-    assert.equal((await database.selectFrom('standardization_outbox').select('id').where('product_id', '=', id).execute()).length, 2);
-    const standardization = testingModule.get(StandardizationRepository);
-    assert.deepEqual(await standardization.claimOutbox('restored-product'), []);
+    assert.equal((await database.selectFrom('product_change_events').select('id').where('product_id', '=', id).execute()).length, 1);
     const deleted = await database.selectFrom('products').selectAll().where('id', '=', id).executeTakeFirstOrThrow();
     assert.ok(deleted.deleted_at);
     assert.equal(deleted.deletion_source, 'manual');
@@ -403,10 +396,7 @@ describe('shop, product, and offer repositories', () => {
     const restored = await products.restore(id);
     assert.equal(restored!.content_version, deleted.content_version);
     assert.equal(restored!.standardization_revision, deleted.standardization_revision);
-    const claims = await standardization.claimOutbox('restored-product');
-    assert.equal(claims.length, 1);
-    assert.equal(claims[0]!.product_id, id);
-    assert.equal(claims[0]!.fingerprint, restored!.content_fingerprint);
+    assert.equal(restored!.content_fingerprint, deleted.content_fingerprint);
   });
 
   test('batch soft deletion preserves distinct names and invalidates the catalog once', async () => {

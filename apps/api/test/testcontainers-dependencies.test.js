@@ -8,14 +8,10 @@ import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
 const containerRequire = createRequire(require.resolve('testcontainers'));
-const archiver = containerRequire('archiver');
-const archiveRequire = createRequire(containerRequire.resolve('archiver'));
-const { globSync } = createRequire(archiveRequire.resolve('archiver-utils'))('glob');
-const readdirGlob = archiveRequire('readdir-glob');
-const tar = archiveRequire('tar-stream');
+const tarFs = containerRequire('tar-fs');
+const tar = containerRequire('tar-stream');
 
-async function archiveFiles(append) {
-  const archive = archiver('tar');
+async function archiveFiles(directory, options) {
   const extract = tar.extract();
   const files = new Map();
   extract.on('entry', (header, stream, next) => {
@@ -27,14 +23,11 @@ async function archiveFiles(append) {
       next();
     });
   });
-  const extracting = pipeline(archive, extract);
-  append(archive);
-  await archive.finalize();
-  await extracting;
+  await pipeline(tarFs.pack(directory, options), extract);
   return files;
 }
 
-test('testcontainers archive dependencies preserve directory contents and glob filtering', async () => {
+test('testcontainers archive dependencies preserve directory contents and selected entries', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'testcontainers-archive-'));
   try {
     for (const name of ['nested', 'skip', '.hidden']) await mkdir(join(directory, name));
@@ -43,20 +36,11 @@ test('testcontainers archive dependencies preserve directory contents and glob f
       ['skip/skip.txt', 'skip'], ['.hidden/hidden.txt', 'hidden'],
     ];
     for (const [name, content] of fixture) await writeFile(join(directory, name), content);
-    const normalize = value => value.replaceAll('\\', '/');
-    assert.deepEqual(globSync('**/*.{txt,json}', { cwd: directory, nodir: true, ignore: '**/skip/**' })
-      .map(normalize).sort(), ['nested/two.json', 'one.txt']);
-    const matches = await new Promise((resolveMatches, reject) => {
-      const files = [];
-      readdirGlob(directory, { pattern: '**/*.txt', ignore: '**/skip/**', nodir: true })
-        .on('match', entry => files.push(normalize(entry.relative)))
-        .on('error', reject).on('end', () => resolveMatches(files.sort()));
+    const full = await archiveFiles(directory);
+    for (const [name, content] of fixture) assert.equal(full.get(name), content);
+    const filtered = await archiveFiles(directory, {
+      entries: ['one.txt'], map: header => ({ ...header, name: 'selected/' + header.name }),
     });
-    assert.deepEqual(matches, ['one.txt']);
-    const full = await archiveFiles(archive => archive.directory(directory, 'payload'));
-    for (const [name, content] of fixture) assert.equal(full.get('payload/' + name), content);
-    const filtered = await archiveFiles(archive => archive.glob('**/*.txt',
-      { cwd: directory, ignore: '**/skip/**' }, { prefix: 'selected' }));
     assert.deepEqual([...filtered.entries()], [['selected/one.txt', 'one']]);
   } finally {
     assert.ok(resolve(directory).startsWith(resolve(tmpdir()) + sep)

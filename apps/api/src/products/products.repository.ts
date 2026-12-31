@@ -13,6 +13,7 @@ import { DomainConflictError, DomainNotFoundError } from '../common/errors.js';
 import { hasBlockingProductNameDeletion, lockProductNameWrites, lockProductRowNames, propagateDeletedProductNames, restoreCrawlerProducts, softDeleteProductNames } from './product-name-deletion.js';
 import { buildExtractionPayload } from '../ai/adaptive-batching.js';
 import { buildCanonicalStandardKey } from '../standardization/canonical-key.js';
+import { notifyProductChanges } from '../standardization/product-changes.js';
 import { IDENTITY_POLICY_VERSION, identityEvidenceConflict, isValidCatalogIdentity } from '../standardization/identity-policy.js';
 import { normalizeSpec, withoutSpecAliases } from './product-spec.js';
 import type { ProductAssignmentCorrectionDto } from './product-assignment-correction.dto.js';
@@ -307,10 +308,8 @@ export class ProductsRepository {
       });
       await clearStandardizationData(transaction, changedProducts);
       if (events.length) {
-        const inserted = await transaction.insertInto('product_change_events').values(events).returning(['id', 'product_id', 'fingerprint']).execute();
-        await transaction.insertInto('standardization_outbox').values(inserted.map(event => ({
-          product_id: event.product_id, event_id: event.id, fingerprint: event.fingerprint, status: 'queued',
-        }))).onConflict(conflict => conflict.doNothing()).execute();
+        await transaction.insertInto('product_change_events').values(events).execute();
+        await notifyProductChanges(transaction, events.map(event => event.product_id));
       }
       await propagateDeletedProductNames(transaction, input.map(row => row.name));
       await bumpCatalogVersion(transaction);
@@ -417,14 +416,14 @@ export class ProductsRepository {
       updated = await transaction.selectFrom('products').selectAll().where('id', '=', id).executeTakeFirstOrThrow();
       if (changed && !updated.deleted_at) {
         await clearStandardizationData(transaction, [previous]);
-        const event = await transaction.insertInto('product_change_events').values({
+        await transaction.insertInto('product_change_events').values({
           product_id: id, shop_id: updated.shop_id, content_version: updated.content_version,
           fingerprint, event_type: 'evidence_changed', payload: jsonb({
             sourceName: updated.source_name, description: updated.source_description,
             ...normalizeProductEvidence({ name: updated.name, spec: updated.spec, sourceCategory: updated.source_category, sourceData: updated.source_data }),
           } as unknown as JsonValue),
-        }).returning('id').executeTakeFirstOrThrow();
-        await transaction.insertInto('standardization_outbox').values({ product_id: id, event_id: event.id, fingerprint, status: 'queued' }).onConflict(c => c.doNothing()).execute();
+        }).execute();
+        await notifyProductChanges(transaction, [id]);
         updated = await transaction.selectFrom('products').selectAll().where('id', '=', id).executeTakeFirstOrThrow();
       }
       await bumpCatalogVersion(transaction);

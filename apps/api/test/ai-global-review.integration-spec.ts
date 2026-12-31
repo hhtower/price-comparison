@@ -1,3 +1,4 @@
+import { seedEvidence } from './standardization-review-fixture.js';
 import { tagRows } from './tag-fixtures.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -8,7 +9,7 @@ import { migrateToLatest } from '../scripts/migrate.js';
 import { AiRepository } from '../src/ai/ai.repository.js';
 import { jsonb, type DatabaseSchema, type JsonValue } from '../src/database/types.js';
 import { recordManualDecisions } from '../src/standardization/decision-history.js';
-import { hasActiveStandardizationWork, hasCurrentStandardizationResult, productStandardizationOutcome } from '../src/ai/product-standardization-state.js';
+import { hasCurrentStandardizationResult, productStandardizationOutcome } from '../src/ai/product-standardization-state.js';
 import { buildMembershipFeatures } from '../src/standardization/membership-classification.js';
 import { seedUsableOffers } from './standardization-review-fixture.js';
 
@@ -48,47 +49,34 @@ describe('global standard product review', () => {
     // These fixtures exercise identity outcomes after the prerequisite fact check.
     await db.updateTable('products').set({ membership_features: jsonb(buildMembershipFeatures([], source, [], 'short_term') as unknown as JsonValue) })
       .where('id', '=', productId).execute();
-    const job = await repository.createJob({ model: 'mock', productIds: [productId] });
-    const input = await db.selectFrom('ai_job_input_members').selectAll().where('job_id', '=', job.id).executeTakeFirstOrThrow();
-    await db.insertInto('ai_standardization_results').values({
+    const job = await seedEvidence(db, [productId], standardId === null ? 'unclassified' : 'classified');
+    const input = { input_id: productId, content_version: source.content_version, fingerprint: source.content_fingerprint };
+    await db.insertInto('product_identity_results').values({
+      created_at: new Date(), current_assignment_preserved: false,
       job_id: job.id, product_id: productId, input_id: input.input_id, content_version: input.content_version,
       fingerprint: input.fingerprint, status: standardId === null ? 'unclassified' : 'classified',
       standard_product_id: standardId, reason_code: standardId === null ? reasonCode : null,
       reason: `reason ${job.id}`, decision: jsonb({}), evidence: jsonb(['old evidence']),
       tags: jsonb([{ name: '周期', value: '旧标签' }]), published_at: new Date(),
     }).execute();
-    await db.updateTable('ai_jobs').set({ status: 'succeeded' }).where('id', '=', job.id).execute();
     return job.id;
   }
 
-  test('a different fingerprint cannot count as current results or active work at the same version', async () => {
+  test('a different fingerprint cannot count as current results at the same version', async () => {
     const p = await product('fingerprint cutover');
     const jobId = await result(p.id, null, 'unmatched');
     const state = () => db.selectFrom('products as p').select([
       hasCurrentStandardizationResult().as('handled'),
-      hasActiveStandardizationWork.as('active'),
       productStandardizationOutcome().as('outcome'),
     ]).where('p.id', '=', p.id).executeTakeFirstOrThrow();
     assert.equal((await state()).handled, true);
     assert.equal((await state()).outcome, null);
-    await db.updateTable('ai_jobs').set({ status: 'queued' }).where('id', '=', jobId).execute();
-    assert.equal((await state()).active, true);
     await db.updateTable('products').set({ content_fingerprint: 'new-source-fingerprint' }).where('id', '=', p.id).execute();
-    assert.deepEqual(await state(), { handled: false, active: false, outcome: null });
+    assert.deepEqual(await state(), { handled: false, outcome: null });
     const pending = await repository.missingIdentityIds();
     assert.ok(pending.includes(String(p.id)));
-    await db.updateTable('ai_job_input_members').set({ fingerprint: 'new-source-fingerprint' }).where('job_id', '=', jobId).execute();
-    assert.equal((await state()).handled, false, 'a stale result remains invalid even if its member matches');
-    await db.updateTable('ai_jobs').set({ status: 'succeeded' }).where('id', '=', jobId).execute();
-    const event = await db.insertInto('product_change_events').values({
-      product_id: p.id, shop_id: p.shop_id, content_version: p.content_version,
-      fingerprint: 'old-fingerprint', event_type: 'evidence_changed', payload: jsonb({}),
-    }).returning('id').executeTakeFirstOrThrow();
-    await db.insertInto('standardization_outbox').values({
-      product_id: p.id, event_id: event.id, fingerprint: 'old-fingerprint',
-    }).execute();
-    assert.ok((await repository.missingIdentityIds()).includes(String(p.id)),
-      'an old-fingerprint event at the same version cannot block backfill');
+    await sql`update product_ai_evidence set fingerprint='new-source-fingerprint' where job_id=${jobId}`.execute(db);
+    assert.equal((await state()).handled, false, 'a stale decision remains invalid even if its source matches');
     assert.equal((await repository.listGlobalResults({ limit: 100 })).items.find(item => item.productId === String(p.id))?.reasonCode,
       'source_changed');
     await db.updateTable('products').set({ deleted_at: new Date() }).where('id', '=', p.id).execute();
@@ -106,7 +94,7 @@ describe('global standard product review', () => {
     const j2 = await result(p1.id, a.id);
     const j3 = await result(p2.id, a.id);
     const currentDecision = { status: 'classified', identity: { kind: 'existing', id: String(a.id) } };
-    await db.updateTable('ai_standardization_results').set({ decision: jsonb(currentDecision) }).where('job_id', '=', j2).execute();
+    await db.updateTable('product_identity_results').set({ decision: jsonb(currentDecision) }).where('job_id', '=', j2).execute();
     await db.insertInto('standard_product_members').values([
       { product_id: p1.id, standard_product_id: a.id, assignment_source: 'ai', decision_version: j2 },
       { product_id: p2.id, standard_product_id: a.id, assignment_source: 'ai', decision_version: j3 },
@@ -175,7 +163,7 @@ describe('global standard product review', () => {
     await result(b.id, null, 'unmatched');
     await result(changed.id, null, 'unmatched');
     await db.updateTable('products').set({ content_version: 2n, standardization_revision: 1n }).where('id', '=', changed.id).execute();
-    await db.updateTable('ai_standardization_results').set({ published_at: sql`now() + interval '1 day'` }).where('job_id', '=', older).execute();
+    await db.updateTable('product_identity_results').set({ published_at: sql`now() + interval '1 day'` }).where('job_id', '=', older).execute();
     const page = await repository.listGlobalResults({ limit: 2 });
     assert.deepEqual(page.items.map(row => [row.productId, row.reasonCode]), [[String(a.id), 'invalid_response'], [String(b.id), 'unmatched']]);
     assert.equal(page.items[0]?.sourceJobId, String(newer));

@@ -19,7 +19,6 @@ export interface TagExtractionResponse {
   }>;
 }
 
-/** One product's evidence payload as stored in ai_job_inputs.payload */
 export interface TagExtractionInput {
   id: string;
   name: string;

@@ -33,7 +33,7 @@ test('16688 domain migration preserves identities and history while resolving du
       old + '/shop/S789', 'https://www.16688.com.cn.evil.example/shop/S123']);
     const submissionsBefore = (await pool.query('select * from shop_submissions order by id')).rows;
     const versionBefore = BigInt((await pool.query('select version from catalog_cache_versions where id=1')).rows[0].version);
-    const migrated = await migrator.migrateToLatest();
+    const migrated = await migrator.migrateTo('068_16688_domain_20261129');
     if (migrated.error) throw migrated.error;
     assert.deepEqual((await pool.query('select * from shops where id=$1', [shop.id])).rows[0],
       { ...shop, url: current + '/shop/S123', rating_revision: shop.rating_revision + 1n });

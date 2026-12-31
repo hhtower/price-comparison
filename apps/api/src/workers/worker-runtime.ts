@@ -426,5 +426,5 @@ function queueName(kind: QueueKind): QueueName {
 }
 
 function waitChannel(kind: QueueKind): string {
-  return kind === 'ai_batch' ? 'ai_job_progress_changed' : `queue_${queueName(kind)}`;
+  return `queue_${queueName(kind)}`;
 }

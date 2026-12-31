@@ -28,8 +28,8 @@ test('channel migration, registry, immutable attribution and distinct funnel cou
     assert.equal((await migrator.migrateTo('078_analytics_channels_20261207')).error, undefined);
     assert.equal((await pool.query('select channel from analytics_visits where id=$1', [legacy])).rows[0].channel, null);
     assert.equal((await migrator.migrateTo(previous)).error, undefined);
-    assert.equal((await migrator.migrateToLatest()).error, undefined);
-    assert.equal((await migrator.migrateToLatest()).results?.length, 0);
+    assert.ifError((await migrator.migrateTo('114_admin_security_20261231')).error);
+    assert.equal((await migrator.migrateTo('114_admin_security_20261231')).results?.length, 0);
     await pool.query('truncate analytics_visits cascade');
     const repository = new AnalyticsRepository(pool);
     const visit = (changes: Partial<AnalyticsCollection> = {}): AnalyticsCollection => ({

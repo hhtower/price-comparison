@@ -1,3 +1,4 @@
+import { seedAdminTasks } from './task-fixture.js';
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { ValidationPipe } from '@nestjs/common';
@@ -17,7 +18,6 @@ describe('admin pagination bounds database reads and response payloads', () => {
   let schema: string;
   let controller: AdminController;
   let shopId: bigint;
-  let jobIds: string[];
   const statements: string[] = [];
 
   test('sort order can be edited as an exact signed bigint without changing identity', async () => {
@@ -55,10 +55,6 @@ describe('admin pagination bounds database reads and response payloads', () => {
     shopId = (await db.insertInto('shops').values({
       name: 'Pagination shop', platform: 'audit', url: 'https://pagination.invalid', enabled: true,
     }).returning('id').executeTakeFirstOrThrow()).id;
-    jobIds = (await db.insertInto('ai_jobs').values([1, 2, 3].map(i => ({
-      status: 'succeeded' as const, model: `pagination-${i}`, total: 0n, processed: 0n,
-      applied: 0n, auto_apply: false, scope_shop_id: shopId,
-    }))).returning('id').execute()).map(row => String(row.id));
     await db.insertInto('product_platforms').values([0, 1, 2, 3, 4].map(i => ({
       name: `Audit-P${i}`, enabled: i !== 4,
     }))).execute();
@@ -81,7 +77,8 @@ describe('admin pagination bounds database reads and response payloads', () => {
     delete process.env.PG_SCHEMA;
   });
 
-  test('AI task page numbers select distinct rows and retain totals on empty pages', async () => {
+  test('AI task page numbers select distinct rows and retain totals on empty pages', async context => {
+    const jobIds = await seedAdminTasks(context, shopId, 3);
     const filter = { shopId: String(shopId), limit: 1 };
     const first = await controller.listAiJobs({ ...filter, page: 1 });
     const second = await controller.listAiJobs({ ...filter, page: 2 });
@@ -95,16 +92,9 @@ describe('admin pagination bounds database reads and response payloads', () => {
     assert.deepEqual(empty.items, []);
     assert.equal(empty.total, 3);
     assert.equal((await controller.listAiJobs({ ...filter, status: 'failed' })).total, 0);
-    const all = await controller.listAiJobs({ limit: 1, page: 2 });
-    assert.deepEqual(all.items.map(row => row.id), [jobIds[1]]);
-    assert.equal(all.total, 3);
-    await db.updateTable('ai_jobs').set({ status: 'failed' }).where('id', '=', BigInt(jobIds[1]!)).execute();
-    const passed = await controller.listAiJobs({ status: 'succeeded', limit: 1, page: 2 });
-    assert.deepEqual(passed.items.map(row => row.id), [jobIds[2]]);
-    assert.equal(passed.total, 2);
-    const pastEnd = await controller.listAiJobs({ status: 'failed', limit: 1, page: 2 });
-    assert.deepEqual(pastEnd.items, []);
-    assert.equal(pastEnd.total, 1);
+    const queued = await controller.listAiJobs({ ...filter, status: 'queued', page: 2 });
+    assert.deepEqual(queued.items.map(row => row.id), [jobIds[1]]);
+    assert.equal(queued.total, 3);
   });
 
   test('platform pages use bounded SQL and one count query rather than per-row lookups', async () => {

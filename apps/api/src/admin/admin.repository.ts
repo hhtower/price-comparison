@@ -21,6 +21,8 @@ import { normalizeCatalogAliases, relatedCatalogAliasOwners } from '../standardi
 import { buildCanonicalStandardKey } from '../standardization/canonical-key.js';
 import { hasValidIdentityFields, IDENTITY_POLICY_VERSION, normalizeIdentity } from '../standardization/identity-policy.js';
 import type { AiJobStatus, DatabaseSchema, FetchRunStatus, JsonValue } from '../database/types.js';
+import { connectTaskRedis, RedisTaskQueue } from '../ai/redis-task-queue.js';
+import { STANDARDIZATION_PROMPT_VERSION } from '../ai/standardization-request.js';
 import {
   buildCursorPage,
   normalizePageLimit,
@@ -483,32 +485,23 @@ export class AdminRepository {
   async listAiJobs(filter: AiJobListFilter = {}): Promise<CursorPage<AdminAiJobRow>> {
     const { limit, page = 1 } = normalizePageRequest(filter);
     const offset = (page - 1) * limit;
-    let query = this.database.selectFrom('ai_jobs');
-    let totals;
-    if (filter.shopId !== undefined) {
-      query = query.where('scope_shop_id', '=', filter.shopId);
-      if (filter.status) query = query.where('status', '=', filter.status);
-      totals = query.select(({ fn }) => fn.countAll<string>().as('total'));
-      query = query.offset(offset);
-    } else {
-      const status = filter.status ? sql`where profile.status=${filter.status}` : sql``;
-      totals = this.database.selectNoFrom(sql<string>`(select coalesce(sum((select count(*) from ai_job_report_rows link
-        where link.identity_hash=profile.identity_hash)),0) from ai_job_report_profiles profile ${status})`.as('total'));
-      const matches = filter.status ? sql`ai_job_report_profiles profile cross join lateral (
-        select job_id from ai_job_report_rows link where link.identity_hash=profile.identity_hash
-        order by job_id limit ${offset + limit}
-      ) candidates ${status}` : sql`ai_job_report_rows`;
-      query = query.where(sql<boolean>`id=any(array(select job_id from ${matches} order by job_id limit ${limit} offset ${offset}))`);
-    }
-    const [items, count] = await Promise.all([
-      query.select([
-        'id', 'status', 'total', 'processed', 'applied', 'model', 'auto_apply', 'error',
-        'created_at', 'finished_at', 'scope_shop_id', 'prompt_version', 'phase',
-        'pause_requested', 'cancel_requested', 'failed_batches',
-      ]).orderBy('id', 'asc').limit(limit).execute(),
-      totals.executeTakeFirstOrThrow(),
-    ]);
-    return { items, total: Number(count.total), page, pageSize: limit };
+    if (!process.env.AI_TASK_REDIS_URL) return { items: [], total: 0, page, pageSize: limit };
+    const redis = await connectTaskRedis();
+    try {
+      const items: AdminAiJobRow[] = [];
+      let total = 0;
+      for await (const task of new RedisTaskQueue(redis).tasks()) {
+        if (filter.status && filter.status !== task.status || filter.shopId && String(filter.shopId) !== task.scopeShopId) continue;
+        if (total++ < offset || items.length >= limit) continue;
+        const count = BigInt(task.productIds.length);
+        items.push({ id: BigInt(task.id), status: task.status as AiJobStatus, total: count, processed: task.finishedAt ? count : 0n,
+          applied: task.status === 'succeeded' ? count : 0n, model: task.model, auto_apply: true, error: task.reason || null,
+          created_at: task.createdAt, finished_at: task.finishedAt, scope_shop_id: task.scopeShopId ? BigInt(task.scopeShopId) : null,
+          prompt_version: STANDARDIZATION_PROMPT_VERSION, phase: task.finishedAt ? 'completed' : 'standardizing',
+          pause_requested: task.status === 'paused', cancel_requested: task.status === 'cancelled', failed_batches: task.status === 'failed' ? 1n : 0n });
+      }
+      return { items, total, page, pageSize: limit };
+    } finally { redis.disconnect(); }
   }
 
   async listRunHistory(filter: RunHistoryListFilter = {}): Promise<CursorPage<AdminRunHistoryRow>> {

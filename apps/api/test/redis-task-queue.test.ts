@@ -86,13 +86,50 @@ test('delayed confirmed retry carries its budget and interrupted send is never r
   assert.equal(await queue.queueDepth(), 0);
 });
 
-test('identity streams through generation, review and retryable publication without replaying model calls', options, async context => {
-  const { queue, redis, prefix } = await isolated(context);
-  const version = { id: '11', contentVersion: '2', fingerprint: 'abc', revision: '1', displayRevision: '0' };
-  const id = await enqueueIdentity(queue, {
+const version = { id: '11', contentVersion: '2', fingerprint: 'abc', revision: '1', displayRevision: '0' };
+
+function identity(queue: RedisTaskQueue) {
+  return enqueueIdentity(queue, {
     model: 'mock', candidates: [{ id: '91', family: 'openai', product: 'chatgpt', tier: 'plus', aliases: [] }],
     inputs: [{ productId: 11n, payload: { name: 'ChatGPT Plus' }, candidateStandardProductIds: ['91'] }],
   }, [version]);
+}
+
+for (const outcome of ['obsolete', 'cancelled', 'timeout', 'truncated'] as const) {
+  test(`identity publication rejects ${outcome} requests and discards the payload`, options, async context => {
+    const { queue, redis, prefix } = await isolated(context);
+    const id = outcome === 'obsolete' ? await queue.enqueue(JSON.stringify({ pipeline: {} })) : await identity(queue);
+    let requests = 0, publishes = 0;
+    const worker = createRedisIdentityWorker({ queue, concurrency: 1,
+      aiCoordinator: createAiConcurrencyCoordinator(redis, { concurrency: 1, key: prefix + 'semaphore' }),
+      environment: { AI_BASE_URL: 'https://mock.invalid/v1', AI_API_KEY: 'mock', AI_MODEL: 'mock', AI_TIMEOUT_MS: '1000' },
+      catalog: async () => assert.fail('Unexpected repair'),
+      fetchImpl: async (_url, init) => {
+        requests++;
+        if (outcome === 'cancelled') await queue.control(id, 'cancel');
+        if (outcome === 'timeout') await sleep(5000, undefined, { signal: init?.signal ?? undefined });
+        return new Response('data: {"choices":[{"delta":{"content":"{"},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n');
+      },
+      publish: async () => { publishes++; },
+    });
+    worker.start();
+    try {
+      const signal = AbortSignal.timeout(10000);
+      while (await queue.outstanding()) await sleep(25, undefined, { signal });
+    } finally { await worker.stop(); }
+    const result = await queue.status(id);
+    assert.equal(result?.status, outcome === 'cancelled' ? 'cancelled' : 'failed');
+    if (outcome === 'timeout') assert.equal(result?.reason, 'request_outcome_unknown');
+    if (outcome === 'truncated') assert.ok(requests >= 1 && requests <= 2);
+    else assert.equal(requests, outcome === 'obsolete' ? 0 : 1);
+    assert.equal(publishes, 0);
+    assert.equal(await redis.hexists(`${prefix}task:${id}`, 'payload'), 0);
+  });
+}
+
+test('identity streams through generation, review and retryable publication without replaying model calls', options, async context => {
+  const { queue, redis, prefix } = await isolated(context);
+  const id = await identity(queue);
   let requests = 0, publishes = 0;
   const worker = createRedisIdentityWorker({ queue, concurrency: 1,
     aiCoordinator: createAiConcurrencyCoordinator(redis, { concurrency: 1, key: prefix + 'semaphore' }),

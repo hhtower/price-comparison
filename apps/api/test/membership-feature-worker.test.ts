@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createAiWorker, createOpenAiModelCall } from '../src/ai/ai.worker.js';
+import { createOpenAiModelCall } from '../src/ai/ai.worker.js';
 import type { ClaimedJob } from '../src/jobs/jobs.repository.js';
 import type { TagExtractionDecision } from '../src/ai/tag-extraction-result.js';
-import { WorkerRuntime } from '../src/workers/worker-runtime.js';
 import { buildMembershipFeatureRequest, buildMembershipFeatureReviewRequest } from '../src/ai/membership-feature-request.js';
 
 const payloads = [
@@ -224,82 +223,6 @@ for (const stage of ['generate', 'review', 'repair'] as const) {
     assert.equal(sends, 0);
   });
 
-  test(`membership ${stage} worker atomically checkpoints complete batches through the shared runtime`, async t => {
-    for (const outcome of ['accepted', 'invalid', 'truncated', 'publish'] as const) {
-      await t.test(outcome, async () => {
-        const events: string[] = [];
-        let settled!: () => void;
-        const done = new Promise<void>(resolve => { settled = resolve; });
-        let pending: ClaimedJob | null = claimed(outcome === 'publish' ? 'publish' : 'request');
-        const service = {
-          claimNext: async () => { const result = pending; pending = null; return result; },
-          heartbeat: async () => {}, complete: async () => { events.push('complete'); },
-          fail: async () => { events.push('fail'); }, requeue: async () => assert.fail('no private retry'),
-          onSettled: settled,
-        };
-        const checkpoints: unknown[] = [];
-        const repo = {
-          ...repository(stage), prepareBatch: async () => {},
-          reserveBatchRequest: async () => { events.push('reserve'); return 'reserved'; },
-          recordBatchRequestOutcome: async (_id: bigint, result: string) => { events.push(result); },
-          checkpointTagExtractionBatchDecision: async (...args: unknown[]) => { checkpoints.push(args); events.push('checkpoint'); },
-          publishTagExtractionBatch: async () => { events.push('publish'); },
-          publishBatch: async () => assert.fail('membership classification must not publish identities'),
-          persistBatchDecision: async () => assert.fail('membership classification must use attribute checkpoints'),
-        };
-        let release!: () => void;
-        let sent!: () => void;
-        const started = new Promise<void>(resolve => { sent = resolve; });
-        const output = stage !== 'review' ? extraction : review;
-        const finalItems = outcome === 'invalid'
-          ? [...output.items.slice(0, -1), { ...output.items.at(-1), id: '99' }] : output.items;
-        const content = JSON.stringify({ items: finalItems });
-        // Yield a complete first item while the rest of the response is still pending.
-        const split = content.indexOf('},') + 2;
-        const call = createOpenAiModelCall(repo as never, environment, async () => {
-          events.push('send');
-          return new Response(new ReadableStream({
-            start(stream) {
-              const encoder = new TextEncoder();
-              stream.enqueue(encoder.encode(chunk(content.slice(0, split))));
-              release = () => {
-                stream.enqueue(encoder.encode(chunk(content.slice(split), outcome === 'truncated' ? 'length' : 'stop') + 'data: [DONE]\n\n'));
-                stream.close();
-              };
-              sent();
-            },
-          }), { headers: { 'content-type': 'text/event-stream' } });
-        });
-        const worker = createAiWorker(service as never, { repository: repo as never, modelCall: call, workerId: 'worker', maxRetries: 0 });
-        try {
-          assert.ok(worker instanceof WorkerRuntime);
-          await worker.runOnce();
-          if (outcome !== 'publish') {
-            await Promise.race([started, done.then(() => assert.fail('worker settled before opening the stream'))]);
-            await new Promise<void>(resolve => setImmediate(resolve));
-            assert.deepEqual(events, ['reserve', 'send']);
-            assert.deepEqual(checkpoints, []);
-            release();
-          }
-          await done;
-          assert.deepEqual(events, outcome === 'publish' ? ['publish', 'complete'] : outcome === 'accepted'
-            ? ['reserve', 'send', 'checkpoint', 'complete'] : ['reserve', 'send', 'confirmed', 'fail']);
-          if (outcome === 'accepted') {
-            assert.equal(checkpoints.length, 1);
-            const [jobId, batchId, items, metadata, claim, checkpointStage] = checkpoints[0] as any[];
-            assert.equal(jobId, 3n);
-            assert.equal(batchId, 7n);
-            assert.deepEqual(byProductId(items), stage !== 'review' ? extracted : reviewed);
-            assert.equal(metadata.responseDiagnostic.code, stage === 'review' ? 'items_rejected' : 'accepted');
-            assert.deepEqual(claim, { workerId: 'worker', attempt: 1n, token: 'claim' });
-            assert.equal(checkpointStage, stage);
-          } else {
-            assert.deepEqual(checkpoints, []);
-          }
-        } finally { await worker.stop(); }
-      });
-    }
-  });
 }
 
 test('membership review refuses invalid proposal categories before sending a provider request', async () => {

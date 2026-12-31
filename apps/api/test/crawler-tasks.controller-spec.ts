@@ -118,7 +118,8 @@ test('events 拒绝非数字 since', async () => {
   );
 });
 
-test('concurrent status and stream reads share one complete database snapshot until the refresh interval expires', async () => {
+test('concurrent status and stream reads share one complete database snapshot until the refresh interval expires', async context => {
+  context.mock.timers.enable({ apis: ['Date'] });
   let reads = 0;
   let finish: (value: unknown) => void = () => {};
   const snapshot = { instances: { queued: 3, running: 1, failedRecent: 0 }, windowRuns: 1 };
@@ -141,7 +142,7 @@ test('concurrent status and stream reads share one complete database snapshot un
   await stream;
   await controller.status();
   assert.equal(reads, 1);
-  await new Promise(resolve => setTimeout(resolve, 25));
+  context.mock.timers.tick(controller.streamIntervalMs);
   const next = controller.status();
   assert.equal(reads, 2);
   finish(snapshot);
@@ -169,9 +170,9 @@ function parseFrame(frame: string): { id: string; event: string; data: string } 
 }
 
 async function waitFor(condition: () => boolean, timeoutMs = 2_000): Promise<void> {
-  const startedAt = Date.now();
+  const startedAt = performance.now();
   while (!condition()) {
-    if (Date.now() - startedAt > timeoutMs) throw new Error('waitFor 超时');
+    if (performance.now() - startedAt > timeoutMs) throw new Error('waitFor 超时');
     await new Promise(resolve => setTimeout(resolve, 5));
   }
 }

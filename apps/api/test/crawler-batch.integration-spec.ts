@@ -18,7 +18,7 @@ describe('crawler product batch persistence', () => {
   let admin: Pool;
   let schema: string;
   let queries = 0;
-  let rejectOutbox = false;
+  let rejectNotification = false;
 
   before(async () => {
     if (!process.env.TEST_DATABASE_URL) throw new Error('TEST_DATABASE_URL is required');
@@ -29,8 +29,8 @@ describe('crawler product batch persistence', () => {
     const plugin: KyselyPlugin = {
       transformQuery({ node }) {
         queries++;
-        if (rejectOutbox && node.kind === 'InsertQueryNode' && node.into?.table.identifier.name === 'standardization_outbox') {
-          throw new Error('abort evidence outbox');
+        if (rejectNotification && node.kind === 'RawNode' && node.sqlFragments.join('').includes('product_evidence_changed')) {
+          throw new Error('abort evidence notification');
         }
         return node;
       },
@@ -331,11 +331,9 @@ describe('crawler product batch persistence', () => {
         tags: await db.selectFrom('product_tags').selectAll().where('product_id', '=', id).execute(),
         decisions: await db.selectFrom('product_standardization_decisions').selectAll().where('product_id', '=', id).execute(),
         events: await db.selectFrom('product_change_events').selectAll().where('product_id', '=', id).execute(),
-        outbox: await db.selectFrom('standardization_outbox').selectAll().where('product_id', '=', id).execute(),
       });
       const before = await state();
       assert.equal(before.events.length, 1);
-      assert.equal(before.outbox.length, 1);
       const refreshed = {
         ...input, spec: ' monthly ', sourceCategory: 'Other', sourceData: {
           evidence: 'Processed projection changed.', usage_guide: 'Updated login instructions.', sales_count: 9, sales_count_text: '9 buyers',
@@ -364,12 +362,11 @@ describe('crawler product batch persistence', () => {
       assert.deepEqual(await state(), before);
 
       const changed = { ...next, description: 'Includes 200 credits.' };
-      // The batch entrypoint owns invalidation and event/outbox creation in one transaction.
-      rejectOutbox = true;
+      rejectNotification = true;
       try {
-        await assert.rejects(repository.upsertBatch([changed]), /abort evidence outbox/);
+        await assert.rejects(repository.upsertBatch([changed]), /abort evidence notification/);
       } finally {
-        rejectOutbox = false;
+        rejectNotification = false;
       }
       assert.deepEqual(await state(), before);
       assert.equal((await repository.findById(id))!.content_fingerprint, migrated!.content_fingerprint);
@@ -385,12 +382,6 @@ describe('crawler product batch persistence', () => {
       assert.ok(event);
       assert.equal(event.fingerprint, productContentFingerprint(changed));
       assert.equal(event.content_version, after.product.content_version);
-      assert.equal(after.outbox.length, before.outbox.length + 1);
-      const queued = after.outbox.find(row => row.event_id === event.id)!;
-      assert.ok(queued);
-      assert.equal(queued.product_id, id);
-      assert.equal(queued.fingerprint, event.fingerprint);
-      assert.equal(queued.status, 'queued');
     });
   }
 

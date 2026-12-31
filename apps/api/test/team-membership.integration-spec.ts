@@ -165,6 +165,8 @@ test('shared Team scenarios isolate catalog prices, facets, history and manual e
       }, [], kind) as unknown as JsonValue) }).where('id', '=', product.id).execute();
       const price = kind === 'short_term' ? '100' : String((index + 1) * 10);
       await db.insertInto('offers').values({ product_id: product.id, idempotency_key: randomUUID(), price,
+        settlement_price: price, settlement_total_amount: price, settlement_quantity: 1,
+        settlement_verified_at: new Date(), settlement_payment_method: 'test',
         stock_available: true, is_stale: false }).execute();
       await db.insertInto('product_tags').values({ product_id: product.id, name: 'duration', value: jsonb(index + 1) }).execute();
       await sql`insert into offer_price_history (product_id, standard_product_id, content_version, name, spec,

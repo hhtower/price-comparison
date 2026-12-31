@@ -1,10 +1,10 @@
 import { sql, type Kysely, type RawBuilder, type Selectable } from 'kysely';
 import type { DatabaseSchema, AiStandardizationResultTable, ProductTable } from '../database/types.js';
 import { unknownRequestReason } from './request-outcome.js';
-import { hasActiveStandardizationWork, hasPublishedAssignment, RETRYABLE_RESULT_REASONS } from './product-standardization-state.js';
+import { hasPublishedAssignment, RETRYABLE_RESULT_REASONS } from './product-standardization-state.js';
 import { PIPELINE_VERSIONS, STANDARDIZATION_POLICY_VERSION, taskResultVersions } from './pipeline-versions.js';
 import { API_RELAY_EXCLUSION_CODE } from '../standardization/catalog-exclusion.js';
-import { lostStandardizationResults, resultRequestError, standardizationResultSource } from './standardization-result-source.js';
+import { resultRequestError, standardizationResultSource } from './standardization-result-source.js';
 
 export const currentManualDecision = sql<boolean>`exists (
   select 1 from product_standardization_decisions d where d.product_id = p.id
@@ -20,22 +20,17 @@ export function currentUnclassifiedQuery(db: Kysely<DatabaseSchema>, scope?: { j
     select product.* from products product where product.id = any(${scope.productIds.map(String)}::bigint[])
       and not ${hasPublishedAssignment('product')} offset 0
   )` : scope ? sql<ProductTable>`(
-    select product.* from ai_job_input_members scope_member
+    select product.* from product_ai_evidence scope_member
     join products product on product.id = scope_member.product_id
     where scope_member.job_id = ${scope.jobId} and not ${hasPublishedAssignment('product')} offset 0
   )` : sql<ProductTable>`(
     select product.* from products product where product.id in (
       select product_id from product_identity_results where status='unclassified'
-      union all select product_id from report_lost_results
     ) and not ${hasPublishedAssignment('product')} offset 0
   )`).as('p');
-  // Collect lost requests once instead of revisiting every product's unrelated task history.
-  const report = db.with(cte => cte('report_lost_results').materialized(), () => sql`(${lostStandardizationResults()})`);
-  return report.selectFrom(products)
+  return db.selectFrom(products)
     .innerJoinLateral(sql<Selectable<AiStandardizationResultTable>>`(
-      select result.* from ${standardizationResultSource(sql.ref('p.id'),
-        scope ? lostStandardizationResults(sql.ref('p.id'))
-          : sql<Selectable<AiStandardizationResultTable>>`select * from report_lost_results where product_id=p.id`)} result
+      select result.* from product_identity_results result
       join product_ai_context member on member.job_id = result.job_id and member.product_id = result.product_id
       where member.product_id = p.id
         and result.reason_code is distinct from 'offer_unavailable'
@@ -48,7 +43,6 @@ export function currentUnclassifiedQuery(db: Kysely<DatabaseSchema>, scope?: { j
       order by result.job_id desc limit 1
     )`.as('r'), join => join.onTrue())
     .innerJoin('shops as s', 's.id', 'p.shop_id')
-    .leftJoin('ai_job_batches as b', 'b.id', 'r.batch_id')
     .where('r.status', '=', 'unclassified')
     .where(eb => eb.or([eb('r.reason_code', 'is', null), eb('r.reason_code', '!=', API_RELAY_EXCLUSION_CODE)]))
     .where('p.deleted_at', 'is', null).where('s.deleted_at', 'is', null).where('s.enabled', '=', true)
@@ -59,8 +53,7 @@ export function currentUnclassifiedQuery(db: Kysely<DatabaseSchema>, scope?: { j
 /** Current unmatched results and technical failures share the existing explicit retry controls. */
 export function retryPoolQuery(db: Kysely<DatabaseSchema>, productIds?: readonly bigint[]) {
   return currentUnclassifiedQuery(db, productIds ? { productIds } : undefined)
-    .where('r.reason_code', 'in', RETRYABLE_RESULT_REASONS)
-    .where(sql<boolean>`not ${hasActiveStandardizationWork}`);
+    .where('r.reason_code', 'in', RETRYABLE_RESULT_REASONS);
 }
 
 const retryFields = [
@@ -70,8 +63,7 @@ const retryFields = [
 
 export function unclassifiedReport(db: Kysely<DatabaseSchema>) {
   return currentUnclassifiedQuery(db).select(retryFields).select(['p.shop_id',
-    sql<boolean>`case when r.reason_code in (${sql.join(RETRYABLE_RESULT_REASONS)})
-      then not ${hasActiveStandardizationWork} else false end`.as('retryable')]);
+    sql<boolean>`r.reason_code in (${sql.join(RETRYABLE_RESULT_REASONS)})`.as('retryable')]);
 }
 
 export async function readRetryPool(db: Kysely<DatabaseSchema>, input: { limit: number; afterId?: bigint }, source?: RawBuilder<unknown>) {
@@ -84,13 +76,9 @@ export async function readRetryPool(db: Kysely<DatabaseSchema>, input: { limit: 
       .innerJoin('shops as s', 's.id', 'p.shop_id')
       .innerJoinLateral(standardizationResultSource(sql.ref('p.id')).as('r'),
         join => join.onRef('r.job_id', '=', 'page.sourceJobId'))
-      .leftJoin('ai_job_batches as b', 'b.id', 'r.batch_id')
       .select(retryFields);
     type Candidate = Awaited<ReturnType<typeof details.execute>>[number];
-    const candidates = source ? sql`select * from (${source}) report where retryable` : sql`
-        with unresolved as materialized (${unresolved})
-        select u.* from unresolved u join products p on p.id=u."productId"
-        where not ${hasActiveStandardizationWork}`;
+    const candidates = source ? sql`select * from (${source}) report where retryable` : unresolved;
     const pageDetails = source ? sql`select "productId", name, spec, "shopName", "sourceJobId", "reasonCode",
       reason, evidence, "failedAt", "requestError" from page` : details;
     const result = await sql<Candidate & { total: number }>`

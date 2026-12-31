@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { WorkerRuntime, type WorkerRuntimeService } from '../src/workers/worker-runtime.js';
-import { createAiWorker } from '../src/workers/ai.worker.js';
 import { createCrawlerWorker } from '../src/workers/crawler.worker.js';
 import { StructuredLogger } from '../src/observability/request-context.js';
 import { MetricsRegistry } from '../src/observability/metrics.js';
@@ -196,8 +195,8 @@ test('stop waits for an in-flight claim and requeues a job claimed after stop st
 });
 
 test('worker factories use unique default IDs and fail closed without handlers', async () => {
-  const first = createAiWorker(service([job(6n)]));
-  const second = createAiWorker(service([job(7n)]));
+  const first = createCrawlerWorker(service([job(6n)]));
+  const second = createCrawlerWorker(service([job(7n)]));
   assert.notEqual(first.workerId, second.workerId);
   const state = service([job(8n)]);
   const crawler = createCrawlerWorker(state);

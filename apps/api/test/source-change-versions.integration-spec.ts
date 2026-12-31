@@ -1,3 +1,4 @@
+import { seedEvidence } from './standardization-review-fixture.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
@@ -11,8 +12,7 @@ import { productContentFingerprint } from '../src/standardization/fingerprint.js
 import { buildCanonicalStandardKey } from '../src/standardization/canonical-key.js';
 import { buildMembershipFeatures } from '../src/standardization/membership-classification.js';
 import { currentSourceChangeReuse, readSourceChangeReusedProducts } from '../src/standardization/decision-history.js';
-import { PIPELINE_VERSIONS, pipelineVersionSnapshot, taskResultVersions } from '../src/ai/pipeline-versions.js';
-import { retainProductOutcomes } from '../src/ai/standardization-result-source.js';
+import { PIPELINE_VERSIONS, taskResultVersions } from '../src/ai/pipeline-versions.js';
 
 let db: Kysely<DatabaseSchema>, admin: Pool, schema: string;
 const auditQueries: CompiledQuery[] = [];
@@ -53,15 +53,11 @@ async function fixture() {
       canonical_product: 'chatgpt', canonical_tier: 'plus', standard_key: key, verification_state: 'verified' }).returning('id').executeTakeFirstOrThrow();
   await db.insertInto('standard_product_members').values({ product_id: product.id, standard_product_id: standard.id,
     assignment_source: 'ai', publication_state: 'published' }).execute();
-  const job = await db.insertInto('ai_jobs').values({ model: 'mock', job_type: 'incremental', status: 'succeeded',
-    phase: 'completed', total: 1n, prompt_version: PIPELINE_VERSIONS.prompt,
-    rule_version: PIPELINE_VERSIONS.standardizationPolicy, pipeline_versions: jsonb(pipelineVersionSnapshot('mock')) }).returning('id').executeTakeFirstOrThrow();
+  const job = await seedEvidence(db, [product.id], 'classified');
   const version = { content_version: product.content_version, fingerprint: product.content_fingerprint };
-  await db.insertInto('ai_job_inputs').values({ job_id: job.id, input_id: product.id, ...version,
-    payload: jsonb({}), input_bytes: 100n, estimated_tokens: 30n }).execute();
-  await db.insertInto('ai_job_input_members').values({ job_id: job.id, input_id: product.id, product_id: product.id,
-    ...version, standardization_revision: product.standardization_revision, status: 'classified', payload: jsonb({}) }).execute();
-  await db.insertInto('ai_standardization_results').values({ job_id: job.id, input_id: product.id, product_id: product.id,
+  await db.insertInto('product_identity_results').values({
+    created_at: new Date(), current_assignment_preserved: false,
+    job_id: job.id, input_id: product.id, product_id: product.id,
     ...version, standard_product_id: standard.id, status: 'classified', decision: jsonb({}), tags: jsonb([]), evidence: jsonb([]),
     reason: 'Reviewed fixture', reason_code: null, published_at: new Date() }).execute();
   const result = { product, shop, job, standard, evidence, repository: new ProductsRepository(db) };
@@ -98,7 +94,7 @@ async function setAuditVersions(f: Fixture, versions: Record<string, string> | n
 for (const key of identityKeys) {
   test(`first AI reuse rejects an obsolete ${key} result`, async () => {
     const f = await fixture();
-    await db.updateTable('ai_jobs').set({ pipeline_versions: jsonb({ ...PIPELINE_VERSIONS, [key]: 'obsolete' }) }).where('id', '=', f.job.id).execute();
+    await sql`update ai_job_report_profiles set pipeline_versions=${jsonb({ ...PIPELINE_VERSIONS, [key]: 'obsolete' })} where identity_hash=${f.job.hash}`.execute(db);
     await refresh(f, 14);
     assert.equal(await retained(f), false);
   });
@@ -124,10 +120,6 @@ for (const key of identityKeys) {
 
 test('identity evidence still authorizes bounded reuse after task removal', async () => {
   const sample = await fixture();
-  await db.transaction().execute(async tx => {
-    await retainProductOutcomes(tx, [sample.job.id]);
-    await tx.deleteFrom('ai_jobs').where('id', '=', sample.job.id).execute();
-  });
   await refresh(sample, 14);
   assert.equal(await retained(sample), true);
   assert.deepEqual(await authorized(sample), [sample.product.id]);
@@ -146,7 +138,7 @@ test('legacy AI audits without identity versions fail closed', async () => {
 for (const key of ['membershipPolicy', 'membershipFeaturePrompt', 'tagValidation', 'reviewWorkflow', 'attributeOrder'] as const) {
   test(`${key} changes do not invalidate first or chained identity reuse`, async () => {
     const f = await fixture();
-    await db.updateTable('ai_jobs').set({ pipeline_versions: jsonb({ ...PIPELINE_VERSIONS, [key]: 'unrelated-old' }) }).where('id', '=', f.job.id).execute();
+    await sql`update ai_job_report_profiles set pipeline_versions=${jsonb({ ...PIPELINE_VERSIONS, [key]: 'unrelated-old' })} where identity_hash=${f.job.hash}`.execute(db);
     await refresh(f, 14);
     assert.equal(await retained(f), true);
     const first = await latestAudit(f);

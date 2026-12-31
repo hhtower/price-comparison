@@ -82,7 +82,7 @@ test('pending pages share eligibility and reasons with exact queue statistics', 
     assert.equal(f.queries[0]!.sql, 'set local jit = off');
     assert.equal(f.queries.length, 2);
     const query = f.queries[1]!.sql;
-    assert.equal(query.match(/from ai_standardization_results r/gu)?.length, 1);
+    assert.equal(query.match(/from product_identity_results result/gu)?.length, 1);
     assert.match(query, /"product_scope" as materialized/u);
     assert.match(query, /null as "standardization_outcome"/u);
     assert.match(query, /"queue_states" as materialized/u);
@@ -116,11 +116,11 @@ test('pending eligibility exposes anti joins and queue reasons join history once
     assert.match(stats, /left join "queue_results" as "r" on "r"\."product_id" = "p"\."id"/u);
     assert.doesNotMatch(stats, /select \* from queue_lost_results where product_id=p.id/u);
     const candidates = stats.slice(0, stats.indexOf('), "queue_scope"'));
-    assert.doesNotMatch(candidates, /from ai_standardization_results/u,
+    assert.doesNotMatch(candidates, /from product_identity_results/u,
       'published products must be removed before probing current relay results');
     assert.match(stats, /scoped_results as materialized/u,
       'result policy and member versions must be joined after restricting history to the queue');
-    assert.match(stats, /join lateral\(select prompt_version,rule_version,pipeline_versions from ai_jobs where id=result.job_id offset 0\)/u);
+    assert.match(stats, /join lateral\(select prompt_version,rule_version,pipeline_versions,content_version,fingerprint,standardization_revision from product_ai_context/u);
     assert.match(stats, /where job_id=result.job_id and product_id=result.product_id offset 0/u,
       'bounded queue history must not trigger full scans of historical jobs and members');
   } finally { await f.database.destroy(); }

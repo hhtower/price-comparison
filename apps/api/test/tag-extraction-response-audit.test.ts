@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { createAiWorker, createOpenAiModelCall } from '../src/ai/ai.worker.js';
+import { classifyProviderFailure, createOpenAiModelCall } from '../src/ai/ai.worker.js';
 import type { AiBatchResultMetadata } from '../src/ai/response-audit.js';
 
 const job = { id: 7n, attempts: 1n, claimed_by: 'tag-audit-worker', lease_until: new Date(Date.now() + 60000),
@@ -11,25 +11,13 @@ const inputs = [
   { productId: 12n, name: 'Other listing', spec: null, sourceData: null },
 ];
 
-function setup(content: string, finishReason: string | null = 'stop', auditUnavailable = false, throwingLogger = false,
+function setup(content: string, finishReason: string | null = 'stop', throwingLogger = false,
   reviewProposals?: Array<{ name: string; value: import('@price-comparison/catalog/purchase-attributes').TagValue }>) {
-  const outcomes: Array<{ outcome: unknown; metadata?: AiBatchResultMetadata; claim: unknown }> = [];
   const events: unknown[][] = [];
-  let sends = 0, saved: unknown, savedMetadata: AiBatchResultMetadata | undefined, failure: unknown, completed = false;
+  let sends = 0;
   const repository = {
-    prepareBatch: async () => undefined,
-    reserveBatchRequest: async () => 'reserved',
     getTagExtractionBatchInputs: async () => ({ jobId: 3n, model: 'mock', inputs, stage: reviewProposals ? 'review' : 'generate',
       ...(reviewProposals ? { proposals: { items: [{ id: '11', tags: reviewProposals }, { id: '12', tags: [] }] } } : {}) }),
-    recordBatchRequestOutcome: async (_id: bigint, outcome: unknown, metadata: AiBatchResultMetadata | undefined, claim: unknown) => {
-      if (auditUnavailable) throw new Error('audit unavailable');
-      outcomes.push({ outcome, metadata, claim });
-    },
-    checkpointTagExtractionBatchDecision: async (_job: bigint, _batch: bigint, decision: unknown, metadata: AiBatchResultMetadata | undefined, claim: unknown) => {
-      saved = decision; savedMetadata = metadata;
-      outcomes.push({ outcome: 'confirmed', metadata, claim });
-    },
-    persistBatchDecision: async () => assert.fail('tag responses must not persist identity decisions'),
   };
   const modelCall = createOpenAiModelCall(repository as never, {
     AI_BASE_URL: 'https://mock.invalid/v1', AI_API_KEY: 'private-key', AI_MODEL: 'mock',
@@ -48,21 +36,17 @@ function setup(content: string, finishReason: string | null = 'stop', auditUnava
     events.push(args);
     if (throwingLogger && args[0] === 'ai.validation_failed') throw new Error('audit logger unavailable');
   } });
-  let pending: typeof job | null = job;
-  const settled = Promise.withResolvers<void>();
-  const worker = createAiWorker({
-    claimNext: async () => { const claimed = pending; pending = null; return claimed; },
-    heartbeat: async () => undefined,
-    complete: async () => { completed = true; },
-    fail: async (_kind: unknown, _id: unknown, _worker: unknown, message: string, options: unknown) => { failure = { message, options }; },
-    requeue: async () => assert.fail('completed responses must not be requeued'),
-    onSettled: () => settled.resolve(),
-  } as never, { repository: repository as never, modelCall });
-  return {
-    modelCall, events, outcomes,
-    stats: () => ({ sends, saved, savedMetadata, failure, completed }),
-    run: async () => { try { await worker.runOnce(); await settled.promise; } finally { await worker.stop(); } },
-  };
+  async function run() {
+    const result = await modelCall(job, new AbortController().signal);
+    assert.equal(sends, 1);
+    return result;
+  }
+  async function rejected() {
+    const failure = await modelCall(job, new AbortController().signal).then(() => assert.fail('response accepted'), classifyProviderFailure);
+    assert.equal(sends, 1);
+    return failure;
+  }
+  return { events, run, rejected };
 }
 
 function assertProvenance(metadata: AiBatchResultMetadata | undefined, content: string) {
@@ -83,34 +67,27 @@ function assertProvenance(metadata: AiBatchResultMetadata | undefined, content: 
   return diagnostic;
 }
 
-test('successful tag streams persist response provenance and counts with the decision', { timeout: 5000 }, async () => {
+test('successful tag streams return response provenance and counts with the decision', async () => {
   const tag = { name: 'duration', value: 30 };
   const content = JSON.stringify({ items: [{ id: '11', tags: [tag] }, { id: '12', tags: [] }] });
   const state = setup(content);
-  await state.run();
-  assert.equal(state.stats().completed, true);
-  assert.equal(state.stats().failure, undefined);
-  assert.equal(state.stats().sends, 1);
-  assert.deepEqual(state.stats().saved, [
+  const result = await state.run();
+  assert.deepEqual(result.tagExtractionItems, [
     { productId: 11n, tags: [{ name: 'duration', value: 30, evidence: [], proposalIndex: 0 }], rejectedTags: [] },
     { productId: 12n, tags: [], rejectedTags: [] },
   ]);
-  const diagnostic = assertProvenance(state.outcomes[0]!.metadata, content);
+  const diagnostic = assertProvenance(result.metadata, content);
   assert.equal(diagnostic.phase, 'evidence');
   assert.equal(diagnostic.code, 'accepted');
   assert.equal(diagnostic.returnedItemCount, 2);
   assert.equal(diagnostic.missingItemCount, 0);
-  assert.deepEqual(state.stats().savedMetadata, state.outcomes[0]!.metadata);
 });
 
 test('partial extraction responses retain provenance and fail without inventing empty decisions', { timeout: 5000 }, async () => {
   const content = '{"items":[{"id":"11","tags":[]}]}';
   const state = setup(content);
-  await state.run();
-  const diagnostic = assertProvenance(state.outcomes[0]!.metadata, content);
+  const diagnostic = assertProvenance((await state.rejected()).responseMetadata, content);
   assert.equal(diagnostic.code, 'invalid_response');
-  assert.equal(state.stats().saved, undefined);
-  assert.ok(state.stats().failure);
 });
 
 test('review rejection counts measure affected items while preserving accepted facts', { timeout: 5000 }, async () => {
@@ -123,16 +100,13 @@ test('review rejection counts measure affected items while preserving accepted f
       { id: '11', feedback: '', accepted: [true, false, false], complete: true },
       { id: '12', feedback: '', accepted: [], complete: true },
     ] });
-    const state = setup(content, 'stop', false, false, tags);
-    await state.run();
-    assert.equal(state.stats().completed, true);
-    assert.equal(state.stats().sends, 1);
-    const diagnostic = assertProvenance(state.outcomes[0]!.metadata, content);
+    const result = await setup(content, 'stop', false, tags).run();
+    const diagnostic = assertProvenance(result.metadata, content);
     assert.equal(diagnostic.returnedItemCount, 2);
     assert.equal(diagnostic.missingItemCount, 0);
     assert.equal(diagnostic.rejectedItemCount, 1, 'two rejected tags on one product count as one affected item');
     assert.equal(diagnostic.code, 'items_rejected');
-    const saved = state.stats().saved as Array<{ tags: unknown[]; rejectedTags: Array<{ proposalIndex: number; reasonCode: string }>; reviewDecisions: boolean[] }>;
+    const saved = result.tagExtractionItems!;
     assert.deepEqual(saved[0]!.tags, [{ name: 'duration', value: 30, evidence: [], proposalIndex: 0 }]);
     assert.deepEqual(saved[0]!.reviewDecisions, [true, false, false]);
     assert.equal(saved[0]!.rejectedTags.length, 2);
@@ -154,15 +128,10 @@ for (const [name, content, phase] of [
 ] as const) {
   test(`invalid tag ${name} retains completed response provenance without saving or retrying`, { timeout: 5000 }, async () => {
     const state = setup(content);
-    await state.run();
-    assert.equal(state.stats().sends, 1);
-    assert.equal(state.stats().saved, undefined);
-    assert.equal(state.stats().completed, false);
-    assert.deepEqual((state.stats().failure as { options: unknown }).options, { retry: false, backoffMs: 0, retryClass: 'invalid_response', claimToken: 'tag-audit-claim' });
-    assert.equal(state.outcomes.length, 1);
-    assert.equal(state.outcomes[0]!.outcome, 'confirmed');
-    assert.deepEqual(state.outcomes[0]!.claim, { workerId: 'tag-audit-worker', attempt: 1n, token: 'tag-audit-claim' });
-    const diagnostic = assertProvenance(state.outcomes[0]!.metadata, content);
+    const failure = await state.rejected();
+    assert.equal(failure.retryClass, 'invalid_response');
+    assert.equal(failure.requestOutcome, 'confirmed');
+    const diagnostic = assertProvenance(failure.responseMetadata, content);
     assert.equal(diagnostic.phase, phase);
     assert.equal(diagnostic.code, phase === 'json' ? 'invalid_json' : 'invalid_response');
     const validationEvents = state.events.filter(([event]) => event === 'ai.validation_failed');
@@ -171,18 +140,10 @@ for (const [name, content, phase] of [
   });
 }
 
-test('tag validation survives unavailable audit storage', { timeout: 5000 }, async () => {
-  const state = setup('{"items":false}', 'stop', true);
-  await state.run();
-  assert.equal(state.stats().sends, 1);
-  assert.equal(state.stats().saved, undefined);
-  assert.match((state.stats().failure as { message: string }).message, /items array/);
-});
-
 test('throwing tag audit loggers preserve the validation failure and its response metadata', async () => {
   const content = '{"items":false}';
-  const state = setup(content, 'stop', false, true);
-  await assert.rejects(state.modelCall(job, new AbortController().signal), (error: any) => {
+  const state = setup(content, 'stop', true);
+  await assert.rejects(state.run(), (error: any) => {
     assert.equal(error.retryClass, 'invalid_response');
     assert.equal(error.retryable, false);
     assert.equal(error.requestOutcome, 'confirmed');
@@ -190,17 +151,14 @@ test('throwing tag audit loggers preserve the validation failure and its respons
     assertProvenance(error.responseMetadata, content);
     return true;
   });
-  assert.equal(state.stats().sends, 1);
 });
 
 test('truncated tag streams retain transport diagnostics without saving a partial result or resending', { timeout: 5000 }, async () => {
   for (const finishReason of [null, 'length']) {
     const state = setup('{"items":', finishReason);
-    await state.run();
-    assert.equal(state.stats().sends, 1);
-    assert.equal(state.stats().saved, undefined);
-    assert.equal(state.outcomes[0]!.outcome, finishReason === null ? 'unknown' : 'confirmed');
-    assert.equal(state.outcomes[0]!.metadata, undefined);
+    const failure = await state.rejected();
+    assert.equal(failure.requestOutcome, finishReason === null ? 'unknown' : 'confirmed');
+    assert.equal(failure.responseMetadata, undefined);
     assert.equal(state.events.some(([event]) => event === 'ai.validation_failed'), false);
     assert.equal(state.events.filter(([event]) => event === 'ai.response_failed').length, 1);
   }

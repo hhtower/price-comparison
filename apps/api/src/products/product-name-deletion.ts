@@ -2,24 +2,6 @@ import { sql, type Kysely } from 'kysely';
 import type { DatabaseSchema, ProductDeletionSource } from '../database/types.js';
 import { DomainConflictError } from '../common/errors.js';
 
-/** Also used by recovery to drain pre-fix tombstone claims. */
-export async function cancelDeletedProductOutbox(db: Kysely<DatabaseSchema>, ids?: readonly bigint[]): Promise<void> {
-  if (ids === undefined) {
-    await db.transaction().execute(async tx => {
-      // Lock products before outbox rows, as restore/delete do; skip concurrent restores.
-      const rows = await tx.selectFrom('products as p').select('p.id').where('p.deleted_at', 'is not', null)
-        .where(sql<boolean>`exists (select 1 from standardization_outbox o where o.product_id = p.id and o.status in ('queued', 'running'))`)
-        .orderBy('p.id').limit(1000).forNoKeyUpdate('p').skipLocked().execute();
-      await cancelDeletedProductOutbox(tx, rows.map(row => row.id));
-    });
-    return;
-  }
-  if (!ids.length) return;
-  await db.updateTable('standardization_outbox').set({ status: 'cancelled', claimed_by: null, claim_token: null,
-    lease_until: null, last_error: 'product deleted' }).where('status', 'in', ['queued', 'running'])
-    .where('product_id', 'in', db.selectFrom('products').select('id').where('deleted_at', 'is not', null).where('id', 'in', ids)).execute();
-}
-
 /** Normalize the RAW products.name only: never catalog names, normalized_key or LLM identity.
  * Width, case and whitespace are formatting differences; no semantic/fuzzy match. */
 export const normalizedProductName = (column: string) => sql<string>`lower(btrim(regexp_replace(normalize(${sql.ref(column)}, NFKC), '[[:space:]]+', ' ', 'g')))`;
@@ -72,7 +54,6 @@ export async function propagateDeletedProductNames(db: Kysely<DatabaseSchema>, n
     .$if(shopId !== undefined, query => query.where('p.shop_id', '=', shopId!))
     .$if(targets !== undefined, q => q.where(sql<boolean>`${normalizedProductName('p.name')} in ${targets}`))
     .returning('p.id').execute();
-  await cancelDeletedProductOutbox(db, rows.map(row => row.id));
   return rows.map(row => row.id);
 }
 
@@ -94,7 +75,6 @@ export async function softDeleteProductNames(
     .where(eb => local ? eb('p.id', 'in', ids) : eb.or([eb('p.id', 'in', ids), sql<boolean>`${normalizedProductName('p.name')} <> '' and ${normalizedProductName('p.name')} = any(array(
       select ${normalizedProductName('raw_name')} from unnest(${names}::text[]) names(raw_name)))`]))
     .returning('p.id').execute();
-  await cancelDeletedProductOutbox(db, rows.map(row => row.id));
   return rows.map(row => row.id);
 }
 

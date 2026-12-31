@@ -15,16 +15,11 @@ import { migrateToLatest } from '../scripts/migrate.js';
 import { MetricsRegistry } from '../src/observability/metrics.js';
 
 const expectedTables = [
-  'ai_batch_identity_mappings',
-  'ai_job_batches',
-  'ai_job_input_members',
-  'ai_job_inputs',
-  'ai_jobs',
-  'ai_publication_units',
-  'ai_standardization_executions',
-  'ai_standardization_results',
+  'ai_job_report_profiles',
   'fetch_runs',
   'offers',
+  'product_ai_evidence',
+  'product_identity_decisions',
   'product_tags',
   'products',
   'shops',
@@ -114,16 +109,10 @@ describe('PostgreSQL database layer', () => {
       'product_tags->products',
       'offers->products',
       'fetch_runs->shops',
-      'ai_job_inputs->ai_jobs',
-      'ai_job_batches->ai_jobs',
-      'ai_publication_units->ai_job_batches',
-      'ai_batch_identity_mappings->ai_job_batches',
-      'ai_batch_identity_mappings->standard_products',
-      'ai_standardization_executions->products',
-      'ai_standardization_results->ai_jobs',
-      'ai_standardization_results->products',
-      'ai_standardization_results->ai_job_batches',
-      'ai_standardization_results->standard_products',
+      'product_ai_evidence->products',
+      'product_ai_evidence->ai_job_report_profiles',
+      'product_identity_decisions->product_ai_evidence',
+      'product_identity_decisions->standard_products',
     ]) {
       assert.ok(relations.has(relation), `missing foreign key ${relation}`);
     }
@@ -148,18 +137,14 @@ describe('PostgreSQL database layer', () => {
       'products(shop_id,external_id)',
       'standard_product_members(product_id)',
       'product_tags(product_id,name,value)',
-      'ai_job_inputs(job_id,input_id)',
-      'ai_job_batches(job_id,batch_index)',
-      'ai_publication_units(batch_id,unit_index)',
-      'ai_batch_identity_mappings(batch_id,identity_ref)',
-      'ai_standardization_executions(product_id,content_version,fingerprint)',
-      'ai_standardization_results(job_id,product_id)',
+      'product_ai_evidence(product_id,job_id)',
+      'product_identity_decisions(product_id,job_id)',
     ]) {
       assert.ok(uniqueKeys.has(key), `missing unique key ${key}`);
     }
-    const reviewIndexes = await sql<{ indexname: string; indexdef: string }>`select indexname,indexdef from pg_indexes where schemaname=${sql.val(schemaName)} and tablename='ai_job_inputs'`.execute(migrationDatabase);
-    assert.equal(reviewIndexes.rows.some(row => row.indexname === 'ai_job_inputs_content_without_review'), false);
-    assert.equal(reviewIndexes.rows.some(row => row.indexname === 'ai_job_inputs_content_with_review'), false);
+    const removed = await sql`select tablename from pg_tables where schemaname=${schemaName}
+      and tablename in ('ai_jobs','ai_job_inputs','ai_job_batches','ai_job_input_members','standardization_outbox')`.execute(migrationDatabase);
+    assert.deepEqual(removed.rows, []);
   });
 
   test('the schema uses PostgreSQL-native time, JSON, boolean, partial, covering, and trigram indexes', async () => {
@@ -181,23 +166,14 @@ describe('PostgreSQL database layer', () => {
       'offers.captured_at',
       'fetch_runs.started_at',
       'fetch_runs.finished_at',
-      'ai_jobs.created_at',
-      'ai_jobs.finished_at',
-      'ai_job_batches.started_at',
-      'ai_job_batches.finished_at',
-      'ai_publication_units.created_at',
-      'ai_publication_units.completed_at',
-      'ai_batch_identity_mappings.created_at',
-      'ai_standardization_executions.created_at',
-      'ai_standardization_results.created_at',
+      'product_identity_decisions.created_at',
+      'product_identity_decisions.published_at',
     ]) {
       assert.equal(byColumn.get(column), 'timestamp with time zone', `${column} must be timestamptz`);
     }
     assert.equal(byColumn.get('products.source_data'), 'jsonb');
-    assert.equal(byColumn.get('ai_job_inputs.payload'), 'jsonb');
-    assert.equal(byColumn.get('ai_publication_units.product_ids'), 'jsonb');
-    assert.equal(byColumn.get('ai_batch_identity_mappings.identity_snapshot'), 'jsonb');
-    assert.equal(byColumn.get('ai_standardization_results.decision'), 'jsonb');
+    assert.equal(byColumn.get('product_ai_evidence.source'), 'jsonb');
+    assert.equal(byColumn.get('product_identity_decisions.decision'), 'jsonb');
     assert.equal(byColumn.get('shops.enabled'), 'boolean');
     assert.equal(byColumn.get('products.standardization_locked'), 'boolean');
     assert.equal(byColumn.get('offers.stock_available'), 'boolean');
@@ -212,11 +188,7 @@ describe('PostgreSQL database layer', () => {
     for (const name of [
       'offers_product',
       'products_active_standardized',
-      'ai_batch_claim',
-      'ai_job_batches_window_claim',
-      'ai_publication_units_claim',
-      'ai_standardization_executions_job',
-      'ai_standardization_results_status',
+      'product_ai_evidence_origin',
       'product_tags_product',
       'products_name_trgm',
       'standard_products_name_trgm',
@@ -224,7 +196,7 @@ describe('PostgreSQL database layer', () => {
       assert.ok(byName.has(name), `missing index ${name}`);
     }
     assert.match(byName.get('products_active_standardized')!, /WHERE .*deleted_at IS NULL.*standardization_locked = false/i);
-    assert.match(byName.get('ai_publication_units_claim')!, /WHERE .*status.*queued.*running/i);
+    assert.match(byName.get('product_ai_evidence_origin')!, /\(job_id\)/i);
     assert.match(byName.get('offers_product')!, /\(product_id\)$/);
     for (const table of ['offers', 'catalog_read_offer_prices']) {
       const stale = indexes.rows.filter(row => row.indexdef.includes(`.${table} `) && row.indexdef.includes('captured_at'));
@@ -306,13 +278,7 @@ describe('PostgreSQL database layer', () => {
   test('status columns reject values outside their state machines', async () => {
     const database = testingModule.get<Kysely<DatabaseSchema>>(DATABASE);
     const shop = await database.insertInto('shops').values({ platform: 'status', url: 'https://status.invalid', name: 'status' }).returning('id').executeTakeFirstOrThrow();
-    const product = await database.insertInto('products').values({ shop_id: shop.id, external_id: 'status', name: 'status', normalized_key: 'status', url: 'https://status.invalid/p' }).returning('id').executeTakeFirstOrThrow();
-    const job = await database.insertInto('ai_jobs').values({ status: 'queued', total: 1n, model: 'test' }).returning('id').executeTakeFirstOrThrow();
-    await database.insertInto('ai_job_inputs').values({ job_id: job.id, input_id: product.id, fingerprint: 'f', payload: jsonb({}), status: 'queued' }).execute();
     await assert.rejects(database.insertInto('fetch_runs').values({ shop_id: shop.id, started_at: new Date(), status: 'bogus' as never }).execute());
-    await assert.rejects(database.updateTable('ai_jobs').set({ status: 'bogus' as never }).where('id', '=', job.id).execute());
-    await assert.rejects(database.insertInto('ai_job_inputs').values({ job_id: job.id, input_id: 1n, fingerprint: 'f', payload: jsonb({}) , status: 'bogus' as never }).execute());
-    await assert.rejects(database.insertInto('ai_standardization_results').values({ job_id: job.id, product_id: product.id, input_id: product.id, content_version: 0n, fingerprint: 'f', status: 'bogus' as never, reason_code: 'invalid', reason: 'r', decision: jsonb({}) }).execute());
   });
 
   test('Pool idle errors are handled and logged without connection details', async () => {
