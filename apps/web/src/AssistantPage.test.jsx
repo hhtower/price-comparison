@@ -502,6 +502,7 @@ test('quote details reuse cleaned merchant titles and facts, with the update tim
   expect(dialog).toHaveTextContent(`店铺：${card.offer.shop}`);
   const link = within(dialog).getByRole('link', { name: '前往商家核对报价' });
   expect(link).toHaveTextContent('去商家');
+  expect(link).toHaveAttribute('rel', 'nofollow noopener noreferrer');
   expect(link.nextElementSibling).toBe(confirm);
   confirm.focus(); fireEvent.keyDown(dialog, { key: 'Tab' });
   expect(within(dialog).getByRole('button', { name: '关闭商品说明' })).toHaveFocus();

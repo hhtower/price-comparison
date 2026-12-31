@@ -186,7 +186,7 @@ function QuoteCard({ card, catalog }) {
     </details>}
     <button type="button" className="assistant-offer-details" aria-haspopup="dialog" onClick={() => { trackUsage('assistant_quote_detail', card.standardProductId ? { standardProductId: card.standardProductId } : undefined, context); setOpen(true); }}>查看报价详情</button>
     {open && <OfferTagDetails offer={offer} item={{ name: card.title }} onClose={() => setOpen(false)}
-      footer={offer.productUrl && <a className="assistant-detail-merchant-link" aria-label="前往商家核对报价" href={offer.productUrl} target="_blank" rel="noopener noreferrer" {...linkActions(() => trackUsage('assistant_outbound', card.standardProductId ? { standardProductId: card.standardProductId } : undefined, context))}>去商家</a>}>
+      footer={offer.productUrl && <a className="assistant-detail-merchant-link" aria-label="前往商家核对报价" href={offer.productUrl} target="_blank" rel="nofollow noopener noreferrer" {...linkActions(() => trackUsage('assistant_outbound', card.standardProductId ? { standardProductId: card.standardProductId } : undefined, context))}>去商家</a>}>
       <div className="assistant-detail-price">{price}<time dateTime={card.capturedAt}>最近更新 {new Date(card.capturedAt).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}</time></div>
       {officialPrice}
       {detailNotes.length > 0 && <div className="assistant-detail-notes" aria-label="补充说明">{detailNotes.map(note => <p key={note}>{note}</p>)}</div>}

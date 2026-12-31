@@ -82,7 +82,7 @@ test.each(['/', '/products/42'])('observed quotes with no expiry remain visible 
   openComparison();
   const comparison = within(screen.getByRole('dialog', { name: '报价对比' }));
   expect(comparison.getByText('¥12.5')).toBeInTheDocument();
-  expect(comparison.getByRole('link', { name: '去商家' })).toBeInTheDocument();
+  expect(comparison.getByRole('link', { name: '去商家' })).toHaveAttribute('rel', 'nofollow noreferrer');
 });
 
 test.each(['/', '/products/42'])('elapsed quote and stock deadlines never remove listings or trigger SQL rereads on %s', async path => {
@@ -803,7 +803,9 @@ test('homepage shows compact settlement and listed prices with verification time
   expect(screen.queryByText(quote.spec)).not.toBeInTheDocument();
   expect(screen.getByTitle(/支付宝.*核价于/)).toHaveClass('tile-price');
   expect(screen.queryByText('¥0')).not.toBeInTheDocument();
-  expect(screen.getAllByRole('link', { name: '去商家' })[0]).toHaveAttribute('href', 'https://example.com/buy');
+  const merchant = screen.getAllByRole('link', { name: '去商家' })[0];
+  expect(merchant).toHaveAttribute('href', 'https://example.com/buy');
+  expect(merchant).toHaveAttribute('rel', 'nofollow noreferrer');
 });
 
 test.each([

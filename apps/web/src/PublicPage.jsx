@@ -642,7 +642,7 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, m
       <path d={checked ? 'M3 10l5 5 9-10' : 'M3 6h14l-4-4M17 14H3l4 4'} />
     </svg>}对比
   </label>;
-  const merchantLink = offer.productUrl && currentInventory(offer) ? <a href={offer.productUrl} target="_blank" rel="noreferrer" {...linkActions(() => trackProduct('outbound', item, offer.membershipKind, context))}>去商家</a> : null;
+  const merchantLink = offer.productUrl && currentInventory(offer) ? <a href={offer.productUrl} target="_blank" rel="nofollow noreferrer" {...linkActions(() => trackProduct('outbound', item, offer.membershipKind, context))}>去商家</a> : null;
   const stock = Number.isSafeInteger(offer.stockQuantity) && offer.stockQuantity > 0 ? `库存 ${offer.stockQuantity}` : '有货';
   const sales = Number.isSafeInteger(offer.soldCount) && offer.soldCount > 0 ? <span className="offer-sales" title="商家公示商品总销量，仅供参考">已售 {offer.soldCount.toLocaleString('zh-CN')}</span> : null;
   const history = showHistory && offer.productId ? <PriceHistory standardProductId={item.id} productId={String(offer.productId)} currency={offer.currency} quantity={offer.priceStatus === 'verified' ? offer.settlementQuantity : undefined} membershipKinds={membershipKinds} newcomer={newcomer} /> : null;
@@ -706,7 +706,7 @@ function OfferComparison({ entries, onRemove, onClose, onOfferDetails }) {
         {entries.map((entry, index) => <td key={offerIdentity(entry.offer)}>{value(entry, index)}</td>)}
       </tr>)}
       <tr><th scope="row">商品说明</th>{entries.map(({ offer, item }) => <td key={offerIdentity(offer)}><button type="button" onClick={() => onOfferDetails(offer, item)}>商品说明</button></td>)}</tr>
-      <tr><th scope="row">购买</th>{entries.map(({ offer, item }) => <td key={offerIdentity(offer)}>{offer.productUrl ? <a className="comparison-merchant-link" href={offer.productUrl} target="_blank" rel="noreferrer" {...linkActions(() => trackProduct('outbound', item, offer.membershipKind, quoteContext('compare', item.id, offer)))}>去商家</a> : '—'}</td>)}</tr>
+      <tr><th scope="row">购买</th>{entries.map(({ offer, item }) => <td key={offerIdentity(offer)}>{offer.productUrl ? <a className="comparison-merchant-link" href={offer.productUrl} target="_blank" rel="nofollow noreferrer" {...linkActions(() => trackProduct('outbound', item, offer.membershipKind, quoteContext('compare', item.id, offer)))}>去商家</a> : '—'}</td>)}</tr>
     </tbody></table></div></div>
   </ModalDialog>;
 }
