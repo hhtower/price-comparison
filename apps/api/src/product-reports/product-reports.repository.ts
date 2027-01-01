@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely, type Selectable } from 'kysely';
 import { bumpCatalogVersion } from '../catalog/catalog-version.repository.js';
+import { listings } from '../catalog/listing-source.js';
 import { lockProductNameWrites, softDeleteProductNames } from '../products/product-name-deletion.js';
 import { DATABASE } from '../database/database.providers.js';
 import type { DatabaseSchema, ProductReportReason, ProductReportStatus, ProductReportTable } from '../database/types.js';
@@ -20,7 +21,7 @@ export class ProductReportsRepository {
       .innerJoin('shops as sh', 'sh.id', 'p.shop_id')
       .innerJoin('standard_product_members as m', 'm.product_id', 'p.id')
       .innerJoin('standard_products as sp', 'sp.id', 'm.standard_product_id')
-      .innerJoin('offers as o', 'o.product_id', 'p.id')
+      .innerJoin(listings.as('o'), 'o.product_id', 'p.id')
       .select(['p.id', 'p.name', 'p.url', 'p.shop_id', 'sh.url as shop_url', 'sh.name as shop_name', 'o.price', 'o.currency', 'o.captured_at'])
       .where('p.id', '=', productId)
       .where('p.deleted_at', 'is', null).where('sh.deleted_at', 'is', null).where('sh.enabled', '=', true)

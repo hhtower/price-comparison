@@ -6,6 +6,7 @@ import { jsonb } from '../database/types.js';
 import { canonicalProductDisplayName, CATALOG_DISPLAY_SEARCH_LABELS } from '@price-comparison/catalog/catalog-display';
 import { advanceAdminDisplayRevision } from './membership-tag-edit.js';
 import { displayRevision } from '../products/display-revision.js';
+import { listings } from '../catalog/listing-source.js';
 import { googleMailFeature, googleMailStandard } from '../catalog/google-mail.js';
 import type { GoogleMailKind } from '@price-comparison/catalog/membership-policy';
 import { recordManualDecisions } from '../standardization/decision-history.js';
@@ -355,8 +356,8 @@ export class AdminRepository {
         publishedAiMembership.as('is_ai_membership'),
         publishedGoogleMailKind.as('google_mail_kind'),
         sql<JsonValue>`coalesce((select jsonb_agg(jsonb_build_object('name', t.name, 'value', t.value) order by t.name, t.value) from product_tags t where t.product_id = products.id), '[]'::jsonb)`.as('tags'),
-        sql<string | null>`(select o.price from offers o where o.product_id = products.id order by o.captured_at desc, o.id desc limit 1)`.as('latest_price'),
-        sql<string | null>`(select o.currency from offers o where o.product_id = products.id order by o.captured_at desc, o.id desc limit 1)`.as('latest_currency'),
+        sql<string | null>`(select o.price from ${listings} o where o.product_id = products.id order by o.captured_at desc, o.id desc limit 1)`.as('latest_price'),
+        sql<string | null>`(select o.currency from ${listings} o where o.product_id = products.id order by o.captured_at desc, o.id desc limit 1)`.as('latest_currency'),
       ])
       .orderBy('products.id', 'asc');
   }
@@ -652,8 +653,8 @@ export class AdminRepository {
         displayRevision('products').as('display_revision'),
         sql<string | null>`(select sp.name from standard_product_members m join standard_products sp on sp.id = m.standard_product_id where m.product_id = products.id limit 1)`.as('standard_product_name'),
         sql<JsonValue>`coalesce((select jsonb_agg(jsonb_build_object('name', t.name, 'value', t.value) order by t.name, t.value) from product_tags t where t.product_id = products.id), '[]'::jsonb)`.as('tags'),
-        sql<string | null>`(select o.price from offers o where o.product_id = products.id order by o.captured_at desc, o.id desc limit 1)`.as('latest_price'),
-        sql<string | null>`(select o.currency from offers o where o.product_id = products.id order by o.captured_at desc, o.id desc limit 1)`.as('latest_currency')])
+        sql<string | null>`(select o.price from ${listings} o where o.product_id = products.id order by o.captured_at desc, o.id desc limit 1)`.as('latest_price'),
+        sql<string | null>`(select o.currency from ${listings} o where o.product_id = products.id order by o.captured_at desc, o.id desc limit 1)`.as('latest_currency')])
       .where('products.deleted_at', 'is', null)
       .where('product_tags.name', '=', name)
       .where('product_tags.value', '=', jsonb(value))
