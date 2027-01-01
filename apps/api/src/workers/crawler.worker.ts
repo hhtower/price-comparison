@@ -87,7 +87,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
         return;
       }
       listStarted = performance.now();
-      const { completeList, listings: crawled = completeList, blocked, outcomes, partialList = false, partialRetryMs, listError, shopObservation, offerPolicy, refresh } =
+      const { completeList, listings: crawled = completeList, blocked, outcomes, partialList = false, partialRetryMs, listError, shopObservation, offerPolicy, unchangedOffers, refresh } =
         await (deps.collect ? deps.collect(context) : collectCatalog(context, deps));
       metrics.data.durations.list += Math.round(performance.now() - listStarted);
       listFinished = true;
@@ -116,7 +116,7 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
           stock_quantity: item.stockQuantity != null && Number.isSafeInteger(item.stockQuantity) && item.stockQuantity >= 0 ? item.stockQuantity : null,
           sold_count: item.soldCount != null && Number.isSafeInteger(item.soldCount) && item.soldCount >= 0 ? item.soldCount : null,
           settlement_price: item.settlement?.price ?? null, settlement_verified_at: item.settlement?.verifiedAt ?? null,
-          settlement_payment_method: item.settlement?.paymentMethod ?? null, settlement_kind: item.settlement?.kind ?? 'verified',
+          settlement_payment_method: item.settlement?.paymentMethod ?? null, settlement_kind: item.settlement?.kind ?? 'verified' as const,
           settlement_quantity: item.settlement?.quantity ?? null, settlement_total_amount: item.settlement?.totalAmount ?? null,
           settlement_refresh_at: policy?.settlementRefreshAt ?? null, preserveSettlement: policy?.preserveSettlement,
         };
@@ -125,7 +125,8 @@ export function createCrawlerHandler(database: Kysely<DatabaseSchema>, products:
         transactionStarted = performance.now();
         await assertCurrentCrawl(transaction, job, shop);
         const changes = await products.persistCrawlSnapshot(transaction, shopId, snapshot, blocked, partialList);
-        await insertOffersInTransaction(transaction, shopId, offers, changes.productIds, source, partialList);
+        const unchanged = await unchangedOffers?.(transaction, offers, changes.productIds);
+        await insertOffersInTransaction(transaction, shopId, offers, changes.productIds, source, partialList, unchanged);
         const eventProductIds = [...new Set([...changes.changedProducts, ...changes.restoredProducts])];
         const changedIds = new Set(changes.changedProducts);
         const changed = eventProductIds.length ? await transaction.selectFrom('products')
@@ -256,8 +257,9 @@ async function publishSnapshot(database: Kysely<DatabaseSchema>, batch: readonly
 
 async function insertOffersInTransaction(transaction: Transaction<DatabaseSchema>, shopId: bigint,
   input: readonly { idempotency_key: string; preserveSettlement?: boolean }[], ids: ReadonlyMap<string, bigint>,
-  source: ReturnType<typeof sql>, partialList: boolean): Promise<void> {
-  const keys = input.map(offer => offer.idempotency_key);
+  source: ReturnType<typeof sql>, partialList: boolean, unchanged?: ReadonlySet<bigint>): Promise<void> {
+  const observed = input.map(offer => offer.idempotency_key);
+  const keys = unchanged?.size ? observed.filter(key => !unchanged.has(ids.get(key)!)) : observed;
   if (keys.length) {
     const preservedKeys = input.filter(offer => offer.preserveSettlement).map(offer => offer.idempotency_key);
     const preserve = sql<boolean>`excluded.idempotency_key = any(${preservedKeys}::text[]) and offers.price = excluded.price
@@ -287,7 +289,7 @@ async function insertOffersInTransaction(transaction: Transaction<DatabaseSchema
   if (partialList) return;
   await transaction.updateTable('offers').set({ is_stale: true })
     .where('product_id', 'in', transaction.selectFrom('products').select('id').where('shop_id', '=', shopId))
-    .$if(keys.length > 0, query => query.where(sql<boolean>`idempotency_key <> all(${keys}::text[])`))
+    .$if(observed.length > 0, query => query.where(sql<boolean>`idempotency_key <> all(${observed}::text[])`))
     .where('is_stale', '=', false).execute();
 }
 

@@ -1,5 +1,5 @@
-import type { Kysely, Transaction } from 'kysely';
-import type { DatabaseSchema } from '../database/types.js';
+import type { Insertable, Kysely, Transaction } from 'kysely';
+import type { DatabaseSchema, OfferTable } from '../database/types.js';
 import type { ClaimedJob } from '../jobs/jobs.repository.js';
 import { FX_URL, latestCnyPerUsd, type CrawlOptions, type CrawlProduct, type PlatformAdapter, type SettlementResult } from '../platforms/index.js';
 import type { ProductsRepository } from '../products/products.repository.js';
@@ -34,6 +34,9 @@ export interface CrawlSnapshot {
   offerPolicy?: (item: CrawlProduct, results: ReadonlyMap<string, SettlementResult>) => {
     settlementRefreshAt: Date | null; preserveSettlement: boolean;
   };
+  unchangedOffers?: (transaction: Transaction<DatabaseSchema>,
+    offers: readonly (Omit<Insertable<OfferTable>, 'product_id'> & { preserveSettlement?: boolean })[],
+    productIds: ReadonlyMap<string, bigint>) => Promise<ReadonlySet<bigint>>;
   refresh?: (transaction: Transaction<DatabaseSchema>) => Promise<void>;
 }
 

@@ -312,6 +312,23 @@ describe('shop protocol approval and complete snapshots', () => {
     assert.equal(batches, 6);
     assert.equal(publications, 2);
     assert.equal((await database.selectFrom('offers').select('id').where('is_stale', '=', false).execute()).length, 501);
+    await shops.enqueueRefresh([shop.id]);
+    const next = await new JobsRepository(database).claimNext('fetch_run', 'second', 120000);
+    assert.ok(next);
+    const before = await database.selectFrom('offers').select(['id', sql<string>`xmin::text`.as('version')]).orderBy('id').execute();
+    await createCrawlerHandler(database, new ProductsRepository(database), {
+      fetchFactory: () => async () => assert.fail(),
+      collect: async () => ({ blocked: new Set(), outcomes: new Map(), completeList: Array.from({ length: 500 },
+        (_, index) => ({ externalId: String(index), name: `Item ${index}`, price: '1.00', inStock: true, url: `${shop.url}${index}` })),
+        unchangedOffers: async (transaction, offers, ids) => {
+          assert.ok(transaction.isTransaction);
+          return new Set(offers.map(offer => ids.get(offer.idempotency_key)!));
+        } }),
+    })(next);
+    const active = await database.selectFrom('offers').select(['id', sql<string>`xmin::text`.as('version')])
+      .where('is_stale', '=', false).orderBy('id').execute();
+    assert.equal(active.length, 500);
+    assert.deepEqual(active, before.filter(row => active.some(offer => offer.id === row.id)));
   });
 
   test('quote-only snapshots do not rewrite products or wait on another shop’s name lock', async () => {
