@@ -1,6 +1,6 @@
 {
   "name": "product-price-comparison",
-  "version": "2027.1.1",
+  "version": "2027.1.2",
   "type": "module",
   "imports": {
     "#source-hosts": "./dist/server/platforms/platform-host.js",
