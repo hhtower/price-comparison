@@ -15,6 +15,7 @@ import { encryptCrawlKey, decryptCrawlKey } from '../src/shops/crawl-key.js';
 import { feedItem, feedPage } from './fixtures/catalog-feed.js';
 import { FX_URL } from '../src/platforms/exchange-rate.js';
 import { ProtocolDetectionService } from '../src/platforms/protocol-detection.service.js';
+import { platforms } from '../src/platforms/index.js';
 import { ProductsRepository } from '../src/products/products.repository.js';
 import { JobsRepository } from '../src/jobs/jobs.repository.js';
 import { createCrawlerHandler } from '../src/workers/crawler.worker.js';
@@ -184,14 +185,22 @@ describe('shop protocol approval and complete snapshots', () => {
     assert.equal((await database.selectFrom('shop_submissions').select('id').execute()).length, 2);
   });
 
-  test('a submission stays pending until the standard catalog is verified', async () => {
+  test('a registered host stays pending until an administrator approves the verified catalog', async context => {
+    const hosts = platforms[0]!.hosts;
+    hosts.push('store.example');
+    context.after(() => { hosts.pop(); });
     const service = new ShopSubmissionsService(submissions, shops, detector());
     const submission = await service.create({ name: 'Store', platform: 'Display', url: 'https://store.example/' });
     assert.equal(submission.status, 'pending');
+    assert.equal(submission.shop_id, null);
+    await service.detect(submission.id);
     assert.equal((await database.selectFrom('shops').select('id').execute()).length, 0);
-    await service.review(submission.id, 'approve', 'admin');
-    const row = await database.selectFrom('shops').select(['protocol', 'platform']).executeTakeFirstOrThrow();
-    assert.deepEqual(row, { protocol: 'catalog-json-v1', platform: 'Display' });
+    assert.deepEqual(await database.selectFrom('fetch_runs').select('id').execute(), []);
+    const approved = await service.review(submission.id, 'approve', 'admin');
+    assert.equal(approved.reviewer, 'admin');
+    const row = await database.selectFrom('shops').select(['protocol', 'platform', 'enabled']).executeTakeFirstOrThrow();
+    assert.deepEqual(row, { protocol: 'catalog-json-v1', platform: 'Display', enabled: true });
+    assert.deepEqual(await database.selectFrom('fetch_runs').select('shop_id').execute(), [{ shop_id: approved.shop_id }]);
   });
 
   test('approval atomically binds a protocol and concurrent review creates only one shop', async () => {

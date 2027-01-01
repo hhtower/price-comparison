@@ -4,8 +4,6 @@ import { DATABASE } from '../database/database.providers.js';
 import type { DatabaseSchema, ShopSubmissionTable, ShopSubmissionStatus } from '../database/types.js';
 import { DomainConflictError, DomainError, DomainNotFoundError, DomainValidationError } from '../common/errors.js';
 import { normalizeShopUrl } from '../shops/shop-url.js';
-import { platforms } from '../platforms/index.js';
-import type { ShopsRepository } from '../shops/shops.repository.js';
 import { encryptCrawlKey } from '../shops/crawl-key.js';
 
 export type ShopSubmission = Selectable<ShopSubmissionTable>;
@@ -34,11 +32,9 @@ export class ShopSubmissionsRepository {
     }
   }
 
-  async create(input: { platform: string; url: string; name: string; crawlKey?: string }, shopsRepository: ShopsRepository, verified = false): Promise<ShopSubmission> {
+  async create(input: { platform: string; url: string; name: string; crawlKey?: string }): Promise<ShopSubmission> {
     const url = normalizeShopUrl(input.url);
     if (!url) throw new DomainValidationError('INVALID_URL', '商铺 URL 无效');
-    const adapter = platforms.find(item => item.hosts.includes(new URL(url).hostname));
-    const protocol = input.crawlKey || (adapter?.resolveShopUrl && !verified) ? undefined : adapter?.id;
     const ciphertext = input.crawlKey ? encryptCrawlKey(input.crawlKey, url) : null;
     try {
       return await this.database.transaction().execute(async transaction => {
@@ -50,17 +46,10 @@ export class ShopSubmissionsRepository {
         if (await containsShopUrl(transaction, 'shops', url)) {
           throw new DomainConflictError('SHOP_EXISTS', '该商铺已存在');
         }
-        const submission = await transaction.insertInto('shop_submissions')
+        return transaction.insertInto('shop_submissions')
           .values({ name: input.name, platform: input.platform, url, crawl_key_ciphertext: ciphertext,
             status: 'pending', reviewed_at: null, reviewer: null, shop_id: null })
           .returningAll().executeTakeFirstOrThrow();
-        if (!protocol) return submission;
-        const shop = await shopsRepository.upsert({
-          platform: input.platform, url, name: input.name, protocol, enabled: true,
-        }, transaction, { createOnly: true });
-        return transaction.updateTable('shop_submissions').set({
-          status: 'approved', reviewed_at: new Date(), reviewer: null, shop_id: shop.id,
-        }).where('id', '=', submission.id).returningAll().executeTakeFirstOrThrow();
       });
     } catch (error) {
       if (isPostgresError(error, '55P03')) throw new DomainError(503, 'SHOP_SUBMISSION_BUSY', '商铺提交繁忙，请稍后重试');

@@ -23,10 +23,10 @@ export class ShopSubmissionsService {
       await this.submissions.checkExisting(source);
     }
     const url = await this.protocols.resolveShopUrl(source).catch(error => {
-      if (error instanceof DomainValidationError && error.code === 'SHOP_IDENTITY_UNVERIFIED') return null;
+      if (error instanceof DomainValidationError && error.code === 'SHOP_IDENTITY_UNVERIFIED') return source;
       throw error;
     });
-    return this.submissions.create({ name, url: url ?? source, platform, ...(input.crawlKey ? { crawlKey: input.crawlKey } : {}) }, this.shops, url !== null);
+    return this.submissions.create({ name, url, platform, ...(input.crawlKey ? { crawlKey: input.crawlKey } : {}) });
   }
 
   listPending(page: number, pageSize: number): Promise<{ items: ShopSubmission[]; total: number }> {
