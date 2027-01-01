@@ -28,6 +28,22 @@ test('HTTP temporary failures use the shared bounded recovery and do not replay 
   }
 });
 
+test('explicit recovery delays bound the attempts and each failure is classified again', async () => {
+  const busy = Object.assign(new Error('busy'), { status: 503 });
+  const config = { ...options(), recoveryDelaysMs: [5, 10] };
+  const attempts: unknown[] = [];
+  await assert.rejects(WorkerRuntime.runRequest(async reason => {
+    attempts.push(reason);
+    throw reason ? busy : truncated();
+  }, config), busy);
+  assert.deepEqual(attempts, [undefined, 'output_limit', 'provider_transient']);
+  for (const terminal of [new Error('unknown'), Object.assign(new Error('unauthorized'), { status: 401 })]) {
+    let calls = 0;
+    await assert.rejects(WorkerRuntime.runRequest(async () => { throw ++calls === 1 ? busy : terminal; }, config), terminal);
+    assert.equal(calls, 2);
+  }
+});
+
 test('unknown, policy, configuration and semantic failures are never automatically replayed', async () => {
   for (const error of [
     new Error('socket closed'), Object.assign(new Error('unauthorized'), { status: 401 }),
