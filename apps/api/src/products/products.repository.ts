@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { isDeepStrictEqual } from 'node:util';
-import { listings } from '../catalog/listing-source.js';
+import { latestListings } from '../catalog/listing-source.js';
 import type { PurchaseTag } from '@price-comparison/catalog/purchase-attributes';
 import { validateProductTags } from './product-tags.js';
 import { advanceAdminDisplayRevision } from '../admin/membership-tag-edit.js';
@@ -238,11 +238,8 @@ export class ProductsRepository {
     const existingIds = locked ? [] : [...existing.values()].map(row => row.id);
     const latestOffers = new Map<bigint, { price: string; stock_available: boolean }>();
     for (let start = 0; start < existingIds.length; start += 500) {
-      const offers = await transaction.selectFrom(listings.as('listing'))
-        .distinctOn('product_id').select(['product_id', 'price', 'stock_available'])
-        .where('product_id', 'in', existingIds.slice(start, start + 500))
-        .orderBy('product_id').orderBy('captured_at', 'desc').orderBy('id', 'desc').execute();
-      offers.forEach(offer => latestOffers.set(offer.product_id, offer));
+      const offers = await latestListings(transaction, existingIds.slice(start, start + 500));
+      for (const [id, offer] of offers) latestOffers.set(id, offer);
     }
     const updates: FetchedUpdate[] = [];
     for (const row of orderedRows) {

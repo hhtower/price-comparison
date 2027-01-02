@@ -6,7 +6,7 @@ import { jsonb } from '../database/types.js';
 import { canonicalProductDisplayName, CATALOG_DISPLAY_SEARCH_LABELS } from '@price-comparison/catalog/catalog-display';
 import { advanceAdminDisplayRevision } from './membership-tag-edit.js';
 import { displayRevision } from '../products/display-revision.js';
-import { listings } from '../catalog/listing-source.js';
+import { latestListings } from '../catalog/listing-source.js';
 import { googleMailFeature, googleMailStandard } from '../catalog/google-mail.js';
 import type { GoogleMailKind } from '@price-comparison/catalog/membership-policy';
 import { recordManualDecisions } from '../standardization/decision-history.js';
@@ -113,6 +113,17 @@ export interface AdminShopRow {
   readonly last_error: string | null;
   readonly deleted_at: Date | null;
 }
+
+async function withListings<Row extends { id: bigint }>(database: Kysely<DatabaseSchema>, items: readonly Row[]) {
+  if (!items.length) return [];
+  const listings = await latestListings(database, items.map(row => row.id));
+  return items.map(row => {
+    const listing = listings.get(row.id);
+    return { ...row, latest_price: listing?.price ?? null, latest_currency: listing?.currency ?? null };
+  });
+}
+
+type ProductDetails = Omit<AdminProductRow, 'latest_price' | 'latest_currency'>;
 
 export interface AdminProductRow {
   readonly id: bigint;
@@ -329,7 +340,7 @@ export class AdminRepository {
         .innerJoin(sql<{ id: bigint }>`product_page`.as('product_page'), 'product_page.id', 'products.id')
         .clearOrderBy().as('items'), join => join.onTrue())
       .selectAll('items').select(['totals._total', 'totals._processing_stats']).orderBy('items.id').execute();
-    const items = result.flatMap(({ _total, _processing_stats, ...item }) => item.id === null ? [] : [item as AdminProductRow]);
+    const items = await withListings(database, result.flatMap(({ _total, _processing_stats, ...item }) => item.id === null ? [] : [item as ProductDetails]));
     const stats = result[0]?._processing_stats ?? { total: 0, oldestContentChangedAt: null, reasons: [] };
     return {
       ...(page.page === undefined ? buildCursorPage(items, page.limit)
@@ -356,8 +367,6 @@ export class AdminRepository {
         publishedAiMembership.as('is_ai_membership'),
         publishedGoogleMailKind.as('google_mail_kind'),
         sql<JsonValue>`coalesce((select jsonb_agg(jsonb_build_object('name', t.name, 'value', t.value) order by t.name, t.value) from product_tags t where t.product_id = products.id), '[]'::jsonb)`.as('tags'),
-        sql<string | null>`(select o.price from ${listings} o where o.product_id = products.id order by o.captured_at desc, o.id desc limit 1)`.as('latest_price'),
-        sql<string | null>`(select o.currency from ${listings} o where o.product_id = products.id order by o.captured_at desc, o.id desc limit 1)`.as('latest_currency'),
       ])
       .orderBy('products.id', 'asc');
   }
@@ -381,12 +390,13 @@ export class AdminRepository {
           .clearOrderBy().as('items'), join => join.onTrue())
         .selectAll('items').select('totals._total').orderBy('items.id', 'asc').execute();
       return {
-        items: rows.flatMap(({ _total, ...item }) => item.id === null ? [] : [item as AdminProductRow]),
+        items: await withListings(database, rows.flatMap(({ _total, ...item }) => item.id === null ? [] : [item as ProductDetails])),
         total: Number(rows[0]?._total ?? 0), page: page.page, pageSize: page.limit,
       };
     }
 
-    return buildCursorPage(await details.where(predicate).limit(page.limit + 1).execute(), page.limit);
+    const result = buildCursorPage(await details.where(predicate).limit(page.limit + 1).execute(), page.limit);
+    return { ...result, items: await withListings(database, result.items) };
   }
 
   async listStandardProductPlatforms(includeMerged = false): Promise<string[]> {
@@ -653,18 +663,18 @@ export class AdminRepository {
         displayRevision('products').as('display_revision'),
         sql<string | null>`(select sp.name from standard_product_members m join standard_products sp on sp.id = m.standard_product_id where m.product_id = products.id limit 1)`.as('standard_product_name'),
         sql<JsonValue>`coalesce((select jsonb_agg(jsonb_build_object('name', t.name, 'value', t.value) order by t.name, t.value) from product_tags t where t.product_id = products.id), '[]'::jsonb)`.as('tags'),
-        sql<string | null>`(select o.price from ${listings} o where o.product_id = products.id order by o.captured_at desc, o.id desc limit 1)`.as('latest_price'),
-        sql<string | null>`(select o.currency from ${listings} o where o.product_id = products.id order by o.captured_at desc, o.id desc limit 1)`.as('latest_currency')])
+      ])
       .where('products.deleted_at', 'is', null)
       .where('product_tags.name', '=', name)
       .where('product_tags.value', '=', jsonb(value))
       .orderBy('products.id', 'asc');
     if (page.page !== undefined) {
       const rows = await query.select(sql<number>`count(*) over()`.as('_total')).offset((page.page - 1) * page.limit).limit(page.limit).execute();
-      return { items: rows.map(({ _total: _total, ...row }) => row), total: Number(rows[0]?._total ?? 0), page: page.page, pageSize: page.limit };
+      return { items: await withListings(this.database, rows.map(({ _total, ...row }) => row)), total: Number(rows[0]?._total ?? 0), page: page.page, pageSize: page.limit };
     }
     if (page.afterId !== undefined) query = query.where('products.id', '>', page.afterId);
-    return buildCursorPage(await query.limit(page.limit + 1).execute(), page.limit);
+    const result = buildCursorPage(await query.limit(page.limit + 1).execute(), page.limit);
+    return { ...result, items: await withListings(this.database, result.items) };
   }
   async updateStandardProduct(id: bigint, changes: { name?: string; platform?: string; canonicalFamily?: string; canonicalProduct?: string; canonicalTier?: string; aliases?: string[]; sortOrder?: string }): Promise<AdminStandardProductRow | undefined> {
     if (changes.sortOrder !== undefined && (typeof changes.sortOrder !== 'string' || !/^-?\d{1,19}$/u.test(changes.sortOrder)

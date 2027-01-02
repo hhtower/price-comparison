@@ -11,6 +11,7 @@ function fixture(rows: Record<string, unknown>[]) {
     async acquireConnection(): Promise<any> {
       return { executeQuery: async (query: CompiledQuery) => {
         queries.push(query);
+        if (query.sql.includes('from "offers"')) return { rows: [{ product_id: 11n, price: '15.50', currency: 'CNY' }] };
         return { rows };
       } };
     }
@@ -29,8 +30,9 @@ test('product numbered pages reuse a narrow materialized filter scope for exact 
       page: 2, limit: 10, shopId: 7n, standardProductId: 9n,
       keyword: 'sale_%', standardized: false, deleted: true, cursor: encodeIdCursor(3n),
     });
-    assert.deepEqual(page, { items: [{ id: 11n }], total: 53, page: 2, pageSize: 10 });
-    assert.equal(f.queries.length, 1);
+    assert.deepEqual(page, { items: [{ id: 11n, latest_price: '15.50', latest_currency: 'CNY' }], total: 53, page: 2, pageSize: 10 });
+    assert.equal(f.queries.length, 2);
+    assert.deepEqual(f.queries[1]!.parameters, [11n]);
     const { sql, parameters } = f.queries[0]!;
     assert.match(sql, /with "product_scope" as materialized \(select "products"\."id" from "products"/u);
     const scope = sql.slice(0, sql.indexOf('), "product_page"'));

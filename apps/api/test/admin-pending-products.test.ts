@@ -44,7 +44,9 @@ test('pending lists disable JIT only within their transaction and fetch summarie
     assert.ok(queries.indexOf(summary) > queries.findIndex(query => query.sql.includes('limit')));
     queries.length = 0;
     await new AdminRepository(database).listProducts({ page: 1, limit: 1 });
-    assert.equal(queries.length, 1, 'raw products do not change JIT or read failure histories');
+    assert.equal(queries.length, 2, 'raw products only fetch the page and its prices');
+    assert.match(queries[1]!.sql, /from "offers"/u);
+    assert.deepEqual(queries[1]!.parameters, [1n]);
     assert.ok(!queries[0]!.sql.includes('set local'));
   } finally { await database.destroy(); }
 });

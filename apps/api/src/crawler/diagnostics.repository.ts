@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely } from 'kysely';
 import { defaultQuotePolicy } from '../catalog/quote-policy.js';
+import { quoteCoverage } from '../catalog/listing-source.js';
 import { readCrawlerConfig } from '../config/env.js';
 import { DATABASE } from '../database/database.providers.js';
 import type { DatabaseSchema } from '../database/types.js';
@@ -130,35 +131,7 @@ export class DiagnosticsRepository {
             then settlement_report->>'listStatus' is not distinct from 'partial' else false end as partial
           from fetch_runs where status in ('succeeded', 'failed') and finished_at >= ${windowStart}) recent
         group by shop_id, failure_cause`.execute(this.database),
-      sql<{ shop_id: bigint; eligible: string; verified: string; stale: string; priced: string;
-        estimated: string; expired: string; missing: string; recently_verified: string }>`
-        select coverage.* from (select latest.shop_id, count(*)::text as eligible,
-          count(*) filter (where latest.captured_at < ${staleBefore})::text as stale,
-          count(*) filter (where latest.price >= 0 and latest.price < 'Infinity'::numeric)::text as priced,
-          count(*) filter (where latest.quote_state = 'verified')::text as verified,
-          count(*) filter (where latest.quote_state = 'estimated')::text as estimated,
-          count(*) filter (where latest.quote_state = 'expired')::text as expired,
-          count(*) filter (where latest.quote_state = 'missing')::text as missing,
-          count(*) filter (where latest.quote_state in ('verified', 'expired')
-            and latest.settlement_verified_at >= ${verificationWindowStart}
-            and latest.settlement_verified_at <= ${now})::text as recently_verified
-        from (
-          select latest.shop_id, latest.captured_at, latest.price, latest.settlement_verified_at, case
-            when latest.settlement_price >= 0 and latest.settlement_price < 'Infinity'::numeric
-              and latest.settlement_verified_at <= ${now} and latest.captured_at <= ${now}
-              and nullif(btrim(latest.settlement_payment_method), '') is not null
-            then case
-              when latest.settlement_kind = 'estimated' then 'estimated'
-              when latest.settlement_kind = 'verified' then case
-                when least(latest.captured_at, latest.settlement_verified_at) > ${quoteFreshAfter}
-                  then 'verified' else 'expired' end
-              else 'missing' end
-            else 'missing' end as quote_state
-          from catalog_read_offer_prices latest
-          join standard_products sp on sp.id = latest.standard_product_id and sp.verification_state = 'verified' and not sp.hidden and sp.merged_into_id is null
-          where latest.available offset 0
-        ) latest group by latest.shop_id) coverage
-        join shops sh on sh.id = coverage.shop_id and sh.enabled and sh.deleted_at is null`.execute(this.database),
+      quoteCoverage(this.database, now, staleBefore, verificationWindowStart, quoteFreshAfter),
       this.database.selectFrom('shops').select(['id', 'platform', 'protocol', 'url', 'last_success_at', 'last_partial_at', 'last_failure_at'])
         .where('enabled', '=', true).where('deleted_at', 'is', null).execute().then(rows => {
           for (const shop of rows) {
