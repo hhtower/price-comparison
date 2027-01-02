@@ -10,6 +10,7 @@ import { canonicalPlatformHost } from '#source-hosts';
 import type { CrawlHostMetrics, CrawlMetricsData } from './run-metrics.js';
 
 type RequestCounts = Pick<CrawlHostMetrics, 'requests' | 'retries' | 'list' | 'channel' | 'settlement'>;
+type ListSample = { success: number | undefined; expires: number; metrics?: CrawlMetricsData };
 
 /** List-round capacity from successful list samples; excludes standalone verification and queue waits. */
 export interface HostBudget extends RequestCounts {
@@ -84,7 +85,35 @@ function shopHost(url: string): string | null {
 
 @Injectable()
 export class DiagnosticsRepository {
+  private samples = new Map<bigint, ListSample>();
+
   constructor(@Inject(DATABASE) private readonly database: Kysely<DatabaseSchema>) {}
+
+  private async listSamples(shops: readonly { id: bigint; last_success_at: Date | null }[], now: number) {
+    const next = new Map<bigint, ListSample>();
+    const changed: bigint[] = [];
+    for (const { id, last_success_at } of shops) {
+      const success = last_success_at?.getTime();
+      const prior = this.samples.get(id);
+      if (prior && prior.success === success && prior.expires > now) next.set(id, prior);
+      else {
+        changed.push(id);
+        next.set(id, { success, expires: now + 60_000 });
+      }
+    }
+    if (changed.length) {
+      const { rows } = await sql<{ shop_id: bigint; list_metrics: CrawlMetricsData }>`
+        select sh.id as shop_id, latest.crawl_metrics as list_metrics
+        from unnest(${changed}::bigint[]) sh(id)
+        join lateral (select crawl_metrics from fetch_runs
+          where shop_id = sh.id and task_type = 'list' and status = 'succeeded' and crawl_metrics is not null
+            and (error is null or settlement_report->>'listStatus' is distinct from 'partial')
+          order by finished_at desc nulls last, id desc limit 1) latest on true`.execute(this.database);
+      for (const row of rows) next.get(row.shop_id)!.metrics = row.list_metrics;
+    }
+    this.samples = next;
+    return next;
+  }
 
   async snapshot(): Promise<CrawlerDiagnostics> {
     const now = new Date();
@@ -98,7 +127,7 @@ export class DiagnosticsRepository {
     const quoteFreshAfter = new Date(now.getTime() - quoteTtlMs);
     const supportedShops = new Set<bigint>();
     const hostByShop = new Map<bigint, string>();
-    const [queue, recent, coverage, shops, samples] = await Promise.all([
+    const [queue, recent, coverage, { shops, samples }] = await Promise.all([
       sql<{ oldest: Date | null; queued: string; running: string; deferred: string; settlement_queued: string; settlement_running: string; settlement_deferred: string }>`
         select min(greatest(started_at, available_at)) filter (where available_at <= ${now} and (status = 'queued' or (status = 'running' and (lease_until is null or lease_until <= ${now})))) as oldest,
           count(*) filter (where available_at <= ${now} and (status = 'queued' or (status = 'running' and (lease_until is null or lease_until <= ${now}))))::text as queued,
@@ -133,7 +162,7 @@ export class DiagnosticsRepository {
         group by shop_id, failure_cause`.execute(this.database),
       quoteCoverage(this.database, now, staleBefore, verificationWindowStart, quoteFreshAfter),
       this.database.selectFrom('shops').select(['id', 'platform', 'protocol', 'url', 'last_success_at', 'last_partial_at', 'last_failure_at'])
-        .where('enabled', '=', true).where('deleted_at', 'is', null).execute().then(rows => {
+        .where('enabled', '=', true).where('deleted_at', 'is', null).execute().then(async rows => {
           for (const shop of rows) {
             const host = shopHost(shop.url);
             if (!host) continue;
@@ -145,16 +174,8 @@ export class DiagnosticsRepository {
               // 未知或无效来源仍计入公开报价，但不推断其支持核验。
             }
           }
-          return rows;
+          return { shops: rows, samples: await this.listSamples(rows, now.getTime()) };
         }),
-      sql<{ shop_id: bigint; list_metrics: CrawlMetricsData }>`
-        select sh.id as shop_id, latest.crawl_metrics as list_metrics
-        from shops sh
-        join lateral (select crawl_metrics from fetch_runs
-          where shop_id = sh.id and task_type = 'list' and status = 'succeeded' and crawl_metrics is not null
-            and (error is null or settlement_report->>'listStatus' is distinct from 'partial')
-          order by finished_at desc nulls last, id desc limit 1) latest on true
-        where sh.enabled and sh.deleted_at is null`.execute(this.database),
     ]);
 
     const health = new Map<string, PlatformHealth>();
@@ -258,7 +279,7 @@ export class DiagnosticsRepository {
       coverage: totals,
       verification: { windowMs: verificationWindowMs, ttlMs: quoteTtlMs,
         hosts: [...verification.values()].sort((a, b) => a.host.localeCompare(b.host)) },
-      budgets: this.budgets(shops, hostByShop, samples.rows, config.hostMinIntervalMs, Math.min(config.concurrency, config.hostConcurrency)),
+      budgets: this.budgets(shops, hostByShop, samples, config.hostMinIntervalMs, Math.min(config.concurrency, config.hostConcurrency)),
       targetIntervalMs: config.targetIntervalMs, staleAfterMs,
       health: [...health.values()].sort((a, b) => a.host.localeCompare(b.host)),
       settlementQueue: {
@@ -270,7 +291,7 @@ export class DiagnosticsRepository {
 
   private budgets(
     shops: readonly { id: bigint; platform: string }[], primaryHostByShop: ReadonlyMap<bigint, string>,
-    samples: readonly { shop_id: bigint; list_metrics: CrawlMetricsData }[],
+    samples: ReadonlyMap<bigint, ListSample>,
     spacing: ReadonlyMap<string, number>, concurrency: number,
   ): HostBudget[] {
     const budgets = new Map<string, { shops: Set<bigint>; sampled: Set<bigint>; platforms: Set<string>; counts: RequestCounts; networkMs: number }>();
@@ -283,16 +304,14 @@ export class DiagnosticsRepository {
       return value;
     };
     for (const [id, host] of primaryHostByShop) entry(host).shops.add(id);
-    const platformByShop = new Map(shops.map(shop => [shop.id, shop.platform]));
-    for (const sample of samples) {
-      const data = sample.list_metrics;
+    for (const { id, platform } of shops) {
+      const data = samples.get(id)?.metrics;
       if (!validMetrics(data)) continue;
       for (const [rawHost, hostMetrics] of Object.entries(data.hosts ?? {})) {
         const host = canonicalPlatformHost(rawHost);
         const budget = entry(host);
-        budget.sampled.add(sample.shop_id);
-        const platform = platformByShop.get(sample.shop_id);
-        if (platform && primaryHostByShop.get(sample.shop_id) !== host) budget.platforms.add(platform);
+        budget.sampled.add(id);
+        if (platform && primaryHostByShop.get(id) !== host) budget.platforms.add(platform);
         for (const key of Object.keys(budget.counts) as Array<keyof RequestCounts>) budget.counts[key] += metric(hostMetrics[key]);
         budget.networkMs += metric(hostMetrics.networkMs);
       }

@@ -18,6 +18,7 @@ describe('crawler product batch persistence', () => {
   let admin: Pool;
   let schema: string;
   let queries = 0;
+  let sampleQueries = 0;
   let rejectNotification = false;
 
   before(async () => {
@@ -29,6 +30,7 @@ describe('crawler product batch persistence', () => {
     const plugin: KyselyPlugin = {
       transformQuery({ node }) {
         queries++;
+        if (node.kind === 'RawNode' && node.sqlFragments.join('').includes('as list_metrics')) sampleQueries++;
         if (rejectNotification && node.kind === 'RawNode' && node.sqlFragments.join('').includes('product_evidence_changed')) {
           throw new Error('abort evidence notification');
         }
@@ -88,6 +90,30 @@ describe('crawler product batch persistence', () => {
     assert.equal((await read()).status, 'no_success');
     await shops.markFetchSucceeded(id);
     assert.equal((await read()).status, 'fresh');
+  });
+
+  test('budget samples reuse unchanged shops, refresh on success and expire without a new timestamp', async context => {
+    context.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const { id } = await shop();
+    const diagnostics = new DiagnosticsRepository(db);
+    const read = async () => (await diagnostics.snapshot()).budgets.find(entry => entry.host === 'budget.example')?.requests;
+    const insert = (requests: number) => db.insertInto('fetch_runs').values({ shop_id: id, status: 'succeeded', item_count: 1n,
+      started_at: new Date(), finished_at: new Date(), crawl_metrics: jsonb({ version: 1, hosts: { 'budget.example': { requests } } }) }).execute();
+    sampleQueries = 0;
+    assert.equal(await read(), undefined);
+    await insert(3);
+    assert.equal(await read(), undefined);
+    assert.equal(sampleQueries, 1);
+    await new ShopsRepository(db).markFetchSucceeded(id);
+    assert.equal(await read(), 3);
+    await insert(5);
+    assert.equal(await read(), 3);
+    assert.equal(sampleQueries, 2);
+    context.mock.timers.tick(60_000);
+    assert.equal(await read(), 5);
+    await db.updateTable('shops').set({ enabled: false }).where('id', '=', id).execute();
+    assert.equal(await read(), undefined);
+    assert.equal(sampleQueries, 3);
   });
 
   function row(shopId: bigint, externalId: string, extras: Partial<FetchedProduct> = {}): FetchedProduct {
