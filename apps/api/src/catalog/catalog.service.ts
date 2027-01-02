@@ -21,6 +21,7 @@ export interface CatalogQueryInput {
   readonly currency?: unknown;
   readonly offerSort?: unknown;
   readonly detailKind?: unknown;
+  readonly offerCondition?: unknown;
   readonly groupByName?: unknown;
   readonly sameNameAs?: unknown;
   readonly detailPage?: unknown;
@@ -191,7 +192,7 @@ export function normalizeCatalogQuery(input: CatalogQueryInput, identity?: Publi
 
 @Injectable()
 export class CatalogService {
-  pageSource?: (query: CatalogQuery) => Promise<CatalogPage | undefined>;
+  pageSource?: (query: CatalogQuery & { readonly offerCondition?: string }) => Promise<CatalogPage | undefined>;
   facetSource?: (query: CatalogFacetsQuery) => Promise<CatalogFacets | undefined>;
 
   constructor(
@@ -254,8 +255,13 @@ export class CatalogService {
 
   async getCatalog(input: CatalogQueryInput): Promise<CatalogPage> {
     const query = await this.normalizeScopedQuery(input);
-    const page = await this.pageSource?.(query);
+    const { offerCondition } = input;
+    if (offerCondition !== undefined && (!query.detailKind || query.cursor || typeof offerCondition !== 'string' || !/^[a-z0-9_.-]{1,96}$/u.test(offerCondition))) {
+      throw new DomainValidationError('INVALID_FILTER', '报价条件无效');
+    }
+    const page = await this.pageSource?.(offerCondition ? { ...query, offerCondition } : query);
     if (page) return page;
+    if (offerCondition) throw new DomainValidationError('INVALID_FILTER', '不支持该报价条件');
     return this.readCached(`catalog:page:v9:${membershipGroupingVersion()}:${JSON.stringify(query)}`, () => this.repository.search(query));
   }
 

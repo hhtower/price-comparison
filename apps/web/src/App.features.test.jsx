@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { VirtuosoMockContext } from 'react-virtuoso';
 import App from './App.jsx';
 import './AssistantPage.jsx';
-import { ProductMarketContext } from './PublicPage.jsx';
+import { OfferExtrasContext, ProductMarketContext } from './PublicPage.jsx';
 
 const originalHead = document.head.innerHTML;
 afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); document.head.innerHTML = originalHead; });
@@ -86,6 +86,21 @@ test('homepage feature link opens a fixed feature page and feature modal cannot 
   fireEvent.click(link);
   await screen.findByRole('heading', { name: 'ChatGPT GO · 租号', level: 1 });
   expect(window.location.pathname).toBe('/products/42/features/rental');
+});
+
+test('extra offer conditions scope details and reset without mislabelling product history', async () => {
+  const requests = mockApi();
+  history.replaceState({}, '', '/products/42/features/rental?offerCondition=plan-a');
+  const Filter = ({ value, onChange }) => <button onClick={() => onChange('plan-b')}>{value || '所有方案'}</button>;
+  render(<OfferExtrasContext.Provider value={{ Filter }}><App /></OfferExtrasContext.Provider>);
+  const scopes = () => requests.filter(url => url.searchParams.has('detailKind')).map(url => url.searchParams.get('offerCondition'));
+  await waitFor(() => expect(scopes()).toContain('plan-a'));
+  fireEvent.click(screen.getByRole('button', { name: 'plan-a' }));
+  await waitFor(() => expect(scopes()).toContain('plan-b'));
+  expect(requests.some(url => url.pathname.endsWith('/price-history') && !url.searchParams.has('productId'))).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: '重置' }));
+  await waitFor(() => expect(scopes()).toContain(null));
+  expect(window.location.search).not.toContain('offerCondition');
 });
 
 test('feature headers pass the fixed scope to the market extension independently of offer filters', async () => {

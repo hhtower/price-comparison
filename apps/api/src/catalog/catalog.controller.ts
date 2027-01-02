@@ -78,6 +78,7 @@ export class CatalogController {
       ...catalogFilters(query),
       sort: typeof query.sort === 'string' ? query.sort : undefined,
       detailKind: query.detailKind,
+      offerCondition: query.offerCondition,
       groupByName: query.groupByName,
       sameNameAs: query.sameNameAs,
       detailPage: query.detailPage,

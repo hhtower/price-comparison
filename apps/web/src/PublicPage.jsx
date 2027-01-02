@@ -609,6 +609,7 @@ function merchantTitle(name, standardName) {
 }
 
 export const QuotePlatformContext = React.createContext(null);
+export const OfferExtrasContext = React.createContext({});
 
 function QuoteShopName({ offer, compact = false }) {
   const platform = React.useContext(QuotePlatformContext)?.(offer);
@@ -629,6 +630,7 @@ function QuoteShopIdentity({ offer }) {
 }
 
 function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, minPrice, quantity = 1, showHistory = false, membershipKinds = EMPTY_LIST, newcomer = false, factLimit = 2, row = false, grouped = false, hideShop = false, shopToggle, sort }) {
+  const { Summary } = React.useContext(OfferExtrasContext);
   const amount = quantity > 1 ? offer.settlementTotalAmount : offer.price;
   const best = minPrice != null && amount != null && offer.priceStatus === 'verified' && availableOffer(offer)
     && (offer.settlementQuantity ?? 1) === quantity && !(offer.merchantMinimum > quantity) && Number(amount) === Number(minPrice);
@@ -652,6 +654,7 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, m
     <div className="quote-spec">
       {grouped && shopIdentity && <div className="quote-shop">{shopIdentity}</div>}
       <button type="button" className="offer-name" title={fullName} aria-label={`${fullName}，查看商品说明`} aria-haspopup="dialog" onClick={details}>{merchantTitle(fullName, item.name)}</button>
+      {Summary && <Summary offer={offer} />}
       <OfferFacts heading={fullName} formatValue={displayPurchaseValue} tags={offer.tags} merchantMinimum={verifiedBulk(offer) ? undefined : offer.merchantMinimum} membershipKind={offer.membershipKind} limit={factLimit} onOpenDetails={details} />
     </div>
     <div className="quote-shop">
@@ -674,6 +677,7 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, m
           <span className="offer-updated">{formatRelativeTime(offer.capturedAt)}</span>
         </span>
         <strong className="offer-name" title={fullName}>{fullName}</strong>
+        {Summary && <Summary offer={offer} />}
         <OfferFacts formatValue={displayPurchaseValue} tags={offer.tags} merchantMinimum={offer.merchantMinimum} settlementQuantity={offer.settlementQuantity} priceStatus={offer.priceStatus} membershipKind={offer.membershipKind} limit={factLimit} onOpenDetails={details} />
         <span className="offer-footer">
           <OfferPrice offer={offer} showListedCurrency className={`tile-price ${best ? 'best' : ''}`} />
@@ -688,11 +692,15 @@ function OfferCard({ offer, item, rank, onOfferDetails, comparison, onCompare, m
 function OfferComparison({ entries, onRemove, onClose, onOfferDetails }) {
   useCatalogRefresh({ items: [{ offers: entries.map(entry => entry.offer) }] }, NOOP);
   entries = entries.filter(({ offer }) => currentInventory(offer));
-  const conditions = COMPARISON_FACTS.flatMap(([name, label]) => {
-    const values = entries.map(({ offer }) => offerFact(offer, name));
+  const { facts } = React.useContext(OfferExtrasContext);
+  const extra = entries.map(({ offer }) => facts?.(offer) ?? {});
+  const labels = new Set(extra.flatMap(Object.keys));
+  const conditions = [...Array.from(labels, label => [null, label]), ...COMPARISON_FACTS].flatMap(([name, label]) => {
+    const values = entries.map(({ offer }, index) => name ? offerFact(offer, name) : extra[index][label]);
     const known = new Set(values.filter(Boolean));
-    return known.size ? [{ label, values, differs: known.size > 1 }] : [];
-  }).sort((left, right) => Number(right.differs) - Number(left.differs));
+    const differs = known.size > 1 ? '有差异' : !name && values.some(value => !value) ? '信息不全' : '';
+    return known.size ? [{ label, values, differs }] : [];
+  }).sort((left, right) => Number(Boolean(right.differs)) - Number(Boolean(left.differs)));
   return <ModalDialog open className="offer-comparison" style={{ '--comparison-columns': entries.length }} aria-labelledby="offer-comparison-title" onClose={onClose}>
     <header className="dialog-header"><h2 id="offer-comparison-title">报价对比</h2><button type="button" aria-label="关闭报价对比" onClick={onClose}>×</button></header>
     <div className="comparison-scroll" tabIndex={0} role="region" aria-label="报价对比表"><div className="comparison-table"><table><thead><tr><th scope="col">报价</th>{entries.map(({ offer, item }) => <th scope="col" key={offerIdentity(offer)} data-exposure={exposure(quoteContext('compare',item.id,offer))}><div className="comparison-offer-heading"><strong>{offerTitle(offer, item)}</strong><button type="button" aria-label={`移除${offerTitle(offer, item)}`} onClick={() => onRemove(offer, item)}>×</button></div></th>)}</tr></thead><tbody>
@@ -702,7 +710,7 @@ function OfferComparison({ entries, onRemove, onClose, onOfferDetails }) {
         ...conditions.map(({ label, values, differs }) => [label, (_, index) => values[index] || <span className="comparison-unknown">未说明</span>, differs]),
         ['规格', ({ offer }) => offer.spec || '未说明'], ['更新', ({ offer }) => formatRelativeTime(offer.capturedAt)],
       ].map(([label, value, differs]) => <tr key={label} className={label === '价格' ? 'comparison-price-row' : differs ? 'comparison-difference' : undefined}>
-        <th scope="row">{label}{differs && <small>有差异</small>}</th>
+        <th scope="row">{label}{differs && <small>{differs}</small>}</th>
         {entries.map((entry, index) => <td key={offerIdentity(entry.offer)}>{value(entry, index)}</td>)}
       </tr>)}
       <tr><th scope="row">商品说明</th>{entries.map(({ offer, item }) => <td key={offerIdentity(offer)}><button type="button" onClick={() => onOfferDetails(offer, item)}>商品说明</button></td>)}</tr>
@@ -828,6 +836,7 @@ function OfferSort({ mobile, value, onOpen, onChange }) {
 
 function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCompare, onOpenComparison, desktop, standalone = false, referenceRef, onProductLoaded }) {
   const ProductMarket = React.useContext(ProductMarketContext);
+  const { Filter } = React.useContext(OfferExtrasContext);
   const fixedMembershipKind = detail.membershipKind;
   const topics = React.useContext(GuideTopicsContext);
   const guideTopic = topics?.features?.[fixedMembershipKind] ?? topics?.product;
@@ -842,6 +851,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
       currency: params.get('currency') || 'CNY',
       quantity: params.get('quantity') || '',
       checkoutKey: params.get('checkoutKey'),
+      offerCondition: Filter ? params.get('offerCondition') : null,
       shopId: params.get('shopId') || '',
       page: publicPageNumber(params.getAll('page')) ?? 1,
       kind: params.get('detailKind') === 'shops' ? 'shops' : 'offers', offerSort: ['price', 'priceDesc', 'updated', 'sales'].includes(params.get('offerSort')) ? params.get('offerSort') : 'price' };
@@ -900,6 +910,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
     return params;
   }
   const params = queryFor(state);
+  if (state.offerCondition) params.set('offerCondition', state.offerCondition);
   params.set('limit', '1');
   params.set('detailKind', state.kind); params.set('detailPage', String(state.page - 1));
   if (groupByName) params.set('groupByName', 'true');
@@ -1029,10 +1040,10 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const field = (name, value) => { setDraft(current => ({ ...current, [name]: value })); setRangeError(''); };
   const extraFilters = values => Number(Boolean(values.priceMin || values.priceMax)) + Number(Boolean(values.quantity)) + (fixedMembershipKind ? 0 : values.membershipKinds.length);
   const selectedCount = state.tags.length + extraFilters(state);
-  const filtered = selectedCount > 0 || state.newcomer || state.keyword || state.checkoutKey || state.invalidFilters;
+  const filtered = selectedCount > 0 || state.newcomer || state.keyword || state.checkoutKey || state.offerCondition || state.invalidFilters;
   const hideReset = standalone && !filtered && state.offerSort === 'price';
   function resetFilters() {
-    navigate({ keyword: '', tags: [], priceMin: '', priceMax: '', quantity: '', offerSort: 'price', membershipKinds: [],
+    navigate({ keyword: '', tags: [], priceMin: '', priceMax: '', quantity: '', offerSort: 'price', membershipKinds: [], offerCondition: null,
       ...(standalone && { checkoutKey: null, newcomer: false, invalidFilters: false }) });
   }
   function openShop(entry) {
@@ -1087,7 +1098,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
   const mobile = standalone && !desktop;
   const newcomerToggle = detail.item.isAiMembership && !fixedMembershipKind && <label className="catalog-newcomer-toggle"><input type="checkbox" role="switch" aria-label="新手" checked={state.newcomer && !state.membershipKinds.length}
     onChange={event => update({ newcomer: event.target.checked, membershipKinds: [] })} /><span>新手</span></label>;
-  const marketScope = fixedMembershipKind ? { feature: fixedMembershipKind }
+  const marketScope = state.offerCondition ? null : fixedMembershipKind ? { feature: fixedMembershipKind }
     : state.invalidFilters || state.newcomer || state.membershipKinds.length || state.keyword || state.shopId || state.priceMin || state.priceMax ? null
     : { quantity, currency: state.currency, tags: state.tags, checkoutKey: state.checkoutKey };
   const useOfferPrices = !ProductMarket || !marketScope || fixedMembershipKind;
@@ -1102,7 +1113,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
       </button>;
     })}
   </div>;
-  const history = <PriceHistory compact={standalone} wide={standalone && desktop} key={`${detail.item.id}:${state.currency}`} standardProductId={detail.item.id} currency={state.currency} quantity={state.quantity} checkoutKey={state.checkoutKey}
+  const history = !state.offerCondition && <PriceHistory compact={standalone} wide={standalone && desktop} key={`${detail.item.id}:${state.currency}`} standardProductId={detail.item.id} currency={state.currency} quantity={state.quantity} checkoutKey={state.checkoutKey}
     shopId={state.shopId} keyword={state.keyword} priceMin={state.priceMin} priceMax={state.priceMax}
     tags={state.tags} membershipKinds={state.membershipKinds} newcomer={state.newcomer} />;
   const count = !state.shopId && <span>{loading || error ? '–' : quoteCount}</span>;
@@ -1199,6 +1210,7 @@ function CatalogDetailDialog({ detail, onClose, onOfferDetails, comparison, onCo
     </div>
     <div className="detail-scroll" ref={setScrollElement}>
       {!standalone && history}
+      {Filter && <Filter detail={firstDetailItems[0]?.detail} value={state.offerCondition} onChange={offerCondition => update({ offerCondition, checkoutKey: state.checkoutKey })} />}
       {loading ? <p role="status" className="detail-loading">正在加载{label}…</p> : error ? <div role="alert" className="catalog-error"><span>报价加载失败，请重试</span><button type="button" onClick={() => detailQuery.refetch()}>重试</button></div> : !visible.length ? standalone ? (
         <div className="product-no-quotes">
           <svg viewBox="0 0 128 90" width="128" height="90" fill="none" aria-hidden="true">

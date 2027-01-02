@@ -153,6 +153,9 @@
 .assistant-loading .catalog-skeleton{--catalog-line:var(--assistant-line);padding-top:4px}
 .assistant-loading-status{flex-shrink:0;margin:0;padding:10px 4px}
 .assistant-launcher[aria-expanded="true"]{visibility:hidden}
+@media (max-width: 1100px) {
+  body:has(.comparison-bar) .assistant-launcher { bottom: calc(118px + env(safe-area-inset-bottom)); }
+}
 @media(max-width:600px){
   .assistant-page{padding:16px 14px}
   .assistant-header .brand{font-size:23px}

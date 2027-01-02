@@ -70,6 +70,24 @@ test('facet endpoint rejects invalid filters before querying data', async () => 
   assert.equal(reads, 0);
 });
 
+test('offer conditions only reach detail sources and never fall back to an unfiltered page', async () => {
+  const service = new CatalogService({} as CatalogRepository, createCache({ ttl: 30_000 }));
+  const controller = new CatalogController(service);
+  const detail = { standardProductId: '42', detailKind: 'offers' };
+  const offerCondition = 'plan-a';
+  await assert.rejects(controller.getCatalog({ ...detail, offerCondition }), { code: 'INVALID_FILTER' });
+  const received: (string | undefined)[] = [];
+  service.pageSource = async query => {
+    received.push(query.offerCondition);
+    return { items: [], total: 0, platformFacets: [] };
+  };
+  for (const query of [{ offerCondition }, ...['', 'a'.repeat(97), ['a'], 'a/b'].map(value => ({ ...detail, offerCondition: value }))]) {
+    await assert.rejects(controller.getCatalog(query), { code: 'INVALID_FILTER' });
+  }
+  await controller.getCatalog({ ...detail, offerCondition });
+  assert.deepEqual(received, [offerCondition]);
+});
+
 test('catalog controller preserves detail pagination and purchase filters from URL query values', async () => {
   let actual: CatalogQuery | undefined;
   const service = new CatalogService(
