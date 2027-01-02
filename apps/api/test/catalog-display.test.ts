@@ -227,6 +227,8 @@ test('offer names keep their SKU meaning while losing ad and contact noise', () 
     ['ChatGPT Plus 30天 独享', 'ChatGPT Plus 30天 独享'],
     ['ChatGPT Team 优惠码', 'ChatGPT Team 优惠码'],
     ['闲鱼低价提醒工具 激活码', '闲鱼低价提醒工具 激活码'],
+    ['会员补差价', '会员补差价'],
+    ['标准版月卡|可补差价升级|限时优惠', '标准版月卡|可补差价升级'],
     ['小美 8.0 授权（美团）', '小美 8.0 授权（美团）'],
     ['ChatGPT Plus（30天）', 'ChatGPT Plus（30天）'],
     // 平台名当联系方式误剥的回归：Telegram 是商品名；(秒充) 是括号广告
